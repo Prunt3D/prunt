@@ -21,6 +21,7 @@ with Ada.Exceptions;
 with Ada.Streams;
 with Prunt; use Prunt;
 with Prunt.Command_Line_Arguments;
+with Prunt.Config;
 with Prunt.Controller;
 with Prunt.Motion_Planner;
 with Prunt_Simulator_Config_Overrides;
@@ -46,14 +47,18 @@ package body Prunt_Simulator_Controller is
    --  planner by more than an order of magnitude. Nothing moves until the first block is planned, so a smaller block
    --  gets a file moving sooner.
 
-   function Get_Board_Specific_Documentation (Key : VSS.Strings.Virtual_String) return VSS.Strings.Virtual_String;
+   function Get_Board_Specific_Documentation
+     (Module_Name : VSS.Strings.Virtual_String; Path : Prunt.Config.Config_Data_Paths.Vector)
+      return VSS.Strings.Virtual_String;
    function Get_Extra_HTTP_Content
      (Name : VSS.Strings.Virtual_String) return access constant Ada.Streams.Stream_Element_Array;
    procedure Report_Executor_Error (Occurrence : Ada.Exceptions.Exception_Occurrence; Is_Fatal : Boolean);
 
-   function Get_Board_Specific_Documentation (Key : VSS.Strings.Virtual_String) return VSS.Strings.Virtual_String is
+   function Get_Board_Specific_Documentation
+     (Module_Name : VSS.Strings.Virtual_String; Path : Prunt.Config.Config_Data_Paths.Vector)
+      return VSS.Strings.Virtual_String is
    begin
-      pragma Unreferenced (Key);
+      pragma Unreferenced (Module_Name, Path);
       return +"";
    end Get_Board_Specific_Documentation;
 

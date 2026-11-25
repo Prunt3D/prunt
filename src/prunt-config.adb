@@ -480,10 +480,13 @@ package body Prunt.Config is
    function Generate_Schemas_String
      (Schemas             : Config_Schema_Maps.Map;
       Overrides           : Config_Override_Vectors.Vector := [];
-      Board_Documentation : access function (Key : Virtual_String) return Virtual_String := null)
+      Board_Documentation :
+        access function (Module_Name : Virtual_String; Path : Config_Data_Paths.Vector) return Virtual_String :=
+          null)
       return Virtual_String
    is
       use type Ada.Tags.Tag;
+      use type Config_Data_Paths.Vector;
 
       Visible_Schemas : constant Config_Schema_Maps.Map := Prune_Overrides_From_Schemas (Schemas, Overrides);
 
@@ -767,10 +770,15 @@ package body Prunt.Config is
          end loop;
       end Validate_Presentation_Conditions;
 
-      function Outer_Generate (Property : Config_Property_Parameters'Class; Key : Virtual_String) return JSON_Value;
-      --  Key is the documentation key of Property (see Get_Schema_String).
+      function Outer_Generate
+        (Property : Config_Property_Parameters'Class; Module_Name : Virtual_String; Path : Config_Data_Paths.Vector)
+         return JSON_Value;
+      --  Path is the path of Property in the configuration of module Module_Name.
 
-      function Outer_Generate (Property : Config_Property_Parameters'Class; Key : Virtual_String) return JSON_Value is
+      function Outer_Generate
+        (Property : Config_Property_Parameters'Class; Module_Name : Virtual_String; Path : Config_Data_Paths.Vector)
+         return JSON_Value
+      is
          Result : constant JSON_Value := Create_Object;
       begin
          Result.Set_Field ("Description", Property.Description);
@@ -778,7 +786,7 @@ package body Prunt.Config is
 
          if Board_Documentation /= null then
             declare
-               Documentation : constant Virtual_String := Board_Documentation (Key);
+               Documentation : constant Virtual_String := Board_Documentation (Module_Name, Path);
             begin
                if not Documentation.Is_Empty then
                   Result.Set_Field ("Board_Documentation", Documentation);
@@ -875,7 +883,8 @@ package body Prunt.Config is
             for C in Config_Property_Parameters_Sequence (Property).Children.Iterate loop
                Result.Get ("Children").Set_Field
                  (Config_Property_Maps.Key (C),
-                  Outer_Generate (Config_Property_Maps.Element (C), Key & "$" & Config_Property_Maps.Key (C)));
+                  Outer_Generate
+                    (Config_Property_Maps.Element (C), Module_Name, Path & Config_Property_Maps.Key (C)));
             end loop;
          elsif Property in Config_Property_Parameters_Variant then
             Result.Set_Field ("Kind", "Variant");
@@ -885,7 +894,9 @@ package body Prunt.Config is
                Result.Get ("Children").Set_Field
                  (Config_Property_Maps.Key (C),
                   Outer_Generate
-                    (Config_Property_Maps.Element (C), Key & "$Children$" & Config_Property_Maps.Key (C)));
+                    (Config_Property_Maps.Element (C),
+                     Module_Name,
+                     Path & "Children" & Config_Property_Maps.Key (C)));
             end loop;
          else
             raise Constraint_Error with "Unhandled property type (" & Property'Tag'Image & ").";
@@ -916,7 +927,8 @@ package body Prunt.Config is
                  (Config_Property_Maps.Key (P),
                   Outer_Generate
                     (Config_Property_Maps.Element (P),
-                     Config_Schema_Maps.Key (M) & "$" & Config_Property_Maps.Key (P)));
+                     Config_Schema_Maps.Key (M),
+                     Config_Data_Paths.Vector'([Config_Property_Maps.Key (P)])));
             end loop;
 
             Result.Get ("Config").Set_Field (Config_Schema_Maps.Key (M), Module_Result);
@@ -1119,29 +1131,6 @@ package body Prunt.Config is
          Set_JSON_Node (Root, Path, Clone (Default_Value));
       end if;
    end Merge_Default_JSON_Node;
-
-   function Add_Missing_Defaults (Target : JSON_Value; Defaults : JSON_Value) return Boolean is
-      Changed : Boolean := False;
-
-      procedure Add_Member (Name : Virtual_String; Default_Value : JSON_Value);
-      --  Adds one member of Defaults to Target, or descends into it when Target already has it.
-
-      procedure Add_Member (Name : Virtual_String; Default_Value : JSON_Value) is
-      begin
-         if not Target.Has_Field (Name) then
-            Target.Set_Field (Name, Clone (Default_Value));
-            Changed := True;
-         elsif Add_Missing_Defaults (Target.Get (Name), Default_Value) then
-            Changed := True;
-         end if;
-      end Add_Member;
-   begin
-      if Target.Kind = JSON_Object_Type and then Defaults.Kind = JSON_Object_Type then
-         Defaults.Map_JSON_Object (Add_Member'Access);
-      end if;
-
-      return Changed;
-   end Add_Missing_Defaults;
 
    procedure Apply_Overrides_To_Config
      (Config : JSON_Value; Schemas : Config_Schema_Maps.Map; Overrides : Config_Override_Vectors.Vector)
@@ -1556,23 +1545,6 @@ package body Prunt.Config is
                      Live_Config.Get ("Config").Get (Module_Name).Set_Field
                        ("Version", Integer (Module_Schema.Version));
                      Write_Required := True;
-                  else
-                     --  A field hidden by an override is absent from the file, so it is missing again once that
-                     --  override is removed. Restore such fields from the defaults. Fields which are still
-                     --  overridden are taken out of the defaults first so that they are not added only to be pruned
-                     --  again below, which would rewrite the file on every start.
-                     declare
-                        Defaults : constant JSON_Value := Create_Default_Module_Config (Module_Schema.Top_Level_Items);
-                        Pruned   : constant Boolean :=
-                          Prune_Overrides_From_Module_Config
-                            (Module_Name, Defaults, Module_Schema.Top_Level_Items, Overrides)
-                        with Unreferenced;
-                     begin
-                        if Add_Missing_Defaults (Live_Config.Get ("Config").Get (Module_Name).Get ("Config"), Defaults)
-                        then
-                           Write_Required := True;
-                        end if;
-                     end;
                   end if;
                else
                   Live_Config.Get ("Config").Set_Field (Module_Name, Create_Object);
@@ -1793,12 +1765,14 @@ package body Prunt.Config is
       end Save;
 
       procedure Apply_Untrusted_Patch
-        (Value    : Virtual_String;
-         Result   : out Virtual_String;
-         Revision : out Virtual_String;
-         Errors   : out Config_Error_Vectors.Vector;
-         Conflict : out Boolean;
-         Lock     : File_Access_Lock.Lock_Holder := File_Access_Lock.Lock)
+        (Value         : Virtual_String;
+         Result        : out Virtual_String;
+         Revision      : out Virtual_String;
+         Errors        : out Config_Error_Vectors.Vector;
+         Conflict      : out Boolean;
+         Take_Snapshot : Boolean;
+         Snapshot      : out Snapshot_State;
+         Lock          : File_Access_Lock.Lock_Holder := File_Access_Lock.Lock)
       is
          pragma Unreferenced (Lock);
 
@@ -1817,12 +1791,16 @@ package body Prunt.Config is
          end Report;
 
          procedure Return_Stored_Config;
-         --  Set Result and Revision from the stored config as it is now.
+         --  Set Result and Revision, and Snapshot if requested and there are no errors, from the stored config as it
+         --  is now.
 
          procedure Return_Stored_Config is
          begin
             Result := Get_Stored_Config;
             Revision := Config_Revision (Result);
+            if Take_Snapshot and then Errors.Is_Empty then
+               Snapshot := Get_Snapshot;
+            end if;
          end Return_Stored_Config;
       begin
          if Read_Only then
@@ -2095,7 +2073,10 @@ package body Prunt.Config is
       end return;
    end Create;
 
-   function Stored_Snapshot (This : Config_File) return Config_File is
+   function Snapshot_From_State (State : Snapshot_State) return Config_File;
+   --  Returns a read-only Config_File holding State. See Stored_Snapshot.
+
+   function Snapshot_From_State (State : Snapshot_State) return Config_File is
       function Make_Config_File_Internal return Config_File_Internal;
 
       function Make_Config_File_Internal return Config_File_Internal is
@@ -2105,8 +2086,13 @@ package body Prunt.Config is
    begin
       return Result : Config_File do
          Result.Internal.Set (Make_Config_File_Internal'Access);
-         Result.Internal.Get.Initialize_Snapshot (This.Internal.Get.Get_Snapshot);
+         Result.Internal.Get.Initialize_Snapshot (State);
       end return;
+   end Snapshot_From_State;
+
+   function Stored_Snapshot (This : Config_File) return Config_File is
+   begin
+      return Snapshot_From_State (This.Internal.Get.Get_Snapshot);
    end Stored_Snapshot;
 
    overriding
@@ -2131,7 +2117,9 @@ package body Prunt.Config is
 
    function Get_Schema_String
      (This                : Config_File;
-      Board_Documentation : access function (Key : Virtual_String) return Virtual_String := null)
+      Board_Documentation :
+        access function (Module_Name : Virtual_String; Path : Config_Data_Paths.Vector) return Virtual_String :=
+          null)
       return Virtual_String is
    begin
       if Board_Documentation = null then
@@ -2157,9 +2145,35 @@ package body Prunt.Config is
       Result   : out Virtual_String;
       Revision : out Virtual_String;
       Errors   : out Config_Error_Vectors.Vector;
-      Conflict : out Boolean) is
+      Conflict : out Boolean)
+   is
+      Ignored_Snapshot : Snapshot_State;
    begin
-      This.Internal.Get.Apply_Untrusted_Patch (Value, Result, Revision, Errors, Conflict);
+      This.Internal.Get.Apply_Untrusted_Patch
+        (Value, Result, Revision, Errors, Conflict, Take_Snapshot => False, Snapshot => Ignored_Snapshot);
+   end Apply_Untrusted_Patch;
+
+   procedure Apply_Untrusted_Patch
+     (This            : Config_File;
+      Value           : Virtual_String;
+      Result          : out Virtual_String;
+      Revision        : out Virtual_String;
+      Errors          : out Config_Error_Vectors.Vector;
+      Conflict        : out Boolean;
+      Validate_Result : not null access procedure (Snapshot : Config_File))
+   is
+      State : Snapshot_State;
+   begin
+      This.Internal.Get.Apply_Untrusted_Patch
+        (Value, Result, Revision, Errors, Conflict, Take_Snapshot => True, Snapshot => State);
+      if Errors.Is_Empty then
+         --  Outside the protected action, as validation runs module code.
+         declare
+            Snapshot : constant Config_File := Snapshot_From_State (State);
+         begin
+            Validate_Result (Snapshot);
+         end;
+      end if;
    end Apply_Untrusted_Patch;
 
    procedure Apply_Untrusted_Patch
@@ -2278,6 +2292,81 @@ package body Prunt.Config is
       Set_Field (Val, "Denominator", Value.Denominator);
       Set_JSON (Data, Path, Val);
    end Set;
+
+   procedure Raise_Bounds_Error (Data : Config_Data; Path : Config_Data_Paths.Vector; Message : String)
+   with No_Return;
+   --  Raise Constraint_Error for a value at Path which Check_Bounds rejects, with Message saying why.
+
+   procedure Raise_Bounds_Error (Data : Config_Data; Path : Config_Data_Paths.Vector; Message : String) is
+      use Config_Data_Paths;
+   begin
+      raise Constraint_Error
+        with "Config value rejected: " & Message & " (Path: " & Vector'Image (["Config", Data.Module] & Path) & ")";
+   end Raise_Bounds_Error;
+
+   procedure Check_Bounds (Data : Config_Data; Path : Config_Data_Paths.Vector; Value, Min, Max : Long_Long_Integer) is
+      function Image (X : Long_Long_Integer) return String
+      is (Ada.Strings.Fixed.Trim (X'Image, Ada.Strings.Left));
+   begin
+      if Value not in Min .. Max then
+         Raise_Bounds_Error
+           (Data,
+            Path,
+            Image (Value) & " is out of range, allowed range is " & Image (Min) & " .. " & Image (Max) & ".");
+      end if;
+   end Check_Bounds;
+
+   function Bound_Image (X : Dimensionless) return String
+   is (Ada.Strings.Fixed.Trim (X'Image, Ada.Strings.Left));
+   --  Return the image of X without the leading space of a nonnegative value.
+
+   procedure Check_Bounds (Data : Config_Data; Path : Config_Data_Paths.Vector; Value, Min, Max : Dimensionless) is
+   begin
+      --  A NaN is in no range, so it is rejected too.
+      if Value not in Min .. Max then
+         Raise_Bounds_Error
+           (Data,
+            Path,
+            Bound_Image (Value)
+            & " is out of range, allowed range is "
+            & Bound_Image (Min)
+            & " .. "
+            & Bound_Image (Max)
+            & ".");
+      end if;
+   end Check_Bounds;
+
+   procedure Check_Bounds
+     (Data : Config_Data; Path : Config_Data_Paths.Vector; Value : Dimensionless_Ratio; Min, Max : Dimensionless)
+   is
+      function Quotient_In_Range return Boolean;
+      --  Whether Value.Numerator / Value.Denominator lies in Min .. Max. The denominator must be nonzero.
+
+      function Quotient_In_Range return Boolean is
+      begin
+         return Value.Numerator / Value.Denominator in Min .. Max;
+      exception
+         when Constraint_Error =>
+            --  The quotient overflowed, so its magnitude is beyond every Dimensionless bound.
+            return False;
+      end Quotient_In_Range;
+   begin
+      if Value.Denominator = 0.0 then
+         Raise_Bounds_Error (Data, Path, "Denominator must not be zero.");
+      elsif not Quotient_In_Range then
+         Raise_Bounds_Error
+           (Data,
+            Path,
+            Bound_Image (Value.Numerator)
+            & " / "
+            & Bound_Image (Value.Denominator)
+            & " is out of range, allowed range is "
+            & Bound_Image (Min)
+            & " .. "
+            & Bound_Image (Max)
+            & ".");
+      end if;
+   end Check_Bounds;
 
    procedure Save (Data : in out Config_Data) is
    begin

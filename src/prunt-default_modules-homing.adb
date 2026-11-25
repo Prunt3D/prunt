@@ -888,6 +888,7 @@ package body Prunt.Default_Modules.Homing is
       procedure Set_StallGuard_Threshold (Axis : Axis_Name; Threshold : Integer) is
          Path         : constant Prunt.Config.Config_Path := StallGuard_Threshold_Path (Config, Linear_Delta, Axis);
          Changed_Data : Prunt.Config.Config_Data := Prunt.Config.Restrict_Writes (Config_Data, [Path.Path]);
+         New_Config   : User_Config := Config;
          Detector     : User_Config_Homing_Detector :=
            Config.Homing.Axes (Axis).Homing_Method.Home_To_Detector.Detector;
       begin
@@ -896,7 +897,8 @@ package body Prunt.Default_Modules.Homing is
               with "The StallGuard threshold of " & Axis'Image & " is fixed by a configuration override.";
          end if;
 
-         --  The range checks of the threshold components reject an out-of-range Threshold before anything changes.
+         --  Release builds suppress the range checks of the threshold components, so an out-of-range Threshold may be
+         --  stored here. User_Config_To_Config_Data rejects it below, before Config or Config_Data changes.
          case Detector.Kind is
             when StallGuard2             =>
                Detector.StallGuard2_Parameters.Threshold := User_Config_Integer (Threshold);
@@ -908,13 +910,15 @@ package body Prunt.Default_Modules.Homing is
                raise Program_Error with "StallGuard_Threshold_Path accepted a detector without a threshold.";
          end case;
 
-         Config.Homing.Axes (Axis).Homing_Method.Home_To_Detector.Detector := Detector;
+         New_Config.Homing.Axes (Axis).Homing_Method.Home_To_Detector.Detector := Detector;
 
          --  Changed_Data shares its store with Config_Data, so the write takes effect although this copy is never read
          --  again.
          pragma Warnings (Off, "*modified by call, but value might not be referenced");
-         User_Config_To_Config_Data (Changed_Data, Config);
+         User_Config_To_Config_Data (Changed_Data, New_Config);
          pragma Warnings (On, "*modified by call, but value might not be referenced");
+
+         Config := New_Config;
       end Set_StallGuard_Threshold;
 
       function Switch_Is_Normally_Closed (Switch : Input_Switch_Name) return Boolean is

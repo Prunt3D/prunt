@@ -334,6 +334,21 @@ package Prunt.Config is
    --  Changes are only in-memory until Save is called and no validation is performed until that point. Data is
    --  shared between all Config_Data instances for the same module.
 
+   procedure Check_Bounds (Data : Config_Data; Path : Config_Data_Paths.Vector; Value, Min, Max : Long_Long_Integer);
+   --  Raise Constraint_Error unless Value is in Min .. Max.
+
+   procedure Check_Bounds (Data : Config_Data; Path : Config_Data_Paths.Vector; Value, Min, Max : Dimensionless);
+   --  Raise Constraint_Error unless Value is in Min .. Max.
+
+   procedure Check_Bounds
+     (Data : Config_Data; Path : Config_Data_Paths.Vector; Value : Dimensionless_Ratio; Min, Max : Dimensionless);
+   --  Raise Constraint_Error unless Value has a nonzero denominator and a quotient in Min .. Max.
+   --
+   --  These check a value for Path against the bounds which Save checks it against, and name Path and the module of
+   --  Data in the message. They change nothing. Generated User_Config_To_Config_Data procedures call them for every
+   --  value before they Set any: release builds suppress range checks, so a module can give a configuration component
+   --  a value outside its range, and the checks keep such a value out of Data.
+
    procedure Save (Data : in out Config_Data);
    --  Persists the current state of Data to the underlying Config_File.
    --
@@ -398,8 +413,7 @@ package Prunt.Config is
    --      - Checks "Version".
    --      - If File.Version < Schema.Version, Migrate is called.
    --      - If File.Version > Schema.Version, raises Constraint_Error.
-   --      - If Versions match, fields missing from the file are filled with defaults (this restores a field hidden
-   --        by an override that has since been removed) and structure is validated against Schema.
+   --      - If Versions match, structure is validated against Schema.
    --    - If missing in file, it is initialized with defaults.
    --  - If the file contains modules NOT in Schemas, Constraint_Error is raised.
    --  - If the file does not exist, it is created with default values for all modules in Schemas.
@@ -427,15 +441,18 @@ package Prunt.Config is
 
    function Get_Schema_String
      (This                : Config_File;
-      Board_Documentation : access function (Key : Virtual_String) return Virtual_String := null)
+      Board_Documentation :
+        access function (Module_Name : Virtual_String; Path : Config_Data_Paths.Vector) return Virtual_String :=
+          null)
       return Virtual_String;
    --  Returns the JSON string representation of the configuration schema.
    --
    --  When Board_Documentation is not null the schema is generated again, and each property for which it returns a
-   --  nonempty string includes that string as Board_Documentation. Key is the property's module name followed by the
-   --  property's path in that module's configuration, separated by "$": a variant's options are below its Children
-   --  field, as in the configuration format, so "Fans$Fans$FAN_1" is the fan FAN_1 in the Fans module and
-   --  "Fans$Fans$FAN_1$Control_Method$Kind$Children$Always_On" is one of that fan's control methods.
+   --  nonempty string includes that string as Board_Documentation. It is called once for each property not hidden by
+   --  an override, with the name of the property's module and the property's path in that module's configuration, in
+   --  the module-local format of Config_Data.Get: a variant's options are below its Children field, so ("Fans",
+   --  ["Fans", "FAN_1"]) is the fan FAN_1 in the Fans module and ("Fans", ["Fans", "FAN_1", "Control_Method", "Kind",
+   --  "Children", "Always_On"]) is one of that fan's control methods.
 
    function Get_Data_String (This : Config_File) return Virtual_String;
    --  Returns the JSON string representation of the stored configuration.
@@ -471,12 +488,25 @@ package Prunt.Config is
    --  saves a different stored config and stays the same across restarts while the stored config is unchanged.
 
    procedure Apply_Untrusted_Patch
+     (This            : Config_File;
+      Value           : Virtual_String;
+      Result          : out Virtual_String;
+      Revision        : out Virtual_String;
+      Errors          : out Config_Error_Vectors.Vector;
+      Conflict        : out Boolean;
+      Validate_Result : not null access procedure (Snapshot : Config_File));
+   --  The same as the procedure above, and then, when Errors is empty, calls Validate_Result with a Stored_Snapshot
+   --  of the stored config returned in Result. The snapshot is taken in the same protected action as the patch, so it
+   --  is exactly Result even when a module saves before Validate_Result runs. Validate_Result runs outside that
+   --  protected action and may append to Errors.
+
+   procedure Apply_Untrusted_Patch
      (This   : Config_File;
       Value  : Virtual_String;
       Result : out Virtual_String;
       Errors : out Config_Error_Vectors.Vector);
-   --  The same as the procedure above, without returning the revision or the conflict flag. A revision conflict is
-   --  still reported in Errors.
+   --  The same as the first procedure above, without returning the revision or the conflict flag. A revision conflict
+   --  is still reported in Errors.
 
    procedure Reset_Live_To_Stored (This : Config_File);
    --  Discard all pending changes in the live configuration and revert to the version stored on disk.
@@ -530,7 +560,9 @@ private
    function Generate_Schemas_String
      (Schemas             : Config_Schema_Maps.Map;
       Overrides           : Config_Override_Vectors.Vector := [];
-      Board_Documentation : access function (Key : Virtual_String) return Virtual_String := null)
+      Board_Documentation :
+        access function (Module_Name : Virtual_String; Path : Config_Data_Paths.Vector) return Virtual_String :=
+          null)
       return Virtual_String;
    --  Serialize Schemas, without the fields hidden by Overrides (see Prune_Overrides_From_Schemas), in the JSON format
    --  consumed by the configuration user interface. Overrides must already have passed Validate_Overrides. See
@@ -598,15 +630,18 @@ private
       --  Owner specifies the module triggering the save.
 
       procedure Apply_Untrusted_Patch
-        (Value    : Virtual_String;
-         Result   : out Virtual_String;
-         Revision : out Virtual_String;
-         Errors   : out Config_Error_Vectors.Vector;
-         Conflict : out Boolean;
-         Lock     : File_Access_Lock.Lock_Holder := File_Access_Lock.Lock);
+        (Value         : Virtual_String;
+         Result        : out Virtual_String;
+         Revision      : out Virtual_String;
+         Errors        : out Config_Error_Vectors.Vector;
+         Conflict      : out Boolean;
+         Take_Snapshot : Boolean;
+         Snapshot      : out Snapshot_State;
+         Lock          : File_Access_Lock.Lock_Holder := File_Access_Lock.Lock);
       --  Applies a JSON patch to the configuration. Checks for validation errors before applying and does not apply
       --  any changes if validation fails. Patches which touch overridden fields are rejected, as are patches whose
-      --  "Base revision" is not the revision of the stored configuration.
+      --  "Base revision" is not the revision of the stored configuration. When Take_Snapshot is True and Errors is
+      --  empty, Snapshot is set to the stored state returned in Result.
 
       function Get_Stored_Config return Virtual_String;
       --  Returns the JSON string of the stored configuration.
@@ -724,10 +759,6 @@ private
 
    procedure Merge_Default_JSON_Node (Root : JSON_Value; Path : Config_Data_Paths.Vector; Default_Value : JSON_Value);
    --  Ensure Path contains Default_Value's structure while preserving any compatible existing object members.
-
-   function Add_Missing_Defaults (Target : JSON_Value; Defaults : JSON_Value) return Boolean;
-   --  Copy each member of Defaults that Target lacks into Target, descending into members that are objects in both.
-   --  Existing members are never replaced. Returns True when Target changed.
 
    type Migration_Status is new Ada.Finalization.Controlled with record
       Active : Boolean := False;

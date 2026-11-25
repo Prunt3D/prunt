@@ -4,7 +4,7 @@ import { ConfigCategory, configCategoriesFromSchema, configCategoryForProperty, 
 import { revealConfigElement } from './navigation.js';
 import { notify } from './notices.js';
 import { onWizardsChanged, showWizard, wizardLinksFor } from './setup_view.js';
-import { wsClient } from './ws.js';
+import { StartupState, wsClient } from './ws.js';
 import {
     onLocaleChange,
     t,
@@ -23,6 +23,8 @@ let baseValues: any = null;
 let baseRevision = '';
 let currentErrors: any[] = [];
 let dynamicPresentationControllerPaths = new Set<string>();
+// Each schema fetch is applied after the one before it, so an older response never replaces a newer one.
+let configSchemaLoad: Promise<void> = Promise.resolve();
 
 let devMode = false;
 let showExperimental = false;
@@ -233,9 +235,20 @@ export async function initConfigView() {
         if (typeof message?.Config_Save_Count === 'number') noteConfigSaveCount(message.Config_Save_Count);
     });
 
+    // The server leaves the board-specific documentation out of the schema until the controller has started, so a
+    // page that saw startup pending fetches the schema again once startup is done.
+    let startupPending = false;
+    wsClient.on('startup', (state: StartupState) => {
+        if (state !== 'Done') {
+            startupPending = true;
+        } else if (startupPending) {
+            startupPending = false;
+            loadConfigSchema().catch(e => console.error("Failed to refresh the config schema", e));
+        }
+    });
+
     try {
-        currentSchema = await fetchConfigSchema();
-        dynamicPresentationControllerPaths = collectDynamicPresentationControllerPaths(currentSchema);
+        await loadConfigSchema();
         await runConfigRequest(async () => {
             const res = await fetchConfigValues();
             latestStored = { values: res.Values, revision: res.Revision, errors: res.Errors ?? [] };
@@ -244,6 +257,24 @@ export async function initConfigView() {
     } catch (e) {
         console.error("Failed to init config", e);
     }
+}
+
+/** Fetch the schema and, if it changed, show the form again with it, keeping the values entered in the form. */
+function loadConfigSchema(): Promise<void> {
+    const load = configSchemaLoad.then(async () => {
+        const schema = await fetchConfigSchema();
+        if (JSON.stringify(schema) === JSON.stringify(currentSchema)) return;
+        const updatedValues = scrapeFormValues();
+        if (updatedValues) currentValues = updatedValues;
+        currentSchema = schema;
+        dynamicPresentationControllerPaths = collectDynamicPresentationControllerPaths(schema);
+        if (!currentValues) return;
+        renderConfigForm();
+        if (currentErrors.length > 0) handleErrors(currentErrors);
+        document.getElementById('config-form')?.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    configSchemaLoad = load.catch(() => undefined);
+    return load;
 }
 
 function collectDynamicPresentationControllerPaths(schema: any): Set<string> {
@@ -428,9 +459,9 @@ type FieldRenderOptions = {
     redundantTitleContext?: string | null;
 };
 
-// The key Get_Board_Specific_Documentation receives for the option at path ['Config', module, 'Config', ...].
-function boardDocumentationKey(path: string[]): string {
-    return [path[1], ...path.slice(3)].join('$');
+// Each name is quoted, so a name containing a comma or quote shows as one name.
+function formatDevModePath(path: string[]): string {
+    return `[${path.map((name) => JSON.stringify(name)).join(', ')}]`;
 }
 
 function getOnlyChildName(schema: any): string | null {
@@ -502,13 +533,16 @@ function createField(
     if (devMode && path && path.length > 0) {
         const pathDesc = document.createElement('p');
         pathDesc.className = 'description dev-mode-path';
-        pathDesc.innerText = JSON.stringify(path).replace(/,/g, ', ');
+        pathDesc.innerText = formatDevModePath(path);
         fieldDiv.appendChild(pathDesc);
+        // The arguments Get_Board_Specific_Documentation receives for the option at ['Config', module, 'Config', ...].
         const keyDesc = document.createElement('p');
         keyDesc.className = 'description dev-mode-path';
-        keyDesc.innerText = t('ui.config.boardDocumentationKey', 'Board documentation key: {key}', {
-            key: boardDocumentationKey(path)
-        });
+        keyDesc.innerText = t(
+            'ui.config.boardDocumentationKey',
+            'Board documentation module: {module}, path: {path}',
+            { module: JSON.stringify(path[1]), path: formatDevModePath(path.slice(3)) }
+        );
         fieldDiv.appendChild(keyDesc);
         hasContent = true;
     }

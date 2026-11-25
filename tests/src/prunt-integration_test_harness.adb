@@ -225,7 +225,8 @@ package body Prunt.Integration_Test_Harness is
    function Event_Kind_Count (Kind : String) return Natural;
    function Expected_Controller_Failure_Contains (Scenario : JSON_Value) return String;
    function Find_Scenario_Path (Name : String) return String;
-   function Get_Board_Specific_Documentation (Key : Virtual_String) return Virtual_String;
+   function Get_Board_Specific_Documentation
+     (Module_Name : Virtual_String; Path : Config.Config_Data_Paths.Vector) return Virtual_String;
    function Get_Extra_HTTP_Content (Name : Virtual_String) return access constant Ada.Streams.Stream_Element_Array;
    function Image (Value : Dimensionless) return String;
    function JSON_Length (Value : JSON_Value) return Length;
@@ -1043,12 +1044,6 @@ package body Prunt.Integration_Test_Harness is
       return Integration_Test_Catalog.Find_Scenario_Path (Name);
    end Find_Scenario_Path;
 
-   function Get_Board_Specific_Documentation (Key : Virtual_String) return Virtual_String is
-   begin
-      pragma Unreferenced (Key);
-      return +"";
-   end Get_Board_Specific_Documentation;
-
    function Get_Extra_HTTP_Content (Name : Virtual_String) return access constant Ada.Streams.Stream_Element_Array is
    begin
       pragma Unreferenced (Name);
@@ -1194,6 +1189,18 @@ package body Prunt.Integration_Test_Harness is
    Integration_Config_Path        : constant String := "integration_test_config.json";
    Integration_Interpolation_Time : constant Time := Sample_Period;
 
+   Harness_Elaborated : Boolean := False;
+   --  Set by this package body's statements. Get_Board_Specific_Documentation is defined after the instantiation, as a
+   --  board may do, so the controller must not call it while its instance elaborates.
+
+   Documentation_Called_While_Elaborating : Boolean := False;
+
+   Documented_Option_Module : constant String := "Machine Name";
+   Documented_Option_Path   : constant Config.Config_Data_Paths.Vector := [+"Machine_Name", +"Name"];
+   Harness_Documentation    : constant String := "Integration harness documentation for the machine name.";
+   --  Get_Board_Specific_Documentation documents only the option with this module name and path, so that scenarios can
+   --  check that the served schema includes board-specific documentation once the controller has started.
+
    package Controller_Instance is new
      Prunt.Controller
        (Generic_Types                           => Generic_Types,
@@ -1217,6 +1224,21 @@ package body Prunt.Integration_Test_Harness is
            Refine_Interval => 0.2));
    --  The print-time estimate keeps 20 points, so that a file of a few hundred lines merges lines and is estimated
    --  again while it runs.
+
+   function Get_Board_Specific_Documentation
+     (Module_Name : Virtual_String; Path : Config.Config_Data_Paths.Vector) return Virtual_String is
+   begin
+      if not Harness_Elaborated then
+         Documentation_Called_While_Elaborating := True;
+         return +"";
+      end if;
+
+      return
+        (if VSS.Strings.Conversions.To_UTF_8_String (Module_Name) = Documented_Option_Module
+           and then Config.Config_Data_Paths."=" (Path, Documented_Option_Path)
+         then +Harness_Documentation
+         else +"");
+   end Get_Board_Specific_Documentation;
 
    procedure Report_Command_Executed (Index : Command_Index) is
    begin
@@ -2658,6 +2680,17 @@ package body Prunt.Integration_Test_Harness is
          Runner := new Controller_Task_Type;
          Machine.Wait_Until_Started;
          Wait_For_Gcode_Ready;
+         if Documentation_Called_While_Elaborating then
+            raise Program_Error
+              with "The controller called Get_Board_Specific_Documentation while its instance elaborated.";
+         elsif Ada.Strings.Fixed.Index
+                 (VSS.Strings.Conversions.To_UTF_8_String (Controller_Instance.Get_Config_Schema_String),
+                  Harness_Documentation)
+           = 0
+         then
+            raise Program_Error
+              with "The configuration schema lacks the board-specific documentation after the controller started.";
+         end if;
          Machine.Clear_Trace;
          Log_Event ("machine", "scenario_start");
 
@@ -2821,4 +2854,6 @@ package body Prunt.Integration_Test_Harness is
       return Result;
    end Power_Supply_Is_On;
 
+begin
+   Harness_Elaborated := True;
 end Prunt.Integration_Test_Harness;

@@ -159,16 +159,19 @@ generic
    --  necessarily by the task that called Get_Extra_HTTP_Content. The default suits content that lives for the whole
    --  program.
 
-   with function Get_Board_Specific_Documentation (Key : Virtual_String) return Virtual_String;
+   with
+     function Get_Board_Specific_Documentation
+       (Module_Name : Virtual_String; Path : Config.Config_Data_Paths.Vector) return Virtual_String;
    --  Get board-specific documentation for a configuration option, or an empty string for none. The web interface
    --  shows it after the option's description, untranslated, in the same markup as descriptions: one paragraph per
    --  line, with inline **bold**, *emphasis*, `code`, [label](target) links and [alt text](image:extras/name.png)
-   --  images, where the image is served by Get_Extra_HTTP_Content. It is called for every option while the instance
-   --  elaborates.
+   --  images, where the image is served by Get_Extra_HTTP_Content. Run calls it for every option when it starts, never
+   --  while the instance elaborates, so it may be defined after the instantiation. Until then the web interface is
+   --  served the schema without board-specific documentation.
    --
-   --  Key is the option's module name followed by the option's path in that module's configuration, separated by
-   --  "$", for example "Fans$Fans$FAN_1" (see Config.Get_Schema_String). The Dev Mode toggle on the configuration
-   --  page shows each option's key.
+   --  Module_Name is the option's module and Path is the option's path in that module's configuration, in the format
+   --  of Config_Overrides, for example ("Fans", ["Fans", "FAN_1"]) (see Config.Get_Schema_String). The Developer mode
+   --  toggle on the configuration page shows each option's module name and path.
 
    Update_Check : Update_Check_Details := (Method => None);
    --  Method to be used for update checking. When an update is available it will be displayed via the web interface.
@@ -197,9 +200,13 @@ generic
    --  How this controller estimates print times. See Get_Print_Time_Estimate.
 
    Extra_Modules : Module_Maps.Map := [];
-   --  Board-specific modules to run alongside the default modules. The default modules are always present because the
-   --  controller itself uses some of them, such as Kinematics and Input Shapers. A key that matches a default module's
-   --  name raises Constraint_Error when the instance elaborates.
+   --  Board-specific modules to run alongside the default modules. The controller selects the default modules from
+   --  the hardware generic parameters: some, such as Kinematics and Input Shapers, are always present because the
+   --  controller itself uses them, while others, such as Fans or Thermistors, are only present when the board has
+   --  that hardware. Every default module's name is reserved whether or not this board selects that module, so that
+   --  adding hardware later cannot make an existing key collide: a key that matches any default module's name, such
+   --  as Fans on a board with no fan hardware, raises Constraint_Error when the instance elaborates. The default
+   --  module names are those in Get_Default_Modules in the private part.
 package Prunt.Controller is
 
    pragma Extensions_Allowed (On);
@@ -343,7 +350,8 @@ package Prunt.Controller is
    --  The same as the procedure above, without returning the revision or the conflict flag.
 
    function Get_Config_Schema_String return Virtual_String;
-   --  Return the JSON configuration schema currently used by this controller instance.
+   --  Return the JSON configuration schema currently used by this controller instance. It includes the
+   --  board-specific documentation once Run has started.
 
    function Get_Config_Save_Count return Config.Save_Counter;
    --  Return a counter that changes whenever the stored configuration is written, so web clients know to refetch it.
@@ -537,8 +545,9 @@ private
    --  package thousands of times, which is the only time a leak will matter.
    pragma Warnings (On, "use of an anonymous access type allocator");
 
-   function Get_Modules_For_Hardware return Module_Maps.Map;
-   --  Return one instance of every default module supported by the configured hardware generic parameters.
+   function Get_Default_Modules (Include_Unsupported : Boolean) return Module_Maps.Map;
+   --  Return one instance of every default module supported by the configured hardware generic parameters, or of every
+   --  default module whatever the hardware when Include_Unsupported is True.
 
    function Has_Motor_Kind (Kind : Motor_Hardware_Kind) return Boolean
    is (for some M in Motor_Name => Hardware.Motor_Hardware (M).Kind = Kind);
@@ -547,7 +556,7 @@ private
      (Condition : Boolean; Name : Virtual_String; Item : My_Modules.Module'Class) return Module_Maps.Map
    is (if Condition then [Name => Item] else []);
 
-   function Get_Modules_For_Hardware return Module_Maps.Map
+   function Get_Default_Modules (Include_Unsupported : Boolean) return Module_Maps.Map
    is (Module_If
          (True, "Basic Config", My_Default_Modules_Children.Basic_Config.Module'(My_Modules.Module with null record))
        & Module_If
@@ -555,16 +564,16 @@ private
             "Config Saving",
             My_Default_Modules_Children.Config_Saving.Module'(My_Modules.Module with null record))
        & Module_If
-           (Hardware.Heater_Hardware'Length > 0,
+           (Include_Unsupported or else Hardware.Heater_Hardware'Length > 0,
             "Blocking Tracker",
             My_Default_Modules_Children.Blocking_Tracker.Module'(My_Modules.Module with null record))
        & Module_If (True, "Dwell", My_Default_Modules_Children.Dwell.Module'(My_Modules.Module with null record))
        & Module_If
-           (Hardware.Fan_Hardware'Length > 0,
+           (Include_Unsupported or else Hardware.Fan_Hardware'Length > 0,
             "Fans",
             My_Default_Modules_Children.Fans.Module'(My_Modules.Module with null record))
        & Module_If
-           (Hardware.Heater_Hardware'Length > 0,
+           (Include_Unsupported or else Hardware.Heater_Hardware'Length > 0,
             "Heaters",
             My_Default_Modules_Children.Heaters.Module'(My_Modules.Module with null record))
        & Module_If (True, "Homing", My_Default_Modules_Children.Homing.Module'(My_Modules.Module with null record))
@@ -575,7 +584,7 @@ private
             "Input Shapers",
             My_Default_Modules_Children.Input_Shapers.Module'(My_Modules.Module with null record))
        & Module_If
-           (Hardware.Input_Switch_Hardware'Length > 0,
+           (Include_Unsupported or else Hardware.Input_Switch_Hardware'Length > 0,
             "Input Switches",
             My_Default_Modules_Children.Input_Switches.Module'(My_Modules.Module with null record))
        & Module_If
@@ -596,33 +605,39 @@ private
             "Motor Drivers",
             My_Default_Modules_Children.Motor_Drivers.Module'(My_Modules.Module with null record))
        & Module_If
-           (Has_Motor_Kind (Basic_Motor_Kind),
+           (Include_Unsupported or else Has_Motor_Kind (Basic_Motor_Kind),
             "Basic Motor Drivers",
             My_Default_Modules_Children.Basic_Motor_Drivers.Module'(My_Modules.Module with null record))
        & Module_If
-           (Has_Motor_Kind (TMC2240_UART_Kind),
+           (Include_Unsupported or else Has_Motor_Kind (TMC2240_UART_Kind),
             "TMC2240 Drivers",
             My_Default_Modules_Children.TMC2240_Drivers.Module'(My_Modules.Module with null record))
        & Module_If
-           (Has_Motor_Kind (TMC2240_UART_Kind),
+           (Include_Unsupported or else Has_Motor_Kind (TMC2240_UART_Kind),
             "StallGuard Calibration",
             My_Default_Modules_Children.StallGuard_Calibration.Module'(My_Modules.Module with null record))
        & Module_If
            (True, "Kinematics", My_Default_Modules_Children.Kinematics.Module'(My_Modules.Module with null record))
        & Module_If
-           (Hardware.Power_Control_Hardware.Turn_On /= null,
+           (Include_Unsupported or else Hardware.Power_Control_Hardware.Turn_On /= null,
             "Power Control",
             My_Default_Modules_Children.Power_Control.Module'(My_Modules.Module with null record))
        & Module_If
-           (Hardware.Tachometer_Hardware'Length > 0,
+           (Include_Unsupported or else Hardware.Tachometer_Hardware'Length > 0,
             "Tachometers",
             My_Default_Modules_Children.Tachometers.Module'(My_Modules.Module with null record))
        & Module_If
-           (Hardware.Thermistor_Hardware'Length > 0,
+           (Include_Unsupported or else Hardware.Thermistor_Hardware'Length > 0,
             "Thermistors",
             My_Default_Modules_Children.Thermistors.Module'(My_Modules.Module with null record)));
 
-   Active_Modules : constant Module_Maps.Map := Get_Modules_For_Hardware & Extra_Modules;
+   Active_Modules : constant Module_Maps.Map :=
+     Add_Extra_Modules
+       (Default_Modules => Get_Default_Modules (Include_Unsupported => False),
+        Reserved_Names  => Get_Default_Modules (Include_Unsupported => True),
+        Extra_Modules   => Extra_Modules);
+   --  Every default module's name is reserved, not only those of the defaults this board's hardware selects, so that
+   --  adding hardware to a board later cannot make one of its Extra_Modules keys collide.
 
    Active_Module_Config_Schemas : constant Config.Config_Schema_Maps.Map :=
      [for C in Active_Modules.Iterate use Module_Maps.Key (C) => Module_Maps.Element (C).Config_Schema];
@@ -655,13 +670,20 @@ private
    Active_Config_File : constant Config.Config_File :=
      Config.Create (Config_Path, Active_Module_Config_Schemas, Config_Overrides);
 
-   function Board_Documentation (Key : Virtual_String) return Virtual_String
-   is (Get_Board_Specific_Documentation (Key));
+   function Board_Documentation
+     (Module_Name : Virtual_String; Path : Config.Config_Data_Paths.Vector) return Virtual_String
+   is (Get_Board_Specific_Documentation (Module_Name, Path));
    --  GNAT rejects Get_Board_Specific_Documentation'Access because it is a formal subprogram.
 
-   Config_Schema_String : constant Virtual_String :=
-     Active_Config_File.Get_Schema_String (Board_Documentation'Access);
-   --  The configuration schema served to the web interface, with the board-specific documentation.
+   protected Config_Schema is
+      procedure Set (Schema : Virtual_String);
+      function Get return Virtual_String;
+   private
+      Current : Virtual_String := Active_Config_File.Get_Schema_String;
+   end Config_Schema;
+   --  The configuration schema served to the web interface. It starts without the board-specific documentation, as a
+   --  board may define Get_Board_Specific_Documentation after the instantiation, so calling it while the instance
+   --  elaborates could raise Program_Error. Run generates the documented schema and sets it here when it starts.
 
    Smart_Plug_Control : aliased Prunt.Smart_Plugs.Controller;
    Smart_Plug_Worker  : Prunt.Smart_Plugs.Worker (Smart_Plug_Control'Access);
@@ -991,7 +1013,7 @@ private
         Get_Extra_HTTP_Content      => Get_Extra_HTTP_Content,
         Release_Extra_HTTP_Content  => Release_Extra_HTTP_Content,
         Exception_Occurrence_Holder => Exception_Occurrence_Holder.all,
-        Config_Schema_String        => Config_Schema_String,
+        Get_Config_Schema_String    => Get_Config_Schema_String,
         Status_Schema_String        => My_Status_Data.JSON_Schema,
         Gcode_JSON_String           => Active_Module_Gcode_JSON_String,
         Get_Status_Values_String    => Get_Status_Values_String,

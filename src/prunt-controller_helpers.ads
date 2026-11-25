@@ -75,6 +75,11 @@ package Prunt.Controller_Helpers is
    function Build_Gcode_JSON (Active_Modules : Module_Maps.Map) return JSON.JSON_Value;
    --  Build the web-facing JSON description of every G-code command supplied by Active_Modules.
 
+   function Add_Extra_Modules
+     (Default_Modules, Reserved_Names, Extra_Modules : Module_Maps.Map) return Module_Maps.Map;
+   --  Return Default_Modules followed by Extra_Modules. Raises Constraint_Error naming the first key of Extra_Modules
+   --  that is also a key of Default_Modules or Reserved_Names. Only the keys of Reserved_Names are used.
+
 private
 
    function Identifier_Image (Identifier : Module_Types.Gcode_Command_Identifier) return String;

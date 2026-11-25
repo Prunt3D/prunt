@@ -17,6 +17,7 @@
 --  SOFTWARE.
 --------------------------------------------------
 
+with Ada.Exceptions;
 with Ada.IO_Exceptions;
 with Ada.Directories;
 with Prunt.Mockable.Faults;
@@ -775,6 +776,87 @@ package body Prunt.Config.Test is
       end;
    end Test_Config_Data_Set_Get_Integer;
 
+   procedure Test_Check_Bounds (T : in out Trendy_Test.Operation'Class) is
+   begin
+      T.Register;
+
+      Schemas  : constant Config_Schema_Maps.Map :=
+        ["M" =>
+           Versioned_Config_Schema'
+             (Version             => 1,
+              Module_Instance_Tag => <>,
+              Top_Level_Items     =>
+                ["i" =>
+                   Config_Property_Parameters_Integer'
+                     (Category     => <>,
+                      Experimental => False,
+                      Present_When => P,
+                      Description  => "",
+                      Min          => 0,
+                      Max          => 10,
+                      Unit         => "",
+                      Default      => 5)])];
+      Filename : constant String := Next_Test_Filename;
+
+      declare
+         File : constant Config_File := Create (Filename, Schemas);
+         Data : constant Config_Data := File.Get_Data ("M");
+
+         --  Each returns the message of the Constraint_Error which Check_Bounds raises, or "" if it raises none.
+
+         function Integer_Error (Value, Min, Max : Long_Long_Integer) return String is
+         begin
+            Data.Check_Bounds ([1 => "i"], Value, Min, Max);
+            return "";
+         exception
+            when E : Constraint_Error =>
+               return Ada.Exceptions.Exception_Message (E);
+         end Integer_Error;
+
+         function Float_Error (Value, Min, Max : Dimensionless) return String is
+         begin
+            Data.Check_Bounds ([1 => "i"], Value, Min, Max);
+            return "";
+         exception
+            when E : Constraint_Error =>
+               return Ada.Exceptions.Exception_Message (E);
+         end Float_Error;
+
+         function Ratio_Error (Numerator, Denominator : Dimensionless) return String is
+         begin
+            Data.Check_Bounds ([1 => "i"], Dimensionless_Ratio'(Numerator, Denominator), 0.5, 2.0);
+            return "";
+         exception
+            when E : Constraint_Error =>
+               return Ada.Exceptions.Exception_Message (E);
+         end Ratio_Error;
+
+         function Contains (Message, Part : String) return Boolean
+         is (Ada.Strings.Fixed.Index (Message, Part) > 0);
+      begin
+         T.Assert
+           (Integer_Error (0, 0, 10) = "" and then Integer_Error (10, 0, 10) = "", "Integer bounds are inclusive");
+         T.Assert (Integer_Error (-1, 0, 10) /= "", "An integer below its bounds is rejected");
+         T.Assert
+           (Contains (Integer_Error (256, 0, 255), "256 is out of range, allowed range is 0 .. 255."),
+            "An integer above its bounds is rejected with its value and the allowed range");
+         T.Assert (Contains (Integer_Error (11, 0, 10), "(Path: "), "The message names the path");
+
+         T.Assert
+           (Float_Error (0.0, 0.0, 1.0) = "" and then Float_Error (1.0, 0.0, 1.0) = "", "Float bounds are inclusive");
+         T.Assert (Float_Error (-0.1, 0.0, 1.0) /= "", "A float below its bounds is rejected");
+         T.Assert (Float_Error (1.5, 0.0, 1.0) /= "", "A float above its bounds is rejected");
+
+         T.Assert (Ratio_Error (3.0, 2.0) = "" and then Ratio_Error (1.0, 2.0) = "", "Ratio bounds are inclusive");
+         T.Assert (Ratio_Error (1.0, 4.0) /= "", "A ratio below its bounds is rejected");
+         T.Assert (Ratio_Error (5.0, 2.0) /= "", "A ratio above its bounds is rejected");
+         T.Assert
+           (Contains (Ratio_Error (1.0, 0.0), "Denominator must not be zero."),
+            "A ratio with a zero denominator is rejected");
+         T.Assert (Ratio_Error (1.0E300, 1.0E-300) /= "", "A ratio whose quotient overflows is rejected");
+      end;
+   end Test_Check_Bounds;
+
    procedure Test_Config_Data_Set_Get_Variant (T : in out Trendy_Test.Operation'Class) is
    begin
       T.Register;
@@ -1148,24 +1230,30 @@ package body Prunt.Config.Test is
    begin
       T.Register;
 
+      --  Names containing "$" must not make distinct options share documentation, as they did when the key was a
+      --  "$"-separated string: ("M", ["s", "t"]), ("M", ["s$t"]) and ("M$s", ["t"]) were all "M$s$t".
       declare
-         Boolean_Property : constant Config_Property_Parameters_Boolean :=
+         use type Config_Data_Paths.Vector;
+         use type Config_Data_Path_Vectors.Vector;
+
+         Boolean_Property  : constant Config_Property_Parameters_Boolean :=
            (Category => <>, Experimental => False, Present_When => P, Description => "Plain", Default => False);
-         Schemas          : constant Config_Schema_Maps.Map :=
-           ["M" =>
+         Schemas           : constant Config_Schema_Maps.Map :=
+           ["M"   =>
               Versioned_Config_Schema'
                 (Version             => 1,
                  Module_Instance_Tag => <>,
                  Top_Level_Items     =>
-                   ["s" =>
+                   ["s"   =>
                       Config_Property_Parameters_Sequence'
                         (Category     => <>,
                          Experimental => False,
                          Present_When => P,
                          Description  => "",
                          Tabbed       => False,
-                         Children     => ["b" => Boolean_Property, "hidden" => Boolean_Property]),
-                    "v" =>
+                         Children     => ["t" => Boolean_Property, "hidden" => Boolean_Property]),
+                    "s$t" => Boolean_Property,
+                    "v"   =>
                       Config_Property_Parameters_Variant'
                         (Category     => <>,
                          Experimental => False,
@@ -1180,38 +1268,61 @@ package body Prunt.Config.Test is
                                  Present_When => P,
                                  Description  => "",
                                  Tabbed       => False,
-                                 Children     => ["x" => Boolean_Property])])])];
-         Overrides        : constant Config_Override_Vectors.Vector :=
+                                 Children     => ["x" => Boolean_Property])])]),
+            "M$s" =>
+              Versioned_Config_Schema'
+                (Version => 1, Module_Instance_Tag => <>, Top_Level_Items => ["t" => Boolean_Property])];
+         Overrides         : constant Config_Override_Vectors.Vector :=
            [Config_Override'
               (Owner => "M", Path => Config_Data_Paths.Vector'(["s", "hidden"]), Value => Create (True))];
-         File             : constant Config_File := Create (Next_Test_Filename, Schemas, Overrides);
-         Requested        : Config_Data_Paths.Vector;
+         File              : constant Config_File := Create (Next_Test_Filename, Schemas, Overrides);
+         Requested_Modules : Config_Data_Paths.Vector;
+         Requested_Paths   : Config_Data_Path_Vectors.Vector;
 
-         function Documentation (Key : Virtual_String) return Virtual_String is
+         function Documentation (Module_Name : Virtual_String; Path : Config_Data_Paths.Vector) return Virtual_String
+         is
+            Text      : Virtual_String := "Doc " & Module_Name & ":";
+            Separator : Virtual_String := "";
          begin
-            Requested.Append (Key);
-            return (if Key = "M$v" then "" else "Doc " & Key);
+            Requested_Modules.Append (Module_Name);
+            Requested_Paths.Append (Path);
+
+            if Module_Name = "M" and Path = Config_Data_Paths.Vector'(["v"]) then
+               return "";
+            end if;
+
+            for Name of Path loop
+               Text := Text & Separator & Name;
+               Separator := "/";
+            end loop;
+
+            return Text;
          end Documentation;
 
          Plain_JSON  : constant JSON_Value := Read (File.Get_Schema_String);
          Schema_JSON : constant JSON_Value := Read (File.Get_Schema_String (Documentation'Access));
          M           : constant JSON_Value := Schema_JSON.Get ("Config").Get ("M").Get ("Config");
          A           : constant JSON_Value := M.Get ("v").Get ("Children").Get ("A");
-
-         use type Config_Data_Paths.Vector;
       begin
+         T.Assert (Requested_Modules = Config_Data_Paths.Vector'(["M", "M", "M", "M", "M", "M", "M$s"]));
          T.Assert
-           (Requested = Config_Data_Paths.Vector'(["M$s", "M$s$b", "M$v", "M$v$Children$A", "M$v$Children$A$x"]));
-         T.Assert (M.Get ("s").Get ("Board_Documentation").Get = "Doc M$s");
-         T.Assert (M.Get ("s").Get ("Children").Get ("b").Get ("Board_Documentation").Get = "Doc M$s$b");
-         T.Assert (M.Get ("s").Get ("Children").Get ("b").Get ("Description").Get = "Plain");
+           (Requested_Paths
+            = Config_Data_Path_Vectors.Vector'
+                ([["s"], ["s", "t"], ["s$t"], ["v"], ["v", "Children", "A"], ["v", "Children", "A", "x"], ["t"]]));
+         T.Assert (M.Get ("s").Get ("Board_Documentation").Get = "Doc M:s");
+         T.Assert (M.Get ("s").Get ("Children").Get ("t").Get ("Board_Documentation").Get = "Doc M:s/t");
+         T.Assert (M.Get ("s").Get ("Children").Get ("t").Get ("Description").Get = "Plain");
+         T.Assert (M.Get ("s$t").Get ("Board_Documentation").Get = "Doc M:s$t");
          T.Assert (not M.Get ("v").Has_Field ("Board_Documentation"));
-         T.Assert (A.Get ("Board_Documentation").Get = "Doc M$v$Children$A");
-         T.Assert (A.Get ("Children").Get ("x").Get ("Board_Documentation").Get = "Doc M$v$Children$A$x");
+         T.Assert (A.Get ("Board_Documentation").Get = "Doc M:v/Children/A");
+         T.Assert (A.Get ("Children").Get ("x").Get ("Board_Documentation").Get = "Doc M:v/Children/A/x");
+         T.Assert
+           (Schema_JSON.Get ("Config").Get ("M$s").Get ("Config").Get ("t").Get ("Board_Documentation").Get
+            = "Doc M$s:t");
 
          --  Without documentation the schema is the cached one, which has none.
          T.Assert
-           (not Plain_JSON.Get ("Config").Get ("M").Get ("Config").Get ("s").Get ("Children").Get ("b").Has_Field
+           (not Plain_JSON.Get ("Config").Get ("M").Get ("Config").Get ("s").Get ("Children").Get ("t").Has_Field
                   ("Board_Documentation"));
          T.Assert (File.Get_Schema_String = Generate_Schemas_String (Schemas, Overrides));
       end;
@@ -4261,68 +4372,13 @@ package body Prunt.Config.Test is
          "Migrated file exposes override");
    end Test_Config_Overrides_Prune_During_Migration;
 
-   procedure Test_Config_Overrides_Removed_Restores_Defaults (T : in out Trendy_Test.Operation'Class) is
+   procedure Test_Config_Missing_Field_Not_Restored (T : in out Trendy_Test.Operation'Class) is
    begin
       T.Register;
 
-      Filename : constant String := Next_Test_Filename;
-      Content  : constant String :=
-        "{"
-        & """Prunt config version"": 1,"
-        & """Config"": {"
-        & "   ""M"": {"
-        & "      ""Version"": 1,"
-        & "      ""Config"": {""s"": {""i"": 3, ""j"": 4}}"
-        & "   }"
-        & "}"
-        & "}";
-
-      declare
-         F : Mockable.Text_IO.File_Type;
-      begin
-         Mockable.Text_IO.Create (F, Mockable.Text_IO.Out_File, Filename);
-         Mockable.Text_IO.Put_Line (F, Content);
-         Mockable.Text_IO.Close (F);
-      end;
-
-      declare
-         File : constant Config_File := Create (Filename, Override_Test_Schemas, Override_I)
-         with Unreferenced;
-      begin
-         null;
-      end;
-
-      T.Assert
-        (not Read_Test_File (Filename).Get ("Config").Get ("M").Get ("Config").Get ("s").Has_Field ("i"),
-         "Config file exposes override");
-
-      declare
-         File : constant Config_File := Create (Filename, Override_Test_Schemas);
-         Data : Config_Data := File.Get_Data ("M");
-
-         Stored_JSON : constant JSON_Value := Read (File.Get_Data_String);
-         Schema_JSON : constant JSON_Value := Read (File.Get_Schema_String);
-         Disk_JSON   : constant JSON_Value := Read_Test_File (Filename);
-      begin
-         T.Assert
-           (Data.Get (Config_Data_Paths.Vector'(["s", "i"])) = Long_Long_Integer'(1), "Removed override not default");
-         T.Assert (Data.Get (Config_Data_Paths.Vector'(["s", "j"])) = Long_Long_Integer'(4), "Stored value lost");
-         T.Assert
-           (Stored_JSON.Get ("Config").Get ("M").Get ("Config").Get ("s").Get ("i").Get = Long_Long_Integer'(1),
-            "Stored config lacks restored field");
-         T.Assert
-           (Schema_JSON.Get ("Config").Get ("M").Get ("Config").Get ("s").Get ("Children").Has_Field ("i"),
-            "Schema hides removed override");
-         T.Assert
-           (Disk_JSON.Get ("Config").Get ("M").Get ("Config").Get ("s").Get ("i").Get = Long_Long_Integer'(1),
-            "Config file lacks restored field");
-      end;
-   end Test_Config_Overrides_Removed_Restores_Defaults;
-
-   procedure Test_Config_Overrides_Active_Does_Not_Rewrite_File (T : in out Trendy_Test.Operation'Class) is
-   begin
-      T.Register;
-
+      --  A missing setting must not be filled with its default when the module version matches, as the default may
+      --  differ from what the machine was configured with (a motor direction, for example). This also holds when the
+      --  field was pruned by an override that has since been removed.
       Filename : constant String := Next_Test_Filename;
       Content  : constant String :=
         "{"
@@ -4343,61 +4399,22 @@ package body Prunt.Config.Test is
          Mockable.Text_IO.Close (F);
       end;
 
-      declare
-         File : constant Config_File := Create (Filename, Override_Test_Schemas, Override_I);
-         Data : Config_Data := File.Get_Data ("M");
       begin
-         T.Assert (Data.Get (Config_Data_Paths.Vector'(["s", "i"])) = Long_Long_Integer'(7), "Override not live");
-         T.Assert (Data.Get (Config_Data_Paths.Vector'(["s", "j"])) = Long_Long_Integer'(4), "Stored value lost");
+         declare
+            File : constant Config_File := Create (Filename, Override_Test_Schemas)
+            with Unreferenced;
+         begin
+            T.Fail ("Missing field filled from defaults");
+         end;
+      exception
+         when Constraint_Error =>
+            null;
       end;
 
-      declare
-         F         : Mockable.Text_IO.File_Type;
-         Disk_Text : Unbounded_String;
-      begin
-         Mockable.Text_IO.Open (F, Mockable.Text_IO.In_File, Filename);
-         while not Mockable.Text_IO.End_Of_File (F) loop
-            Append (Disk_Text, Mockable.Text_IO.Get_Line (F));
-         end loop;
-         Mockable.Text_IO.Close (F);
-
-         T.Assert (To_String (Disk_Text) = Content, "File rewritten while override still hides its field");
-      end;
-   end Test_Config_Overrides_Active_Does_Not_Rewrite_File;
-
-   procedure Test_Add_Missing_Defaults (T : in out Trendy_Test.Operation'Class) is
-      Defaults : constant JSON_Value := Read ("{""a"": 1, ""s"": {""b"": 2, ""c"": 3}}");
-   begin
-      T.Register;
-
-      T.Assert (not Add_Missing_Defaults (Create (Long_Long_Integer'(5)), Defaults), "Non-object target changed");
-      T.Assert (not Add_Missing_Defaults (Create_Object, Create (Long_Long_Integer'(5))), "Non-object defaults used");
-
-      declare
-         Target : constant JSON_Value := Read ("{""a"": 9, ""s"": {""b"": 8}}");
-      begin
-         T.Assert (Add_Missing_Defaults (Target, Defaults), "Nested missing member not reported");
-         T.Assert (Target.Get ("a").Get = Long_Long_Integer'(9), "Existing member replaced");
-         T.Assert (Target.Get ("s").Get ("b").Get = Long_Long_Integer'(8), "Existing nested member replaced");
-         T.Assert (Target.Get ("s").Get ("c").Get = Long_Long_Integer'(3), "Nested member not added");
-         T.Assert (not Add_Missing_Defaults (Target, Defaults), "Complete target reported as changed");
-      end;
-
-      declare
-         Target : constant JSON_Value := Read ("{""a"": 9, ""s"": 7}");
-      begin
-         T.Assert (not Add_Missing_Defaults (Target, Defaults), "Mismatched member reported as changed");
-         T.Assert (Target.Get ("s").Get = Long_Long_Integer'(7), "Mismatched member replaced");
-      end;
-
-      declare
-         Target : constant JSON_Value := Create_Object;
-      begin
-         T.Assert (Add_Missing_Defaults (Target, Defaults), "Missing members not reported");
-         Defaults.Get ("s").Set_Field ("b", Create (Long_Long_Integer'(6)));
-         T.Assert (Target.Get ("s").Get ("b").Get = Long_Long_Integer'(2), "Added member shares defaults");
-      end;
-   end Test_Add_Missing_Defaults;
+      T.Assert
+        (not Read_Test_File (Filename).Get ("Config").Get ("M").Get ("Config").Get ("s").Has_Field ("i"),
+         "Config file rewritten with default");
+   end Test_Config_Missing_Field_Not_Restored;
 
    procedure Test_Config_Override_Helper_Edges (T : in out Trendy_Test.Operation'Class) is
       Helper_Schemas : constant Config_Schema_Maps.Map :=
@@ -5318,6 +5335,75 @@ package body Prunt.Config.Test is
       end;
    end Test_Patch_Base_Revision;
 
+   procedure Test_Patch_Result_Snapshot (T : in out Trendy_Test.Operation'Class) is
+      use type Ada.Containers.Count_Type;
+
+      function Patch_I (Value : Natural) return Virtual_String
+      is ("{""Prunt config version"": 1, ""Config"": {""M"": {""Version"": 1, ""Config"": {""i"": "
+          & Conversions.To_Virtual_String (Ada.Strings.Fixed.Trim (Value'Image, Ada.Strings.Both))
+          & "}}}}");
+
+      function Stored_I (Stored : Virtual_String) return Long_Long_Integer
+      is (Read (Stored).Get ("Config").Get ("M").Get ("Config").Get ("i").Get);
+   begin
+      T.Register;
+      File     : constant Config_File := Create (Next_Test_Filename, Persistence_Schemas);
+      Data     : Config_Data := File.Get_Data ("M");
+      Result   : Virtual_String;
+      Revision : Virtual_String;
+      Errors   : Config_Error_Vectors.Vector;
+      Conflict : Boolean;
+      Calls    : Natural := 0;
+
+      declare
+         procedure Save_Then_Check (Snapshot : Config_File);
+         --  Save the module, as M500 may just after the patch, then check that Snapshot is still the result.
+
+         procedure Check_Unchanged (Snapshot : Config_File);
+         --  Check that Snapshot is the result and report a validation error.
+
+         procedure Save_Then_Check (Snapshot : Config_File) is
+            Snapshot_Data : constant Config_Data := Snapshot.Get_Data ("M");
+            Saves         : constant Save_Counter := File.Last_Save;
+         begin
+            Calls := @ + 1;
+            T.Assert (Snapshot.Last_Save = Saves, "The snapshot must carry the save count of the result.");
+            Data.Set ([1 => "i"], Long_Long_Integer'(3));
+            Data.Save;
+            T.Assert (File.Get_Data_String /= Result, "The module save must change the stored config.");
+            T.Assert (Snapshot.Get_Data_String = Result, "The snapshot must be the config returned by the patch.");
+            T.Assert (Config_Revision (Snapshot.Get_Data_String) = Revision, "The snapshot must have the revision.");
+            T.Assert (Snapshot_Data.Get ([1 => "i"]) = Long_Long_Integer'(5), "Validation must see the patch.");
+            Errors.Append (Config_Error'([1 => "Config"], "Validation error."));
+         end Save_Then_Check;
+
+         procedure Check_Unchanged (Snapshot : Config_File) is
+         begin
+            Calls := @ + 1;
+            T.Assert (Snapshot.Get_Data_String = Result, "The snapshot must be the config returned by the patch.");
+            Errors.Append (Config_Error'([1 => "Config"], "Validation error."));
+         end Check_Unchanged;
+      begin
+         File.Apply_Untrusted_Patch (Patch_I (5), Result, Revision, Errors, Conflict, Save_Then_Check'Access);
+         T.Assert (Calls = 1, "A valid patch must be validated once.");
+         T.Assert (not Conflict and then Stored_I (Result) = 5, "The result must include the patch.");
+         T.Assert (Errors.Length = 1, "Validation errors must be returned with the patch.");
+         T.Assert (Stored_I (File.Get_Data_String) = 3, "The later module save must stay stored.");
+
+         File.Apply_Untrusted_Patch ("{}", Result, Revision, Errors, Conflict, Check_Unchanged'Access);
+         T.Assert (Calls = 2 and then Errors.Length = 1, "Fetching the stored config must validate it.");
+         T.Assert (Stored_I (Result) = 3, "Fetching must return the module's save.");
+
+         File.Apply_Untrusted_Patch
+           ("{""Base revision"": ""0""}", Result, Revision, Errors, Conflict, Check_Unchanged'Access);
+         T.Assert (Conflict and then Calls = 2, "A conflicting patch must not be validated.");
+
+         File.Apply_Untrusted_Patch
+           ("{""Config"": {""Unknown"": {}}}", Result, Revision, Errors, Conflict, Check_Unchanged'Access);
+         T.Assert (not Errors.Is_Empty and then Calls = 2, "A rejected patch must not be validated.");
+      end;
+   end Test_Patch_Result_Snapshot;
+
    function All_Tests return Trendy_Test.Test_Group is
    begin
       return
@@ -5325,6 +5411,7 @@ package body Prunt.Config.Test is
          Test_Stored_Snapshot_Overrides'Access,
          Test_Stored_Snapshot_Ownership'Access,
          Test_Patch_Base_Revision'Access,
+         Test_Patch_Result_Snapshot'Access,
          Test_Config_Initial_Write_Interruptions'Access,
          Test_Config_Failed_Patch_And_Validation'Access,
          Test_Migration_Copy_Rejected'Access,
@@ -5346,6 +5433,7 @@ package body Prunt.Config.Test is
          Test_Config_Data_Set_Get_Float'Access,
          Test_Config_Data_Set_Get_Float_Ratio'Access,
          Test_Config_Data_Set_Get_Integer'Access,
+         Test_Check_Bounds'Access,
          Test_Config_Data_Set_Get_Variant'Access,
          Test_Create_Default_Module_Config'Access,
          Test_Create_Default_Module_Config_Unhandled_Property'Access,
@@ -5420,9 +5508,7 @@ package body Prunt.Config.Test is
          Test_Config_Overrides_Hide_Whole_Nodes'Access,
          Test_Config_Overrides_Invalid'Access,
          Test_Config_Overrides_Prune_During_Migration'Access,
-         Test_Config_Overrides_Removed_Restores_Defaults'Access,
-         Test_Config_Overrides_Active_Does_Not_Rewrite_File'Access,
-         Test_Add_Missing_Defaults'Access,
+         Test_Config_Missing_Field_Not_Restored'Access,
          Test_Config_Override_Helper_Edges'Access,
          Test_Config_Path_Selected_Variant'Access,
          Test_Config_Path_Unselected_Variant_Does_Not_Report'Access,

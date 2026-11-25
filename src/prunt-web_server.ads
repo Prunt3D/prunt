@@ -76,7 +76,8 @@ generic
      function Get_Extra_HTTP_Content (Name : Virtual_String) return access constant Ada.Streams.Stream_Element_Array;
    with procedure Release_Extra_HTTP_Content (Content : not null access constant Ada.Streams.Stream_Element_Array);
    Exception_Occurrence_Holder : in out Exception_Occurrence_Holders.Exception_Occurrence_Holder_Type;
-   Config_Schema_String : Virtual_String;
+   with function Get_Config_Schema_String return Virtual_String;
+   --  The configuration schema, which may change once, when the controller adds the board-specific documentation.
    Status_Schema_String : Virtual_String;
    Gcode_JSON_String : Virtual_String;
    with function Get_Status_Values_String return Virtual_String;

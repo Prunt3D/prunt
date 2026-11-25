@@ -403,6 +403,7 @@ package body Prunt.Default_Modules.Homing.Test is
          Null_Ref : constant My_Modules.Module_Instance_Shared_Pointers.Ref :=
            My_Modules.Module_Instance_Shared_Pointers.Null_Ref;
          Raised   : Boolean;
+         Changed  : User_Config;
       begin
          pragma Warnings (Off, "*modified by call, but value might not be referenced");
          User_Config_To_Config_Data (Data, Stored);
@@ -444,6 +445,38 @@ package body Prunt.Default_Modules.Homing.Test is
                        .Threshold
                      = 100,
             "An out-of-range threshold is rejected and changes nothing");
+
+         --  Release builds do not check the threshold's range when it is assigned, which suppressing the check
+         --  reproduces here, so the generated writer must reject the value itself. X, which it writes before Y, has a
+         --  valid new threshold that must not be written either.
+         Changed := Instance.Get_Config;
+         Changed.Homing.Axes (X_Axis).Homing_Method.Home_To_Detector.Detector.StallGuard4_Parameters.Threshold := 7;
+         declare
+            pragma Suppress (Range_Check);
+         begin
+            Changed.Homing.Axes (Y_Axis).Homing_Method.Home_To_Detector.Detector.StallGuard2_Parameters.Threshold :=
+              User_Config_Integer'Value ("64");
+         end;
+         Raised := False;
+         begin
+            User_Config_To_Config_Data (Data, Changed);
+         exception
+            when Constraint_Error =>
+               Raised := True;
+         end;
+         declare
+            Written : constant User_Config := Config_Data_To_User_Config (Data);
+         begin
+            T.Assert
+              (Raised
+               and then Written.Homing.Axes (X_Axis).Homing_Method.Home_To_Detector.Detector.StallGuard4_Parameters
+                          .Threshold
+                        = 100
+               and then Written.Homing.Axes (Y_Axis).Homing_Method.Home_To_Detector.Detector.StallGuard2_Parameters
+                          .Threshold
+                        = -10,
+               "The configuration writer rejects a value outside its bounds before it writes any value");
+         end;
 
          Raised := False;
          begin

@@ -927,7 +927,7 @@ package body Prunt.Web_Server is
       --  should we handle it as if the target was "/"?
       if Status.Kind = File then
          if Status.File = "config/schema" then
-            Reply_JSON (Client, 200, "OK", Config_Schema_String, Get);
+            Reply_JSON (Client, 200, "OK", Get_Config_Schema_String, Get);
          elsif Status.File = "config/values" then
             declare
                Ignored_Conflict : Boolean;

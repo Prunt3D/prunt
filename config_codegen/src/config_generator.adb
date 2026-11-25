@@ -786,6 +786,31 @@ package body Config_Generator is
          end if;
       end Emit_Setter;
 
+      --  User_Config_To_Config_Data runs its body twice, first with Write_Values False and then with it True. The
+      --  first pass checks every bounded value and the second sets them all, so a value outside its bounds raises
+      --  Constraint_Error before Data changes. Release builds suppress range checks, so a module can give a
+      --  configuration component a value outside its range without an exception, and the generated checks are what
+      --  keep such a value out of the configuration.
+
+      procedure Emit_Set (Set_Arguments : Virtual_String; Location : String := GNAT.Source_Info.Source_Location) is
+      begin
+         Emit_Setter ("if Write_Values then Data.Set (" & Set_Arguments & "); end if;", Location);
+      end Emit_Set;
+      --  Emit the setting of a value without bounds.
+
+      procedure Emit_Checked_Set
+        (Set_Arguments, Check_Arguments : Virtual_String; Location : String := GNAT.Source_Info.Source_Location) is
+      begin
+         Emit_Setter
+           ("if Write_Values then Data.Set ("
+            & Set_Arguments
+            & "); else Data.Check_Bounds ("
+            & Check_Arguments
+            & "); end if;",
+            Location);
+      end Emit_Checked_Set;
+      --  Emit the setting of a value with bounds, which Prunt.Config.Check_Bounds checks it against on the first pass.
+
       function Path_To_Vector_Access_String (Path : String_Vectors.Vector) return Virtual_String is
          Result : Virtual_String := "";
       begin
@@ -946,7 +971,7 @@ package body Config_Generator is
             & ")");
          Emit_Reader
            (Reader_Prefix & " := Boolean'(Data.Get(Prunt.Config.Config_Data_Paths.Vector'[" & Path_Str & "]));");
-         Emit_Setter ("Data.Set (Prunt.Config.Config_Data_Paths.Vector'[" & Path_Str & "], " & Ada_Expr & ");");
+         Emit_Set ("Prunt.Config.Config_Data_Paths.Vector'[" & Path_Str & "], " & Ada_Expr);
       end Handle_Boolean;
 
       procedure Handle_String
@@ -967,7 +992,7 @@ package body Config_Generator is
             & Presentation_Associations (Outer)
             & ")");
          Emit_Reader (Reader_Prefix & " := Data.Get (Prunt.Config.Config_Data_Paths.Vector'[" & Path_Str & "]);");
-         Emit_Setter ("Data.Set (Prunt.Config.Config_Data_Paths.Vector'[" & Path_Str & "], " & Ada_Expr & ");");
+         Emit_Set ("Prunt.Config.Config_Data_Paths.Vector'[" & Path_Str & "], " & Ada_Expr);
       end Handle_String;
 
       procedure Handle_Float
@@ -977,10 +1002,14 @@ package body Config_Generator is
          Reader_Prefix : Virtual_String;
          Ada_Expr      : Virtual_String)
       is
-         Path_Str  : constant Virtual_String := Path_To_Vector_Access_String (Path);
-         Min_Expr  : constant Virtual_String := Expand_Index_Level (Outer.Min);
-         Max_Expr  : constant Virtual_String := Expand_Index_Level (Outer.Max);
-         Read_Expr : Virtual_String := "Data.Get (Prunt.Config.Config_Data_Paths.Vector'[" & Path_Str & "])";
+         Path_Str    : constant Virtual_String := Path_To_Vector_Access_String (Path);
+         Min_Expr    : constant Virtual_String := Expand_Index_Level (Outer.Min);
+         Max_Expr    : constant Virtual_String := Expand_Index_Level (Outer.Max);
+         Read_Expr   : Virtual_String := "Data.Get (Prunt.Config.Config_Data_Paths.Vector'[" & Path_Str & "])";
+         To_Display  : constant Virtual_String :=
+           (if Float_Val.Unit.Conversion /= "" then " / (" & Float_Val.Unit.Conversion & ")" else "");
+         Path_Vector : constant Virtual_String := "Prunt.Config.Config_Data_Paths.Vector'[" & Path_Str & "]";
+         Value_Expr  : constant Virtual_String := "(" & Ada_Expr & ")" & To_Display;
       begin
          Emit_Config_Map
            ("Prunt.Config.Config_Property_Parameters_Float'(Description => """
@@ -1020,14 +1049,21 @@ package body Config_Generator is
               & ")))";
          end if;
          Emit_Reader (Reader_Prefix & " := " & Read_Expr & ";");
-         Emit_Setter
-           ("Data.Set (Prunt.Config.Config_Data_Paths.Vector'["
-            & Path_Str
-            & "], ("
-            & Ada_Expr
-            & ")"
-            & (if Float_Val.Unit.Conversion /= "" then " / (" & Float_Val.Unit.Conversion & ")" else "")
-            & ");");
+         --  Check in display units with the bounds of the schema, which are what Save checks the stored value against.
+         Emit_Checked_Set
+           (Set_Arguments   => Path_Vector & ", " & Value_Expr,
+            Check_Arguments =>
+              Path_Vector
+              & ", "
+              & Value_Expr
+              & ", ("
+              & Min_Expr
+              & ")"
+              & To_Display
+              & ", ("
+              & Max_Expr
+              & ")"
+              & To_Display);
       end Handle_Float;
 
       procedure Handle_Ratio
@@ -1054,7 +1090,18 @@ package body Config_Generator is
             & Presentation_Associations (Outer)
             & ")");
          Emit_Reader (Reader_Prefix & " := Data.Get (Prunt.Config.Config_Data_Paths.Vector'[" & Path_Str & "]);");
-         Emit_Setter ("Data.Set (Prunt.Config.Config_Data_Paths.Vector'[" & Path_Str & "], " & Ada_Expr & ");");
+         Emit_Checked_Set
+           (Set_Arguments   => "Prunt.Config.Config_Data_Paths.Vector'[" & Path_Str & "], " & Ada_Expr,
+            Check_Arguments =>
+              "Prunt.Config.Config_Data_Paths.Vector'["
+              & Path_Str
+              & "], "
+              & Ada_Expr
+              & ", ("
+              & Min_Expr
+              & "), ("
+              & Max_Expr
+              & ")");
       end Handle_Ratio;
 
       procedure Handle_Integer
@@ -1092,12 +1139,19 @@ package body Config_Generator is
             & "(Long_Long_Integer'(Data.Get (Prunt.Config.Config_Data_Paths.Vector'["
             & Path_Str
             & "])));");
-         Emit_Setter
-           ("Data.Set (Prunt.Config.Config_Data_Paths.Vector'["
-            & Path_Str
-            & "], Long_Long_Integer ("
-            & Ada_Expr
-            & "));");
+         Emit_Checked_Set
+           (Set_Arguments   =>
+              "Prunt.Config.Config_Data_Paths.Vector'[" & Path_Str & "], Long_Long_Integer (" & Ada_Expr & ")",
+            Check_Arguments =>
+              "Prunt.Config.Config_Data_Paths.Vector'["
+              & Path_Str
+              & "], Long_Long_Integer ("
+              & Ada_Expr
+              & "), ("
+              & Min_Expr
+              & "), ("
+              & Max_Expr
+              & ")");
       end Handle_Integer;
 
       procedure Handle_Component
@@ -1159,8 +1213,7 @@ package body Config_Generator is
             & "'Value (VSS.Strings.Conversions.To_UTF_8_String (Data.Get (Prunt.Config.Config_Data_Paths.Vector'["
             & Path_Str
             & "])));");
-         Emit_Setter
-           ("Data.Set (Prunt.Config.Config_Data_Paths.Vector'[" & Path_Str & "], +(" & Ada_Expr & "'Image));");
+         Emit_Set ("Prunt.Config.Config_Data_Paths.Vector'[" & Path_Str & "], +(" & Ada_Expr & "'Image)");
       end Handle_Enum;
 
       procedure Handle_Array
@@ -1274,12 +1327,12 @@ package body Config_Generator is
 
          procedure Emit_Selected_Setter (Name : Virtual_String) is
          begin
-            Emit_Setter
-              ("Data.Set (Prunt.Config.Config_Data_Paths.Vector'["
+            Emit_Set
+              ("Prunt.Config.Config_Data_Paths.Vector'["
                & Path_To_Vector_Access_String (Path & [Record_Val.Discriminant, "Selected"])
                & "], """
                & Name
-               & """);");
+               & """");
          end Emit_Selected_Setter;
          --  Store the discriminant of a variant chosen by the user. The reader picks the variant from this Selected
          --  value alone, so writing only the active variant's fields would leave the previous variant selected.
@@ -1968,6 +2021,8 @@ package body Config_Generator is
          Emit_Setter ("pragma Extensions_Allowed (On);");
          Emit_Setter ("begin");
          Emit_Setter ("pragma Annotate (Xcov, Exempt_On, ""Generated config conversion."");");
+         Emit_Setter ("--  Check every bounded value on the first pass and set the values on the second.");
+         Emit_Setter ("for Write_Values in Boolean loop");
 
          Handle_Item
            (Item          => Data.Config (Data.Root_Type),
@@ -1976,6 +2031,7 @@ package body Config_Generator is
             Reader_Prefix => "Result",
             Ada_Prefix    => "Config");
 
+         Emit_Setter ("end loop;");
          Emit_Setter ("pragma Annotate (Xcov, Exempt_Off);");
          Emit_Setter ("pragma Style_Checks (On);");
          Emit_Setter (Text => "end User_Config_To_Config_Data;", Trailing_Line_Feed => False);

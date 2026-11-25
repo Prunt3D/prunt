@@ -3053,6 +3053,8 @@ package body Prunt.Controller is
       end Wait_For_Run_End;
 
    begin
+      Config_Schema.Set (Active_Config_File.Get_Schema_String (Board_Documentation'Access));
+      --  Set before startup is marked done, so that a web page that sees startup done gets the documented schema.
       Reset_Runtime_State;
       Reload_Signal.Mark_Startup_Done;
 
@@ -3442,12 +3444,27 @@ package body Prunt.Controller is
       is
          use type Config.Save_Counter;
 
+         Validated              : Boolean := False;
+         Validated_Save_Counter : Config.Save_Counter;
+
          procedure Report_Config_Error (Path : Config.Config_Data_Paths.Vector; Message : Virtual_String);
+
+         procedure Validate_Modules (Snapshot : Config.Config_File);
+         --  Report the errors found by loading temporary modules on Snapshot.
 
          procedure Report_Config_Error (Path : Config.Config_Data_Paths.Vector; Message : Virtual_String) is
          begin
             Errors.Append (Config.Config_Error'(Path, Message));
          end Report_Config_Error;
+
+         procedure Validate_Modules (Snapshot : Config.Config_File) is
+            Temporary_Module_Instances : Module_Instance_Maps.Map :=
+              Recursive_Module_Initialization (Report_Config_Error'Access, Snapshot, Use_Scratch_Status => True);
+         begin
+            Temporary_Module_Instances.Reverse_Clear;
+            Validated_Save_Counter := Snapshot.Last_Save;
+            Validated := True;
+         end Validate_Modules;
       begin
          if Has_Cache and then Patch.Is_Empty and then Cached_Save_Counter = Active_Config_File.Last_Save then
             Result := Cached_Result;
@@ -3455,35 +3472,20 @@ package body Prunt.Controller is
             Errors := Cached_Errors;
             Conflict := False;
          else
-            Active_Config_File.Apply_Untrusted_Patch (Patch, Result, Revision, Errors, Conflict);
             --  We apply the patch to the active config file so it will be used by the next reset and won't be
             --  overwritten by modules. Temporary modules validate a snapshot of stored values without acquiring
-            --  another writer lease or changing the active modules' live configuration or status.
-            if Errors.Is_Empty then
-               --  There is no point trying to load the modules if there are errors when testing against the schema
-               --  as no patch is applied in that case.
-               declare
-                  My_Config_File : constant Config.Config_File := Active_Config_File.Stored_Snapshot;
-               begin
-                  --  A module may save (M500) between the patch and the snapshot. The errors and the cache must
-                  --  describe Result, so in that case return no module errors and leave the cache alone. The client
-                  --  sees the save counter change and fetches the newer config with its own errors.
-                  if My_Config_File.Get_Data_String = Result then
-                     declare
-                        Temporary_Module_Instances : Module_Instance_Maps.Map :=
-                          Recursive_Module_Initialization
-                            (Report_Config_Error'Access, My_Config_File, Use_Scratch_Status => True);
-                     begin
-                        Temporary_Module_Instances.Reverse_Clear;
-                     end;
+            --  another writer lease or changing the active modules' live configuration or status. The snapshot is
+            --  taken with the patch, so the errors describe Result even when a module saves (M500) in between. The
+            --  modules are not loaded when testing against the schema finds errors, as no patch is applied then.
+            Active_Config_File.Apply_Untrusted_Patch
+              (Patch, Result, Revision, Errors, Conflict, Validate_Result => Validate_Modules'Access);
 
-                     Cached_Result := Result;
-                     Cached_Revision := Revision;
-                     Cached_Errors := Errors;
-                     Cached_Save_Counter := My_Config_File.Last_Save;
-                     Has_Cache := True;
-                  end if;
-               end;
+            if Validated then
+               Cached_Result := Result;
+               Cached_Revision := Revision;
+               Cached_Errors := Errors;
+               Cached_Save_Counter := Validated_Save_Counter;
+               Has_Cache := True;
             end if;
          end if;
       end Apply;
@@ -3510,8 +3512,18 @@ package body Prunt.Controller is
 
    function Get_Config_Schema_String return Virtual_String is
    begin
-      return Config_Schema_String;
+      return Config_Schema.Get;
    end Get_Config_Schema_String;
+
+   protected body Config_Schema is
+      procedure Set (Schema : Virtual_String) is
+      begin
+         Current := Schema;
+      end Set;
+
+      function Get return Virtual_String
+      is (Current);
+   end Config_Schema;
 
    procedure Reset_Live_Config_To_Stored is
    begin

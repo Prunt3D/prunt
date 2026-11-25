@@ -392,6 +392,48 @@ procedure Tests is
          "the smart plug module must not claim bare M81");
    end Test_Smart_Plugs_Gcode_Routing;
 
+   procedure Test_Extra_Modules_Reserve_Default_Names (T : in out Trendy_Test.Operation'Class) is
+      use VSS.Strings;
+      use Dispatch_Helpers;
+      package Modules renames Machine_Idle_Timeout_Test_Controller_Types.My_Modules;
+
+      Plug         : constant Modules.Module'Class := Smart_Plugs_Module.Module'(Modules.Module with null record);
+      Power        : constant Modules.Module'Class := Power_Control_Module.Module'(Modules.Module with null record);
+      Selected     : constant Machine_Idle_Timeout_Test_Controller_Types.Module_Maps.Map := ["Smart Plug" => Plug];
+      All_Defaults : constant Machine_Idle_Timeout_Test_Controller_Types.Module_Maps.Map :=
+        ["Smart Plug" => Plug, "Power Control" => Power];
+
+      procedure Expect_Rejected (Extra_Name : Virtual_String; Message : String) is
+      begin
+         declare
+            Result : constant Machine_Idle_Timeout_Test_Controller_Types.Module_Maps.Map :=
+              Add_Extra_Modules (Selected, All_Defaults, [Extra_Name => Power])
+            with Unreferenced;
+         begin
+            T.Fail (Message);
+         end;
+      exception
+         when Constraint_Error =>
+            null;
+      end Expect_Rejected;
+   begin
+      T.Register;
+
+      Expect_Rejected ("Smart Plug", "an extra module must not reuse a selected default module's name");
+      Expect_Rejected
+        ("Power Control", "an extra module must not reuse the name of a default module this board leaves out");
+
+      declare
+         Result : constant Machine_Idle_Timeout_Test_Controller_Types.Module_Maps.Map :=
+           Add_Extra_Modules (Selected, All_Defaults, ["Board Power" => Power]);
+      begin
+         T.Assert (Natural (Result.Length) = 2, "a non-reserved extra module must be added to the selected defaults");
+         T.Assert (Result.Contains ("Smart Plug"), "the selected defaults must be kept");
+         T.Assert (Result.Contains ("Board Power"), "the extra module must be kept under its own key");
+         T.Assert (not Result.Contains ("Power Control"), "unselected defaults must not be added");
+      end;
+   end Test_Extra_Modules_Reserve_Default_Names;
+
    Timeout_Report_Count : Natural := 0
    with Atomic, Volatile;
 
@@ -598,6 +640,7 @@ procedure Tests is
    end Xcov_Dump;
 begin
    Trendy_Test.Register (Trendy_Test.Test_Group'[Test_Smart_Plugs_Gcode_Routing'Unrestricted_Access]);
+   Trendy_Test.Register (Trendy_Test.Test_Group'[Test_Extra_Modules_Reserve_Default_Names'Unrestricted_Access]);
    Trendy_Test.Register (Smart_Plugs_Test.All_Tests);
    Trendy_Test.Register (Power_Control_Test.All_Tests);
    Trendy_Test.Register (Internal_Status_Reporter_Test.All_Tests);

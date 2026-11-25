@@ -221,4 +221,20 @@ package body Prunt.Controller_Helpers is
       return Root_Object;
    end Build_Gcode_JSON;
 
+   function Add_Extra_Modules (Default_Modules, Reserved_Names, Extra_Modules : Module_Maps.Map) return Module_Maps.Map
+   is
+   begin
+      for C in Extra_Modules.Iterate loop
+         if Default_Modules.Contains (Module_Maps.Key (C)) or else Reserved_Names.Contains (Module_Maps.Key (C)) then
+            raise Constraint_Error
+              with
+                "Extra module name """
+                & Conversions.To_UTF_8_String (Module_Maps.Key (C))
+                & """ is reserved for a default module.";
+         end if;
+      end loop;
+
+      return Module_Maps."&" (Default_Modules, Extra_Modules);
+   end Add_Extra_Modules;
+
 end Prunt.Controller_Helpers;

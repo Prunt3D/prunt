@@ -21,7 +21,6 @@ with Ada.Exceptions;
 with Ada.Strings.Fixed;
 with Trendy_Test; use Trendy_Test;
 with Prunt.JSON;
-with Prunt.Mockable.Text_IO;
 with Prunt.Motion_Planner;
 with Prunt.Worker_Release_Test_Support;
 with VSS.Strings.Conversions;
@@ -1000,7 +999,6 @@ package body Prunt.Default_Modules.Kinematics.Test is
       Drivers     : Mock_Motor_Drivers;
 
       Stored_File_Name : constant String := Next_Test_Filename;
-      Stored           : Prunt.Mockable.Text_IO.File_Type;
    begin
       T.Register (Parallelize => False);
 
@@ -1048,17 +1046,25 @@ package body Prunt.Default_Modules.Kinematics.Test is
          T.Assert (Problem_Count = 0, "The default configuration has no slow limit");
       end;
 
-      --  A stored configuration with limits at, above and below 1E24.
-      Prunt.Mockable.Text_IO.Create (Stored, Prunt.Mockable.Text_IO.Out_File, Stored_File_Name);
-      Prunt.Mockable.Text_IO.Put_Line
-        (Stored,
-         "{""Prunt config version"": 1, ""Config"": {""Kinematics"": {""Version"": 1, ""Config"": {""Kinematics"": {"
-         & """Maximum_Tangential_Acceleration"": 2500.0, ""Maximum_Tangential_Crackle"": 1.0E25, "
-         & """Axial_Acceleration_Limits"": {""X_AXIS"": 1.0E100, ""Y_AXIS"": 4000.0, ""Z_AXIS"": 100, "
-         & """E_AXIS"": 1.0E24}, "
-         & """Axial_Crackle_Limits"": {""X_AXIS"": 1.0E30, ""Y_AXIS"": 1.0E30, ""Z_AXIS"": 1.0E30, "
-         & """E_AXIS"": 1.0E30}}}}}}");
-      Prunt.Mockable.Text_IO.Close (Stored);
+      --  A stored configuration with limits at, above and below 1E24. Every other field keeps its default, as a
+      --  configuration file must contain every field.
+      declare
+         File   : constant Config.Config_File := Config.Create (Stored_File_Name, Schemas);
+         Output : Virtual_String;
+         Errors : Config.Config_Error_Vectors.Vector;
+      begin
+         File.Apply_Untrusted_Patch
+           ("{""Prunt config version"": 1, ""Config"": {""Kinematics"": {""Version"": 1, ""Config"": {"
+            & """Kinematics"": {""Maximum_Tangential_Acceleration"": 2500.0, "
+            & """Maximum_Tangential_Crackle"": 1.0E25, "
+            & """Axial_Acceleration_Limits"": {""X_AXIS"": 1.0E100, ""Y_AXIS"": 4000.0, ""Z_AXIS"": 100, "
+            & """E_AXIS"": 1.0E24}, "
+            & """Axial_Crackle_Limits"": {""X_AXIS"": 1.0E30, ""Y_AXIS"": 1.0E30, ""Z_AXIS"": 1.0E30, "
+            & """E_AXIS"": 1.0E30}}}}}}",
+            Output,
+            Errors);
+         T.Assert (Errors.Is_Empty, "The stored limits are accepted");
+      end;
       declare
          File    : constant Config.Config_File := Config.Create (Stored_File_Name, Schemas);
          Parsed  : constant User_Config := Config_Data_To_User_Config (File.Get_Data ("Kinematics"));
