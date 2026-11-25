@@ -83,7 +83,8 @@ private
       --  Clear the blocker of a started instance, so that a wait it never cleared, for example one that raised, does
       --  not outlive it when the next instance fails to start. Once a later instance has started the blocker is its
       --  own, so it is left alone: a reference kept past teardown, such as a live heater request's, can release this
-      --  instance after the next run has published a wait.
+      --  instance while the next run starts or after it has published a wait. The check and the clear are serialized
+      --  with later starts, so a release that races a start can not erase a wait published after that start.
 
       overriding
       procedure Set_Blocker (Value : Virtual_String);

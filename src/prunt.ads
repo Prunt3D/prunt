@@ -286,6 +286,13 @@ package Prunt is
    --  A block-end handler raises this after motion stops to hand shutdown to the controller. The step generator
    --  abandons the block and waits for teardown without issuing any further hardware commands.
 
+   Loop_Move_Rejected : exception;
+   --  The step generator's loop-move check raises this after reporting with Report_External_Error that the hardware
+   --  can not run a homing loop move as planned. The check runs before any of the move's commands are queued, so the
+   --  step generator abandons the block at the safe stop before it and waits for teardown without issuing any further
+   --  hardware commands. The controller stops the current run, and the step generator remains available for an
+   --  in-process reload.
+
    Hardware_Communication_Error : exception;
    --  Hardware callbacks may raise this after reporting a communications failure with Report_External_Error. It
    --  cancels the current operation without treating an unavailable reply as successful completion. The controller

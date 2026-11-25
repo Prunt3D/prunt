@@ -83,11 +83,14 @@ package Prunt.Exception_Occurrence_Holders is
       Pending_Count           : Natural range 0 .. Max_Pending_Reports := 0;
    end Exception_Occurrence_Holder_Type;
 
+   function UTF_8_Text (Item : String) return Virtual_String;
+   --  Return Item, which should hold UTF-8 bytes, with each ill-formed sequence replaced by U+FFFD, where
+   --  Conversions.To_Virtual_String would raise Constraint_Error.
+
    function Exception_Information_Text (Occurrence : Ada.Exceptions.Exception_Occurrence) return Virtual_String;
-   --  Return the Exception_Information of Occurrence with each ill-formed UTF-8 sequence replaced by U+FFFD, where
-   --  Conversions.To_Virtual_String would raise Constraint_Error. A stored occurrence can hold such text: a hardware
-   --  adapter can pass any bytes to Report_External_Error, and the runtime cuts exception messages to 200 bytes, which
-   --  can split a multibyte character.
+   --  Return UTF_8_Text of the Exception_Information of Occurrence. A stored occurrence can hold ill-formed text: a
+   --  hardware adapter can pass any bytes to Report_External_Error, and the runtime cuts exception messages to 200
+   --  bytes, which can split a multibyte character.
 
    task type Report_Printer (Holder : not null access Exception_Occurrence_Holder_Type);
    --  Print the information of every exception reported to Holder on the current output and flush it. Never

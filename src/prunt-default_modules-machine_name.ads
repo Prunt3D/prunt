@@ -19,6 +19,7 @@
 
 pragma Extensions_Allowed (On);
 
+with Ada.Exceptions;
 with Ada.Tags;
 with Prunt.Config;
 with Prunt.Default_Modules.Config_Saving;
@@ -27,6 +28,8 @@ with Prunt.Module_Types; use Prunt.Module_Types;
 
 generic
    with package Config_Saving_Module is new Default_Modules.Config_Saving;
+   with procedure Report_Recoverable_Error (Occurrence : Ada.Exceptions.Exception_Occurrence);
+   --  Report a recoverable controller error, which stops the machine, because M16 found another machine name.
 package Prunt.Default_Modules.Machine_Name is
 
    type Module is new My_Modules.Module with null record;
@@ -122,15 +125,34 @@ private
    function Describe_Block_End (This : Machine_Name_Report_Event with Unreferenced) return Block_End_Description
    is ((Reason => "Reporting the machine name", others => <>));
 
+   type Machine_Name_Check is new Extra_Block_Resetting_Data with record
+      Module_Instance_Ref : My_Modules.Module_Instance_Shared_Pointers.Ref;
+      Expected_Name       : Virtual_String;
+   end record;
+
+   overriding
+   procedure Process_After_Block (This : Machine_Name_Check; Context : Block_End_Context'Class);
+   --  Stop the machine with a recoverable error unless the machine name is Expected_Name. The name is checked here
+   --  rather than when M16 is dispatched, as an M550 before it changes the name at its own block end.
+
+   overriding
+   function Describe_Block_End (This : Machine_Name_Check with Unreferenced) return Block_End_Description
+   is ((Reason => "Checking the machine name", others => <>));
+   --  An estimate only queues this check once the name has matched, see Expected_Printer_Check.
+
    procedure Expected_Printer_Check
-     (This    : Module_Instance;
-      Planner : Planner_Interface'Class;
-      P       : Virtual_String
+     (This     : Module_Instance;
+      Self_Ref : My_Modules.Module_Instance_Shared_Pointers.Ref;
+      Planner  : Planner_Interface'Class;
+      P        : Virtual_String
       --  Expected machine name, wrapped in quotes (for example, `M16 P"Voron 2.4"`).
       )
    with Annotate => (Prunt_Config, Gcode_Command, "M16");
-   --  Verify that this file is running on the intended printer, halting with an error if the configured machine name
-   --  does not match `P` exactly.
+   --  Verify that this file is running on the intended printer, halting with an error if the machine name does not
+   --  match `P` exactly.
+   --
+   --  Motion before this command comes to a stop, and the name is checked once the printer reaches it, so a name that
+   --  an earlier `M550` set counts. If the name does not match, nothing after this command runs.
    --
    --  Add this near the start of your slicer's start G-code to prevent running files meant for another printer. Set
    --  the printer's name in Configuration or with `M550`.

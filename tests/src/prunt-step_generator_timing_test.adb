@@ -222,6 +222,7 @@ package body Prunt.Step_Generator_Timing_Test is
          end Pin_Motor;
 
          procedure Setup_Loop_Move (Data : Boolean; Repeated_Step : Length) is null;
+         procedure Check_Loop_Move (Data : Boolean; Repeated_Step : Length) is null;
          procedure Start_Block (Data : Boolean; Index : Command_Index) is null;
          procedure Start_Corner (Index : Command_Index; Data : Boolean) is null;
 
@@ -241,6 +242,7 @@ package body Prunt.Step_Generator_Timing_Test is
               Motor_Position               => Motor_Position,
               Kinematic_Transform          => Boolean,
               Setup_Loop_Move              => Setup_Loop_Move,
+              Check_Loop_Move              => Check_Loop_Move,
               Pin_Motor_To_Block_Start     => Pin_Motor,
               Block_Uses_Live_Scales       => Live_Scales,
               Transform_To_Motor_Position  => To_Motor,
@@ -532,6 +534,7 @@ package body Prunt.Step_Generator_Timing_Test is
          procedure Handle_Pause (Pos : Position; Index : Command_Index) is null;
          procedure Handle_Resume (Pos : Position; Index : Command_Index) is null;
          procedure Setup_Loop_Move (Data : Boolean; Repeated_Step : Length) is null;
+         procedure Check_Loop_Move (Data : Boolean; Repeated_Step : Length) is null;
          procedure Start_Block (Data : Boolean; Index : Command_Index) is null;
          procedure Start_Corner (Index : Command_Index; Data : Boolean) is null;
          procedure Wait_Until_Idle (Index : Command_Index) is null;
@@ -544,6 +547,7 @@ package body Prunt.Step_Generator_Timing_Test is
               Motor_Position               => Motor_Position,
               Kinematic_Transform          => Boolean,
               Setup_Loop_Move              => Setup_Loop_Move,
+              Check_Loop_Move              => Check_Loop_Move,
               Pin_Motor_To_Block_Start     => Pin_Motor,
               Block_Uses_Live_Scales       => Live_Scales,
               Transform_To_Motor_Position  => To_Motor,
@@ -776,6 +780,7 @@ package body Prunt.Step_Generator_Timing_Test is
          procedure Handle_Pause (Pos : Position; Index : Command_Index) is null;
          procedure Handle_Resume (Pos : Position; Index : Command_Index) is null;
          procedure Setup_Loop_Move (Data : Boolean; Repeated_Step : Length) is null;
+         procedure Check_Loop_Move (Data : Boolean; Repeated_Step : Length) is null;
          procedure Start_Block (Data : Boolean; Index : Command_Index) is null;
          procedure Start_Corner (Index : Command_Index; Data : Boolean) is null;
          procedure Wait_Until_Idle (Index : Command_Index) is null;
@@ -788,6 +793,7 @@ package body Prunt.Step_Generator_Timing_Test is
               Motor_Position               => Motor_Position,
               Kinematic_Transform          => Boolean,
               Setup_Loop_Move              => Setup_Loop_Move,
+              Check_Loop_Move              => Check_Loop_Move,
               Pin_Motor_To_Block_Start     => Pin_Motor,
               Block_Uses_Live_Scales       => Live_Scales,
               Transform_To_Motor_Position  => To_Motor,
@@ -1095,6 +1101,7 @@ package body Prunt.Step_Generator_Timing_Test is
          end Pin_Motor;
 
          procedure Setup_Loop_Move (Data : Boolean; Repeated_Step : Length) is null;
+         procedure Check_Loop_Move (Data : Boolean; Repeated_Step : Length) is null;
          procedure Start_Block (Data : Boolean; Index : Command_Index) is null;
          procedure Start_Corner (Index : Command_Index; Data : Boolean) is null;
          procedure Wait_Until_Idle (Index : Command_Index) is null;
@@ -1107,6 +1114,7 @@ package body Prunt.Step_Generator_Timing_Test is
               Motor_Position               => Motor_Position,
               Kinematic_Transform          => Boolean,
               Setup_Loop_Move              => Setup_Loop_Move,
+              Check_Loop_Move              => Check_Loop_Move,
               Pin_Motor_To_Block_Start     => Pin_Motor,
               Block_Uses_Live_Scales       => Live_Scales,
               Transform_To_Motor_Position  => To_Motor,
@@ -1355,6 +1363,7 @@ package body Prunt.Step_Generator_Timing_Test is
          end Pin_Motor;
 
          procedure Setup_Loop_Move (Data : Boolean; Repeated_Step : Length) is null;
+         procedure Check_Loop_Move (Data : Boolean; Repeated_Step : Length) is null;
          procedure Start_Block (Data : Boolean; Index : Command_Index) is null;
          procedure Start_Corner (Index : Command_Index; Data : Boolean) is null;
 
@@ -1371,6 +1380,7 @@ package body Prunt.Step_Generator_Timing_Test is
               Motor_Position               => Motor_Position,
               Kinematic_Transform          => Boolean,
               Setup_Loop_Move              => Setup_Loop_Move,
+              Check_Loop_Move              => Check_Loop_Move,
               Pin_Motor_To_Block_Start     => Pin_Motor,
               Block_Uses_Live_Scales       => Live_Scales,
               Transform_To_Motor_Position  => To_Motor,
@@ -1650,6 +1660,7 @@ package body Prunt.Step_Generator_Timing_Test is
       end Pin_Motor;
 
       procedure Setup_Loop_Move (Data : Boolean; Repeated_Step : Length) is null;
+      procedure Check_Loop_Move (Data : Boolean; Repeated_Step : Length) is null;
       procedure Start_Block (Data : Boolean; Index : Command_Index) is null;
       procedure Start_Corner (Index : Command_Index; Data : Boolean) is null;
 
@@ -1669,6 +1680,7 @@ package body Prunt.Step_Generator_Timing_Test is
            Motor_Position               => Motor_Position,
            Kinematic_Transform          => Boolean,
            Setup_Loop_Move              => Setup_Loop_Move,
+           Check_Loop_Move              => Check_Loop_Move,
            Pin_Motor_To_Block_Start     => Pin_Motor,
            Block_Uses_Live_Scales       => Live_Scales,
            Transform_To_Motor_Position  => To_Motor,
@@ -1819,6 +1831,9 @@ package body Prunt.Step_Generator_Timing_Test is
          Maximum_Travel : constant Length := 400.0 * mm;
          --  The homing defaults. At the default 100 mm/s**2, a 1 mm pass is far too short to reach 50 mm/s and stop
          --  again.
+         Long_Travel    : constant Length := 1.0E8 * mm;
+         --  A maximum travel that homing's validation accepts, as at 50 mm/s it needs 2_000_000_002 repetitions, but
+         --  that the pass as planned, at under half that speed, needs over four billion for.
 
          package Planner is new
            Motion_Planner.Planner
@@ -1856,18 +1871,25 @@ package body Prunt.Step_Generator_Timing_Test is
               Input_Queue_Length                => 10,
               Allow_Blended_Entry               => Block_Allows_Blended_Entry);
 
-         Loop_Setups   : Natural := 0;
-         Repeated_Step : Length := 0.0 * mm;
-         Timed_Out     : Boolean := False;
+         Loop_Setups       : Natural := 0;
+         Repeated_Step     : Length := 0.0 * mm;
+         Loop_Checks       : Natural := 0;
+         Checked_Step      : Length := 0.0 * mm;
+         Commands_Queued   : Natural := 0;
+         Commands_At_Check : Natural := Natural'Last;
+         Blocks_Started    : Natural := 0;
+         Blocks_Finished   : Natural := 0;
+         Timed_Out         : Boolean := False;
+         --  The worker writes these and the test reads them only after a rendezvous with it or a halt it acknowledged.
 
-         protected Completion is
+         protected type Signal is
             procedure Finish;
             entry Wait;
          private
             Done : Boolean := False;
-         end Completion;
+         end Signal;
 
-         protected body Completion is
+         protected body Signal is
             procedure Finish is
             begin
                Done := True;
@@ -1877,7 +1899,10 @@ package body Prunt.Step_Generator_Timing_Test is
             begin
                null;
             end Wait;
-         end Completion;
+         end Signal;
+
+         Completion : Signal;
+         Rejection  : Signal;
 
          function Affects_Axis (Transform : Boolean; Motor : Motor_Name; Axis : Axis_Name) return Boolean is
             pragma Unreferenced (Transform, Motor);
@@ -1885,13 +1910,31 @@ package body Prunt.Step_Generator_Timing_Test is
             return Axis = X_Axis;
          end Affects_Axis;
 
+         procedure Check_Loop_Move (Data : Boolean; Step : Length) is
+         begin
+            Loop_Checks := @ + 1;
+            Checked_Step := Step;
+            Commands_At_Check := Commands_Queued;
+            --  A pass flushed with True asks for Long_Travel, and is rejected as the controller rejects it.
+            if Data then
+               Rejection.Finish;
+               if Module_Types.Loop_Repetitions (Long_Travel, Step) > Dimensionless (Loop_Move_Count'Last) then
+                  raise Loop_Move_Rejected with "The pass needs more repetitions than the hardware allows.";
+               end if;
+            end if;
+         end Check_Loop_Move;
+
          procedure Enqueue_Command
            (Pos             : Position;
             Motor_Pos       : Motor_Position;
             Index           : Command_Index;
             Safe_Stop_After : Boolean;
             Vel_Ratio       : Dimensionless)
-         is null;
+         is
+            pragma Unreferenced (Pos, Motor_Pos, Index, Safe_Stop_After, Vel_Ratio);
+         begin
+            Commands_Queued := @ + 1;
+         end Enqueue_Command;
 
          function Extrusion_Is_Allowed return Boolean
          is (True);
@@ -1899,6 +1942,7 @@ package body Prunt.Step_Generator_Timing_Test is
          procedure Finish_Block (Data : Boolean; Pos : Position; Motor_Pos : Motor_Position; Index : Command_Index) is
             pragma Unreferenced (Data, Pos, Motor_Pos, Index);
          begin
+            Blocks_Finished := @ + 1;
             Completion.Finish;
          end Finish_Block;
 
@@ -1928,7 +1972,12 @@ package body Prunt.Step_Generator_Timing_Test is
             Repeated_Step := Step;
          end Setup_Loop_Move;
 
-         procedure Start_Block (Data : Boolean; Index : Command_Index) is null;
+         procedure Start_Block (Data : Boolean; Index : Command_Index) is
+            pragma Unreferenced (Data, Index);
+         begin
+            Blocks_Started := @ + 1;
+         end Start_Block;
+
          procedure Start_Corner (Index : Command_Index; Data : Boolean) is null;
 
          function To_Motor (Pos : Position; Transform : Boolean) return Motor_Position is
@@ -1947,6 +1996,7 @@ package body Prunt.Step_Generator_Timing_Test is
               Motor_Position               => Motor_Position,
               Kinematic_Transform          => Boolean,
               Setup_Loop_Move              => Setup_Loop_Move,
+              Check_Loop_Move              => Check_Loop_Move,
               Pin_Motor_To_Block_Start     => Pin_Motor,
               Block_Uses_Live_Scales       => Live_Scales,
               Transform_To_Motor_Position  => To_Motor,
@@ -1980,9 +2030,68 @@ package body Prunt.Step_Generator_Timing_Test is
          Motor_Map : constant Motor_Position_Map :=
            [for Axis in Axis_Name => [X_Motor => (if Axis = X_Axis then 1.0 / mm else 0.0 / mm)]];
          Tail      : Position_Offset;
+
+         Rejection_Timeout : Boolean := False;
+         Runner_Survived   : Boolean;
+         Idle_Confirmed    : Boolean;
+         Halt_Index        : Command_Index;
       begin
          Planner.Runner.Setup (Params, Motor_Map);
          Pause_Planner.Runner.Setup (Params, Motor_Map);
+
+         --  First the same pass with Long_Travel, which the worker must reject before it queues anything. The move
+         --  queued after it starts from the home position that the pass never reached, so it must not run either.
+         Planner.Enqueue_Move ([X_Axis => Overtravel, others => 0.0 * mm], Feedrate, Ignore_Bounds => True);
+         Tail := Planner.Enqueue_Homing_Flush (True);
+         Planner.Resolve_Homing_Position ([X_Axis => Overtravel, others => 0.0 * mm] + Tail);
+         Planner.Enqueue_Move ([others => 0.0 * mm], Feedrate, Ignore_Bounds => True);
+         Planner.Enqueue_Flush (True);
+         Stepgen.Runner.Setup (False, [others => 0.0 * mm], True);
+         select
+            Rejection.Wait;
+         or
+            delay 60.0;
+            Rejection_Timeout := True;
+         end select;
+         --  Give a worker that does not stop at the check the time to queue commands or to terminate.
+         delay 0.2;
+         Runner_Survived := not Stepgen.Runner'Terminated;
+         --  As the controller ends the run after the rejection: the halt must still confirm that the machine stopped.
+         Stepgen.Soft_Halt (Idle_Confirmed, Halt_Index);
+
+         --  Before the planner is reset, which the cleanup below may only do once until the next setup.
+         T.Assert (not Rejection_Timeout, "The long homing move reached its loop-move check");
+         T.Assert (Loop_Checks = 1, "The long homing move was checked once; checks:" & Loop_Checks'Image);
+         T.Assert
+           (Module_Types.Loop_Repetitions (Long_Travel, Feedrate * Tick) <= Dimensionless (Loop_Move_Count'Last),
+            "The long homing move's count for its requested feedrate fits, so its configuration is accepted");
+         T.Assert
+           (Module_Types.Loop_Repetitions (Long_Travel, Checked_Step) > Dimensionless (Loop_Move_Count'Last),
+            "The long homing move as planned needs too many repetitions; checked step"
+            & Dimensionless'Image (Checked_Step / mm)
+            & " mm");
+         T.Assert (Runner_Survived, "The worker survived the rejected homing move");
+         T.Assert
+           (Commands_Queued = 0 and then Blocks_Started = 0,
+            "The rejected homing move queued nothing; commands:"
+            & Commands_Queued'Image
+            & ", block starts:"
+            & Blocks_Started'Image);
+         T.Assert
+           (Loop_Setups = 0 and then Blocks_Finished = 0,
+            "The rejected homing move set up no loop and finished no block");
+         T.Assert
+           (Idle_Confirmed and then Halt_Index = 0,
+            "The halt after the rejection confirmed idle at the stop before the move; last command:"
+            & Halt_Index'Image);
+
+         Planner.Reset;
+         Loop_Checks := 0;
+         Commands_Queued := 0;
+         Commands_At_Check := Natural'Last;
+
+         --  Then, on the same worker, the pass with Maximum_Travel runs.
+         Planner.Runner.Setup (Params, Motor_Map);
          --  A fast homing pass: Overtravel towards the detector at the fast approach velocity, as a loop move.
          Planner.Enqueue_Move ([X_Axis => Overtravel, others => 0.0 * mm], Feedrate, Ignore_Bounds => True);
          Tail := Planner.Enqueue_Homing_Flush (False);
@@ -2001,6 +2110,15 @@ package body Prunt.Step_Generator_Timing_Test is
          abort Stepgen.Runner, Planner.Runner, Pause_Planner.Runner;
 
          T.Assert (not Timed_Out, "The homing move finished");
+         T.Assert (Loop_Checks = 1, "The homing move was checked once; checks:" & Loop_Checks'Image);
+         T.Assert (Commands_At_Check = 0, "The homing move was checked before any of its commands were queued");
+         T.Assert
+           (Checked_Step = Repeated_Step,
+            "The check got the step that the loop command repeats; checked"
+            & Dimensionless'Image (Checked_Step / mm)
+            & " mm, repeated"
+            & Dimensionless'Image (Repeated_Step / mm)
+            & " mm");
          T.Assert (Loop_Setups = 1, "The homing move has one loop command; loop setups:" & Loop_Setups'Image);
          T.Assert
            (Repeated_Step > 0.0 * mm and then Repeated_Step < 0.5 * Feedrate * Tick,

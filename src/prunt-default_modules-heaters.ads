@@ -101,9 +101,11 @@ package Prunt.Default_Modules.Heaters is
    --  Set the target temperature of Heater on the hardware at once, without the G-code queue or the motion planner,
    --  for the web interface. The target is checked as M104 checks it, and Gcode_Bad_Inputs_Error is raised with the
    --  reason if it fails. G-code queued earlier that sets a target still takes effect when it runs, and if it runs at
-   --  the same time the hardware and the status end up with whichever target is recorded last. During a pause the
-   --  target also replaces the one that resuming would restore, so the user's choice outlasts the pause. Self_Ref must
-   --  designate a Module_Instance of this package.
+   --  the same time the hardware and the status end up with whichever target is recorded last. A heater wait that is
+   --  running, such as M109, stops any ramp and waits for this target instead of its own, while a wait that starts
+   --  later sets and waits for its own target as usual. During a pause the target also replaces the one that resuming
+   --  would restore, so the user's choice outlasts the pause. Self_Ref must designate a Module_Instance of this
+   --  package.
 
 private
 
@@ -338,12 +340,18 @@ private
    type Atomic_Heater_Generation_Array is array (Heater_Name) of Atomic_Target_Generation;
 
    type Atomic_Heater_Targets is record
-      Values      : Atomic_Heater_Target_Array;
-      Generations : Atomic_Heater_Generation_Array;
+      Values           : Atomic_Heater_Target_Array;
+      Generations      : Atomic_Heater_Generation_Array;
+      Live_Values      : Atomic_Heater_Target_Array;
+      Live_Generations : Atomic_Heater_Generation_Array;
    end record;
    --  The target last applied to each heater's hardware, and the count of targets recorded for it. The step generator
    --  writes these while moving, so they are not part of the module's protected state. The record is there because a
    --  generic formal type can not be matched by an array with atomic components.
+   --
+   --  Live_Values and Live_Generations hold the target last set by Set_Live_Heater_Target and the count of such
+   --  targets, which a running heater wait follows. Only Record_Live_Target writes them, so unlike Generations their
+   --  count never misses a target.
 
    package Atomic_Heater_Target_Pointers is new Limited_Shared_Pointers (Atomic_Heater_Targets);
 
@@ -378,7 +386,9 @@ private
 
    overriding
    procedure Process_After_Block (This : Heater_Temperature_Wait; Context : Block_End_Context'Class);
-   --  Wait for the selected heater.
+   --  Set the target, ramping it if asked, and wait for the selected heater to reach it. A live target set during the
+   --  wait ends any ramp and replaces the target that is set and waited for, while one set before the wait started is
+   --  replaced by the wait's own target.
 
    overriding
    function Describe_Block_End (This : Heater_Temperature_Wait) return Block_End_Description;
@@ -403,6 +413,14 @@ private
    --  Lock-free. Each element is read atomically, but the array as a whole is not a single snapshot.
 
    function Get_Recorded_Target
+     (Targets : Atomic_Heater_Target_Pointers.Ref; Heater : Heater_Name) return Recorded_Heater_Target;
+   --  Lock-free. Reads the count before the target, so the target is at least as new as the count.
+
+   procedure Set_Live_Target (Targets : Atomic_Heater_Target_Pointers.Ref; Heater : Heater_Name; Target : Temperature);
+   --  Record Target as the latest live target of Heater and count it. Lock-free, and writes the target before the
+   --  count. Only Record_Live_Target may call this, so that no two calls overlap.
+
+   function Get_Live_Target
      (Targets : Atomic_Heater_Target_Pointers.Ref; Heater : Heater_Name) return Recorded_Heater_Target;
    --  Lock-free. Reads the count before the target, so the target is at least as new as the count.
 
@@ -433,7 +451,8 @@ private
    --  Set the hotend target temperature and wait until it heats up to at least `S`.
    --
    --  If the hotend is already at or above `S`, this command does not wait for it to cool down. Use `M109 R` to wait
-   --  for both heating and cooling.
+   --  for both heating and cooling. Setting the hotend's target on the status page while this command waits makes it
+   --  wait for that target instead.
    --
    --  Marlin differences: The `B`, `F`, and `I` parameters are not supported.
 
@@ -447,7 +466,8 @@ private
       )
    with Annotate => (Prunt_Config, Gcode_Command, "M109");
    --  Set the hotend target temperature and wait until it reaches `R` (within the heater's `Check Hysteresis` band),
-   --  whether heating up or cooling down.
+   --  whether heating up or cooling down. Setting the hotend's target on the status page while this command waits
+   --  makes it wait for that target instead.
    --
    --  Marlin differences: The `B`, `F`, and `I` parameters are not supported.
 
@@ -491,7 +511,8 @@ private
    --
    --  If the bed is already at or above `S`, this command continues immediately without cooling or ramping. When `T`
    --  is given and the bed is below `S`, Prunt linearly ramps the target temperature from the current temperature up
-   --  to `S` over `T` seconds.
+   --  to `S` over `T` seconds. Setting the bed's target on the status page while this command ramps or waits ends the
+   --  ramp and makes it wait for that target instead.
    --
    --  Marlin differences: The `I` parameter is not supported, and `T` works for heating as well as cooling.
 
@@ -512,7 +533,8 @@ private
    --  band), whether heating up or cooling down.
    --
    --  When `T` is given, Prunt linearly ramps the target temperature from the current temperature to `R` over `T`
-   --  seconds before waiting for the bed to settle at `R`.
+   --  seconds before waiting for the bed to settle at `R`. Setting the bed's target on the status page while this
+   --  command ramps or waits ends the ramp and makes it wait for that target instead.
    --
    --  Marlin differences: The `I` parameter is not supported, and `T` works for both heating and cooling.
 
@@ -526,7 +548,8 @@ private
    --  Set the chamber heater target temperature and wait until it heats up to at least `S`.
    --
    --  If the chamber is already at or above `S`, this command does not wait for it to cool down. Use `M191 R` to wait
-   --  for both heating and cooling.
+   --  for both heating and cooling. Setting the chamber heater's target on the status page while this command waits
+   --  makes it wait for that target instead.
 
    procedure Wait_For_Chamber_Temperature_Heat_Or_Cool
      (Self_Ref : My_Modules.Module_Instance_Shared_Pointers.Ref;
@@ -536,7 +559,8 @@ private
       )
    with Annotate => (Prunt_Config, Gcode_Command, "M191");
    --  Set the chamber heater target temperature and wait until it reaches `R` (within the heater's `Check Hysteresis`
-   --  band), whether heating up or cooling down.
+   --  band), whether heating up or cooling down. Setting the chamber heater's target on the status page while this
+   --  command waits makes it wait for that target instead.
 
    type Dummy_Type is null record;
 
@@ -631,8 +655,9 @@ private
       --  Check Target as Validate_Target does and return the status setter for Heater, for Set_Live_Heater_Target.
 
       procedure Record_Live_Target (Heater : Heater_Name; Target : Temperature; Recorded : out Recorded_Heater_Target);
-      --  Record a target that Set_Live_Heater_Target sets on the hardware as the current and planned target, and as
-      --  the target that resuming restores when a pause has saved one. Recorded is the current target after this.
+      --  Record a target that Set_Live_Heater_Target sets on the hardware as the current and planned target, as the
+      --  live target that a running heater wait follows, and as the target that resuming restores when a pause has
+      --  saved one. Recorded is the current target after this.
 
       function Recorded_Target (Heater : Heater_Name) return Recorded_Heater_Target;
       --  Return the current target of Heater.

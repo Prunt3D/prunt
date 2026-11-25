@@ -1,0 +1,22 @@
+{
+  "description": "Run a file whose M16 expects another machine name. The move before M16 runs to its end, and then the machine stops with a recoverable error before the move after M16 starts. A reload clears the error, after which the machine homes and moves again.",
+  "config": {},
+  "actions": [
+    { "kind": "submit_gcode", "command": "G28" },
+    { "kind": "wait_idle", "timeout_s": 5.0 },
+    { "kind": "submit_gcode_file", "commands": ["G1 X10 F600", "M16 P\"Other\"", "G1 X20"] },
+    {
+      "kind": "wait_for_error",
+      "contains": "Expected machine name \"Other\" but current machine name is \"Printer\"."
+    },
+    { "kind": "check_position", "position": { "X": 10.0, "Y": 0.0, "Z": 0.0, "E": 0.0 } },
+    { "kind": "reload" },
+    { "kind": "submit_gcode", "command": "G28" },
+    { "kind": "submit_gcode", "command": "G1 X5 F600" },
+    { "kind": "wait_idle", "timeout_s": 5.0 }
+  ],
+  "expect": {
+    "final_position": { "X": 5.0, "Y": 0.0, "Z": 0.0, "E": 0.0 },
+    "position_tolerance": 0.05
+  }
+}

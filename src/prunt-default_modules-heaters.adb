@@ -204,6 +204,21 @@ package body Prunt.Default_Modules.Heaters is
       return (Target => Temperature (Targets.Get.Values (Heater)), Generation => Generation);
    end Get_Recorded_Target;
 
+   procedure Set_Live_Target (Targets : Atomic_Heater_Target_Pointers.Ref; Heater : Heater_Name; Target : Temperature)
+   is
+   begin
+      Targets.Get.Live_Values (Heater) := Atomic_Temperature (Target);
+      Targets.Get.Live_Generations (Heater) := Targets.Get.Live_Generations (Heater) + 1;
+   end Set_Live_Target;
+
+   function Get_Live_Target
+     (Targets : Atomic_Heater_Target_Pointers.Ref; Heater : Heater_Name) return Recorded_Heater_Target
+   is
+      Generation : constant Target_Generation := Target_Generation (Targets.Get.Live_Generations (Heater));
+   begin
+      return (Target => Temperature (Targets.Get.Live_Values (Heater)), Generation => Generation);
+   end Get_Live_Target;
+
    overriding
    procedure Process (This : Heater_Target_Command; Last_Command_Index : Command_Index) is
       pragma Unreferenced (Last_Command_Index);
@@ -216,15 +231,54 @@ package body Prunt.Default_Modules.Heaters is
       Thermistors_Module_Instance : Thermistors_Module.Module_Instance_Interface'Class renames
         Thermistors_Module.Module_Instance_Interface'Class (This.Thermistors_Module_Instance_Ref.Get.Element.all);
       Heaters_Module_Instance     : Module_Instance renames Module_Instance (This.Module_Instance_Ref.Get.Element.all);
+      Live_Seen                   : Target_Generation :=
+        Get_Live_Target (This.Current_Targets, This.Heater).Generation;
+      --  The count of live targets already followed. This first count is taken before the wait sets its own target,
+      --  which replaces any live target set before it.
+      Target                      : Temperature := This.Target;
+      --  The target to wait for, which is the latest live target once one is set during the wait.
+      Following_Live_Target       : Boolean := False;
       Ramp_Start_Temperature      : constant Temperature :=
         Thermistors_Module_Instance.Get_Temperature (This.Assigned_Thermistor, Requires_Fresh => True);
 
       procedure Set_Target (Value : Temperature);
 
+      procedure Follow_Live_Target;
+      --  If a live target has been set since the last call, make it Target and set it.
+
       procedure Set_Target (Value : Temperature) is
       begin
          Write_Queued_Target (This.Current_Targets, This.Heater, Value, This.Target_Status);
       end Set_Target;
+
+      procedure Follow_Live_Target is
+         Followed : Boolean := False;
+      begin
+         loop
+            declare
+               Live : constant Recorded_Heater_Target := Get_Live_Target (This.Current_Targets, This.Heater);
+            begin
+               exit when Live.Generation = Live_Seen;
+               Live_Seen := Live.Generation;
+               Target := Live.Target;
+               Followed := True;
+            end;
+            --  Set it as well, because a ramp step or this wait's own target can be recorded after the live target
+            --  and so be the one that the hardware ends up with. Check again afterwards so that a live target set
+            --  meanwhile is not lost.
+            Set_Target (Target);
+         end loop;
+
+         if Followed then
+            Following_Live_Target := True;
+            Context.Log_If_Interactive
+              ("Waiting for heater "
+               & (+This.Heater'Image)
+               & " to reach its new target of "
+               & (+Dimensionless'Image (Target / celsius))
+               & " °C.");
+         end if;
+      end Follow_Live_Target;
    begin
 
       Context.Log_If_Interactive
@@ -243,6 +297,10 @@ package body Prunt.Default_Modules.Heaters is
             Ramp_Start : constant Ada.Real_Time.Time := Ada.Real_Time.Clock;
          begin
             loop
+               --  A live target ends the ramp, which would otherwise overwrite it.
+               Follow_Live_Target;
+               exit when Following_Live_Target;
+
                declare
                   Ratio : constant Dimensionless :=
                     Dimensionless'Min
@@ -266,14 +324,16 @@ package body Prunt.Default_Modules.Heaters is
       Heaters_Module_Instance.Set_Blocking_Tracker ("Waiting for heater temperature.");
 
       loop
+         Follow_Live_Target;
+
          if This.Wait_Only_If_Heating then
             exit when
               Thermistors_Module_Instance.Get_Temperature (This.Assigned_Thermistor, Requires_Fresh => True)
-              >= This.Target;
+              >= Target;
          else
             exit when
               abs (Thermistors_Module_Instance.Get_Temperature (This.Assigned_Thermistor, Requires_Fresh => True)
-                   - This.Target)
+                   - Target)
               <= This.Check_Hysteresis;
          end if;
 
@@ -605,7 +665,11 @@ package body Prunt.Default_Modules.Heaters is
 
          function Make_Current_Targets return Atomic_Heater_Targets is
          begin
-            return (Values => [others => Atomic_Temperature (0.0 * celsius)], Generations => [others => 0]);
+            return
+              (Values           => [others => Atomic_Temperature (0.0 * celsius)],
+               Generations      => [others => 0],
+               Live_Values      => [others => Atomic_Temperature (0.0 * celsius)],
+               Live_Generations => [others => 0]);
          end Make_Current_Targets;
       begin
          Config := Config_In;
@@ -751,6 +815,7 @@ package body Prunt.Default_Modules.Heaters is
       procedure Record_Live_Target (Heater : Heater_Name; Target : Temperature; Recorded : out Recorded_Heater_Target)
       is
       begin
+         Set_Live_Target (Current_Targets, Heater, Target);
          Set_Current_Target (Current_Targets, Heater, Target);
          Planned_Targets (Heater) := Target;
          if Pause_Targets_Valid then

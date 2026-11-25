@@ -43,6 +43,12 @@ private generic
    --  planned Cartesian path.
 
    with
+     procedure Check_Loop_Move_Callback
+       (Resetting_Data : Active_Planner.Flush_Resetting_Data_Type; Repeated_Step : Length);
+   --  Called for a homing block before Start_Block_Callback and before any of its commands are queued, with the
+   --  Repeated_Step that Setup_Loop_Move_Callback gets for it. May raise Loop_Move_Rejected to abandon the block.
+
+   with
      function Pin_Motor_To_Block_Start_Callback
        (Resetting_Data : Active_Planner.Flush_Resetting_Data_Type; Transform : Kinematic_Transform; Motor : Motor_Name)
         return Boolean;
@@ -97,7 +103,7 @@ is
    --  Commands.Last_Queued_Position at the position the next block starts from. A reset slews to a standstill like a
    --  pause, then returns with Reset_Requested True and without Finish_Block_Callback. A homing move runs to its end
    --  before either takes effect, and a block that pins a motor to its block start runs to its end before a pause,
-   --  unless it is a halt.
+   --  unless it is a halt. Loop_Move_Rejected from Check_Loop_Move_Callback propagates with nothing of Block queued.
 
 private
 

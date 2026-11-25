@@ -56,7 +56,8 @@ package Prunt.Modules is
    --  when the corresponding motor has a nonzero loop-command offset. The hardware repeats the loop command
    --  Loop_Repetitions (Maximum_Travel, Step) times at most, where Step is how far the repeated command moves, so the
    --  loop covers Maximum_Travel at whatever speed the planner gives it, before the hardware reports that no condition
-   --  was met.
+   --  was met. If that count is not a Loop_Move_Count, the move does not start and the controller stops the run with
+   --  an error. Flush_Loop_Move returns before that is known.
 
    function Flush_Motor_Loop_Move
      (This           : Loop_Move_Planner_Interface;

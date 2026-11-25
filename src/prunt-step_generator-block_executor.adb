@@ -141,6 +141,10 @@ package body Prunt.Step_Generator.Block_Executor is
          Vel_Ratio       : Dimensionless;
          Catch_Up_Axes   : Catch_Up_Axis_Set := [others => False]);
       procedure Queue_Loop_Command (Pos : Position; Safe_Stop_After : Boolean; Vel_Ratio : Dimensionless);
+      function Planned_Loop_Step return Length
+      with Pre => Active_Planner.Is_Homing_Move (Block);
+      --  Return the step that Queue_Loop_Command will give the hardware for this homing block, before any of the
+      --  block's commands are queued. Raise Constraint_Error if the block would end without a loop command.
 
       procedure Process_Corner_Extra_Data (Data : in out Active_Planner.Corner_Extra_Data_Type) is
       begin
@@ -215,7 +219,8 @@ package body Prunt.Step_Generator.Block_Executor is
             end if;
          end loop;
 
-         --  The hardware repeats this command's own step, whatever speed the planner chose for the homing move.
+         --  The hardware repeats this command's own step, whatever speed the planner chose for the homing move. It is
+         --  the step that Planned_Loop_Step gave Check_Loop_Move_Callback before the block started.
          if Step <= 0.0 * mm then
             raise Constraint_Error with "A loop command unexpectedly does not move.";
          end if;
@@ -229,6 +234,41 @@ package body Prunt.Step_Generator.Block_Executor is
          Commands.Current_Command_Index := Next_Index;
          Commands.Last_Queued_Position := Pos;
       end Queue_Loop_Command;
+
+      function Planned_Loop_Step return Length is
+         --  A homing block is a single segment that runs from a stop to a stop at the full interpolation period,
+         --  unshaped, unscaled and without pausing, so its commands are the planned positions at the times that the
+         --  loop below steps Current_Time through. The loop command is the first at or after Loop_Move_Minimum_Time.
+         --  The planner keeps each command's motor deltas within Maximum_Deltas_Per_Command, so Queue_Command queues
+         --  the command before it at its planned position rather than subdividing it.
+         Segment_End  : constant Time := Active_Planner.Segment_Time (Block, 2);
+         Loop_Start   : constant Time := Active_Planner.Loop_Move_Minimum_Time (Block);
+         Sample       : Time := 0.0 * s;
+         Previous     : Time := 0.0 * s;
+         Has_Previous : Boolean := False;
+      begin
+         loop
+            if Sample > Segment_End then
+               Sample := Segment_End;
+            end if;
+
+            exit when Sample >= Loop_Start;
+
+            if Sample = Segment_End then
+               raise Constraint_Error with "Homing block ended before its loop command was emitted.";
+            end if;
+
+            Previous := Sample;
+            Has_Previous := True;
+            Sample := Sample + Interpolation_Time;
+         end loop;
+
+         return
+           abs (Active_Planner.Segment_Pos_At_Time (Block, 2, Sample)
+                - (if Has_Previous
+                   then Active_Planner.Segment_Pos_At_Time (Block, 2, Previous)
+                   else Active_Planner.Block_Start_Pos (Block)));
+      end Planned_Loop_Step;
    begin
       Reset_Requested := False;
       Commands.Last_Queued_Position := Active_Planner.Block_Start_Pos (Block);
@@ -241,6 +281,12 @@ package body Prunt.Step_Generator.Block_Executor is
          if N_Corners /= 2 then
             raise Constraint_Error with "Homing move must have exactly 2 corners.";
          end if;
+
+         --  Check the loop move while the machine is still at the safe stop before the block, so that a rejection
+         --  leaves nothing of the block queued. A homing block never blends, so preparing its segment early chooses
+         --  the same stopping tail as the loop below does.
+         Active_Planner.Prepare_Segment (Block, 2);
+         Check_Loop_Move_Callback (Active_Planner.Flush_Resetting_Data (Block), Planned_Loop_Step);
       end if;
 
       if Use_Input_Shapers then

@@ -61,27 +61,40 @@ package body Prunt.Default_Modules.Blocking_Tracker is
       raise Constraint_Error with "Not implemented.";
    end Gcode_Dispatch;
 
-   protected Starts is
-      procedure Next (Number : out Start_Number);
-      --  Record that an instance has started and return the number of its start.
+   procedure Publish_Blocker (Status_Emitter : Status_Manager.Status_Emitter; Value : Virtual_String);
+   --  Publish Value as the blocking reason.
 
-      function Latest return Start_Number;
-      --  Return the number of the latest start.
+   procedure Publish_Blocker (Status_Emitter : Status_Manager.Status_Emitter; Value : Virtual_String) is
+   begin
+      Status_Emitter.Set_Value ("Blocking", "Current", Value);
+   end Publish_Blocker;
+
+   protected Starts is
+      procedure Register (Status_Emitter : Status_Manager.Status_Emitter; Number : out Start_Number);
+      --  Record that an instance has started, publish that nothing is blocking, and return the number of its start.
+
+      procedure Release (Status_Emitter : Status_Manager.Status_Emitter; Number : Start_Number);
+      --  Publish that nothing is blocking unless an instance has started since the start numbered Number. The check
+      --  and the clear are one operation, serialized with Register, so no start can come between them and publish a
+      --  wait that the clear would then erase.
    private
       Count : Start_Number := 0;
    end Starts;
 
    protected body Starts is
-      procedure Next (Number : out Start_Number) is
+      procedure Register (Status_Emitter : Status_Manager.Status_Emitter; Number : out Start_Number) is
       begin
          Count := @ + 1;
          Number := Count;
-      end Next;
+         Publish_Blocker (Status_Emitter, "");
+      end Register;
 
-      function Latest return Start_Number is
+      procedure Release (Status_Emitter : Status_Manager.Status_Emitter; Number : Start_Number) is
       begin
-         return Count;
-      end Latest;
+         if Count = Number then
+            Publish_Blocker (Status_Emitter, "");
+         end if;
+      end Release;
    end Starts;
 
    protected body Module_Instance is
@@ -96,23 +109,20 @@ package body Prunt.Default_Modules.Blocking_Tracker is
          pragma Unreferenced (Self_Ref_In, Planner);
       begin
          Started := True;
-         Starts.Next (Started_As);
-         Clear_Blocker;
+         Starts.Register (Status_Emitter, Started_As);
       end Start;
 
       procedure Finalize is
       begin
          if Started then
             Started := False;
-            if Starts.Latest = Started_As then
-               Clear_Blocker;
-            end if;
+            Starts.Release (Status_Emitter, Started_As);
          end if;
       end Finalize;
 
       procedure Set_Blocker (Value : Virtual_String) is
       begin
-         Status_Emitter.Set_Value ("Blocking", "Current", Value);
+         Publish_Blocker (Status_Emitter, Value);
       end Set_Blocker;
 
       procedure Clear_Blocker is

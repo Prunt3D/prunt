@@ -511,9 +511,9 @@ package body Prunt.Step_Generator is
 
       procedure Run_Pause_Cycle (Pause_Position : Position; Reset_Requested : out Boolean);
 
-      procedure Wait_After_Planner_Termination;
-      --  Wait for a reset after Planner_Terminated, acknowledging a halt meanwhile once the hardware has executed the
-      --  last queued command, which is a safe stop.
+      procedure Wait_At_Stop_For_Reset;
+      --  Wait for a reset after Planner_Terminated or Loop_Move_Rejected, acknowledging a halt meanwhile once the
+      --  hardware has executed the last queued command, which is a safe stop.
 
       procedure Enter_Halted_State (Reset_Requested : out Boolean);
       --  Acknowledge the halt once the hardware has executed every queued command, then wait for the reset that
@@ -534,7 +534,7 @@ package body Prunt.Step_Generator is
 
       procedure Ignore_Corner_ID_Publication (Corner_ID : Planner_Corner_ID);
 
-      procedure Reject_Pause_Loop_Move_Setup
+      procedure Reject_Pause_Loop_Move
         (Resetting_Data : Pause_Planner.Flush_Resetting_Data_Type; Repeated_Step : Length);
 
       function No_Pause_Motor_Is_Pinned
@@ -588,12 +588,12 @@ package body Prunt.Step_Generator is
          null;
       end Ignore_Corner_ID_Publication;
 
-      procedure Reject_Pause_Loop_Move_Setup
+      procedure Reject_Pause_Loop_Move
         (Resetting_Data : Pause_Planner.Flush_Resetting_Data_Type with Unreferenced;
          Repeated_Step  : Length with Unreferenced) is
       begin
          raise Program_Error with "Homing moves are not allowed in pause plans.";
-      end Reject_Pause_Loop_Move_Setup;
+      end Reject_Pause_Loop_Move;
 
       function No_Pause_Motor_Is_Pinned
         (Resetting_Data : Pause_Planner.Flush_Resetting_Data_Type with Unreferenced;
@@ -612,6 +612,7 @@ package body Prunt.Step_Generator is
            Reset_Pending                     => Reset_Control.Pending,
            Start_Block_Callback              => Start_Planner_Block,
            Setup_Loop_Move_Callback          => Setup_Loop_Move,
+           Check_Loop_Move_Callback          => Check_Loop_Move,
            Pin_Motor_To_Block_Start_Callback => Pin_Motor_To_Block_Start,
            Uses_Live_Scales_Callback         => Block_Uses_Live_Scales,
            Start_Corner_Callback             => Start_Corner,
@@ -627,7 +628,8 @@ package body Prunt.Step_Generator is
            Allow_Homing                      => False,
            Reset_Pending                     => Reset_Control.Pending,
            Start_Block_Callback              => Start_Pause_Planner_Block,
-           Setup_Loop_Move_Callback          => Reject_Pause_Loop_Move_Setup,
+           Setup_Loop_Move_Callback          => Reject_Pause_Loop_Move,
+           Check_Loop_Move_Callback          => Reject_Pause_Loop_Move,
            Pin_Motor_To_Block_Start_Callback => No_Pause_Motor_Is_Pinned,
            Uses_Live_Scales_Callback         => No_Pause_Live_Scales,
            Start_Corner_Callback             => Start_Pause_Corner,
@@ -767,7 +769,7 @@ package body Prunt.Step_Generator is
             raise;
       end Run_Pause_Cycle;
 
-      procedure Wait_After_Planner_Termination is
+      procedure Wait_At_Stop_For_Reset is
          Idle_Checked   : Boolean := False;
          Idle_Confirmed : Boolean := False;
       begin
@@ -790,7 +792,7 @@ package body Prunt.Step_Generator is
 
             delay 0.01;
          end loop;
-      end Wait_After_Planner_Termination;
+      end Wait_At_Stop_For_Reset;
 
       procedure Hold_Primary_Block (Reset_Requested : out Boolean) is
       begin
@@ -875,7 +877,14 @@ package body Prunt.Step_Generator is
                   --  The planner reports why its runner terminated, and the controller then halts and resets this
                   --  worker, which must stay alive for that: a halt that finds it terminated can not confirm that the
                   --  machine stopped, so shutdown would cut power instead of fencing its output changes.
-                  Wait_After_Planner_Termination;
+                  Wait_At_Stop_For_Reset;
+                  exit Main;
+               when Loop_Move_Rejected =>
+                  --  Check_Loop_Move has reported why, and as for Planner_Terminated the controller then halts and
+                  --  resets this worker. It rejected the homing block before queueing any of its commands, so the last
+                  --  queued command is the safe stop before that block. Running the blocks queued after it would move
+                  --  from a homed position that was never reached.
+                  Wait_At_Stop_For_Reset;
                   exit Main;
             end;
          end loop Main;

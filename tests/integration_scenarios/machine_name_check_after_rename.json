@@ -1,0 +1,18 @@
+{
+  "description": "Run a file that renames the machine with M550 and then checks the new name with M16 while a move and a dwell before them are still running. M550 changes the name at its block end, so M16 must check the name at its own block end rather than when it is planned, and the file then runs to its end. The machine is advanced past the dwell first, as waiting for idle would end during it.",
+  "config": {},
+  "actions": [
+    { "kind": "submit_gcode", "command": "G28" },
+    { "kind": "wait_idle", "timeout_s": 5.0 },
+    {
+      "kind": "submit_gcode_file",
+      "commands": ["G1 X10 F600", "G4 S0.5", "M550 P\"Renamed\"", "M16 P\"Renamed\"", "G1 X20"]
+    },
+    { "kind": "advance_by_s", "duration_s": 2.0 },
+    { "kind": "wait_idle", "timeout_s": 10.0 }
+  ],
+  "expect": {
+    "final_position": { "X": 20.0, "Y": 0.0, "Z": 0.0, "E": 0.0 },
+    "position_tolerance": 0.05
+  }
+}

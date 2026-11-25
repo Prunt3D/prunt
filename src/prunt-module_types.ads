@@ -75,6 +75,10 @@ package Prunt.Module_Types is
    --  Raised by a module's Start when the connected hardware does not match the configuration. The controller reports
    --  this as a recoverable error, so the configuration can be corrected and reloaded without restarting Prunt.
 
+   Machine_Name_Mismatch_Error : exception;
+   --  Reported as a recoverable error, which stops the machine, when M16 finds that the machine name is not the one
+   --  that the G-code expects.
+
    type Gcode_Command_Identifier is record
       Argument : Gcode_Identifier_Argument_Index;
       Number   : Gcode_Arguments.Argument_Integer;

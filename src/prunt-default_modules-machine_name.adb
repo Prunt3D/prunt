@@ -76,6 +76,42 @@ package body Prunt.Default_Modules.Machine_Name is
       Context.Log ("Machine name: " & Module_Instance (This.Module_Instance_Ref.Get.Element.all).Get_Current_Name);
    end Process_After_Block;
 
+   function Mismatch_Message (Expected_Name, Current_Name : Virtual_String) return Virtual_String
+   is ("Expected machine name """ & Expected_Name & """ but current machine name is """ & Current_Name & """.");
+   --  Explain why M16 stops the machine.
+
+   Cancellation_Poll_Period : constant Duration := 0.01;
+   --  How often a failed machine-name check looks for the controller to start stopping the machine.
+
+   overriding
+   procedure Process_After_Block (This : Machine_Name_Check; Context : Block_End_Context'Class) is
+      --  Block ends run in order on the step generator's task, so every M550 before this line has changed the name.
+      Current_Name : constant Virtual_String :=
+        Module_Instance (This.Module_Instance_Ref.Get.Element.all).Get_Current_Name;
+   begin
+      if This.Expected_Name = Current_Name then
+         return;
+      end if;
+
+      --  Report the error once the printer has reached this line, and log it with the line, which the error does not
+      --  name.
+      Context.Wait_For_Idle;
+      Context.Log (Mismatch_Message (This.Expected_Name, Current_Name));
+      begin
+         raise Machine_Name_Mismatch_Error
+           with Conversions.To_UTF_8_String (Mismatch_Message (This.Expected_Name, Current_Name));
+      exception
+         when E : Machine_Name_Mismatch_Error =>
+            Report_Recoverable_Error (E);
+      end;
+
+      --  The error only asks the controller to stop the machine, which it starts by cancelling G-code, and the step
+      --  generator would run the next block if this returned first.
+      while not Context.Cancellation_Is_Active loop
+         delay Cancellation_Poll_Period;
+      end loop;
+   end Process_After_Block;
+
    overriding
    function Initialize
      (This                : Module;
@@ -152,16 +188,25 @@ package body Prunt.Default_Modules.Machine_Name is
       end Set_Estimated_Name;
    end Module_Instance;
 
-   procedure Expected_Printer_Check (This : Module_Instance; Planner : Planner_Interface'Class; P : Virtual_String) is
-      Current_Name : constant Virtual_String := This.Get_Current_Name;
+   procedure Expected_Printer_Check
+     (This     : Module_Instance;
+      Self_Ref : My_Modules.Module_Instance_Shared_Pointers.Ref;
+      Planner  : Planner_Interface'Class;
+      P        : Virtual_String) is
    begin
-      pragma Unreferenced (Planner);
-      if P /= Current_Name then
-         raise Constraint_Error
-           with
-             Conversions.To_UTF_8_String
-               ("Expected machine name """ & P & """ but current machine name is """ & Current_Name & """.");
+      if Planner.Is_Estimate then
+         --  The block end never runs on an estimation instance, which takes each M550's name as it is dispatched, so
+         --  the name here is the one the check would see on the machine. The estimate then ends the file at this line.
+         declare
+            Current_Name : constant Virtual_String := This.Get_Current_Name;
+         begin
+            if P /= Current_Name then
+               raise Machine_Name_Mismatch_Error with Conversions.To_UTF_8_String (Mismatch_Message (P, Current_Name));
+            end if;
+         end;
       end if;
+
+      Planner.Flush (Machine_Name_Check'(Module_Instance_Ref => Self_Ref, Expected_Name => P));
    end Expected_Printer_Check;
 
    procedure Set_Machine_Name

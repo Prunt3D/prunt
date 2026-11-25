@@ -62,6 +62,7 @@ package body Prunt.Default_Modules.Kinematics.Test is
       Not_A_Number   : constant Gcode_Optional_String :=
         (Present => True, Value => UTF_8 ("{""Acceleration"": ""fast""}"));
       Not_An_Object  : constant Gcode_Optional_String := (Present => True, Value => UTF_8 ("5"));
+      Empty_Object   : constant Gcode_Optional_String := (Present => True, Value => UTF_8 ("{}"));
       Invalid_JSON   : constant Gcode_Optional_String :=
         (Present => True, Value => UTF_8 ("{""Acceleration"": "));
       Limits         : Motion_Planner.Motion_Limits := Motion_Planner.No_Motion_Limits;
@@ -117,6 +118,7 @@ package body Prunt.Default_Modules.Kinematics.Test is
       Expect_Rejection ("An unknown field", X => Unknown_Field);
       Expect_Rejection ("A non-numeric cap", X => Not_A_Number);
       Expect_Rejection ("A JSON value that is not an object", X => Not_An_Object);
+      Expect_Rejection ("An empty axis object and no other caps", X => Empty_Object);
       Expect_Rejection ("Invalid JSON", X => Invalid_JSON);
       T.Assert (Limits = Motion_Planner.No_Motion_Limits, "Rejected arguments change nothing");
    end Test_Updated_Move_Limits;
@@ -525,6 +527,8 @@ package body Prunt.Default_Modules.Kinematics.Test is
         (Present => True, Value => VSS.Strings.Conversions.To_Virtual_String ("{""Velocity"": 100}"));
       X_No_Velocity_Cap   : constant Gcode_Optional_String :=
         (Present => True, Value => VSS.Strings.Conversions.To_Virtual_String ("{""Velocity"": 0}"));
+      X_Tiny_Acceleration : constant Gcode_Optional_String :=
+        (Present => True, Value => VSS.Strings.Conversions.To_Virtual_String ("{""Acceleration"": 0.05}"));
 
       procedure Expect_Rejection (Name : String; Run : not null access procedure; Diagnostic : String := "");
       --  Check that Run raises Gcode_Bad_Inputs_Error, with a message which contains Diagnostic, and changes neither
@@ -560,6 +564,7 @@ package body Prunt.Default_Modules.Kinematics.Test is
       procedure Acceleration_Cap_Too_Low;
       procedure Tangential_Cap_Too_Low;
       procedure Velocity_Cap_Removed;
+      procedure Tangential_Cap_Too_Low_For_Motors;
 
       type Value_List is array (Positive range <>) of Dimensionless;
 
@@ -704,6 +709,22 @@ package body Prunt.Default_Modules.Kinematics.Test is
             Z => No_JSON,
             E => No_JSON);
       end Velocity_Cap_Removed;
+
+      procedure Tangential_Cap_Too_Low_For_Motors is
+      begin
+         Set_Move_Limits
+           (Instance,
+            Planner,
+            "Prunt",
+            A => Given (0.03),
+            J => None,
+            S => None,
+            C => None,
+            X => No_JSON,
+            Y => No_JSON,
+            Z => No_JSON,
+            E => No_JSON);
+      end Tangential_Cap_Too_Low_For_Motors;
    begin
       T.Register (Parallelize => False);
 
@@ -899,6 +920,62 @@ package body Prunt.Default_Modules.Kinematics.Test is
       Planner_Caps.Tangential_Velocity_Max := 1.0 * mm / s;
       Expect_Rejection
         ("M205 with a limit which only the velocity caps keep from being slow", Acceleration_Too_Low'Access);
+
+      --  The caps are never saved, so they are checked with the speed which the planner can reach, not with the
+      --  configured tangential velocity limit. Here the motors of a linear delta hold the planner to 1 mm/s while the
+      --  configuration allows 10 mm/s. Caps of 0.05 mm/s^2 on the tangential and X accelerations reach 1 mm/s in
+      --  20 s, though they would need 200 s for 10 mm/s, so M204 accepts them. They must then not stop M203 or M205
+      --  from setting limits which are not slow themselves, here the limits which the planner already holds.
+      Planner_Params := Fast_Parameters;
+      Planner_Params.Tangential_Velocity_Max := 1.0 * mm / s;
+      Planner_Caps := Motion_Planner.No_Motion_Limits;
+      declare
+         Parameter_Changes_Before : constant Natural := Parameter_Changes;
+         Cap_Changes_Before       : constant Natural := Cap_Changes;
+      begin
+         Set_Move_Limits
+           (Instance,
+            Planner,
+            "Prunt",
+            A => Given (0.05),
+            J => None,
+            S => None,
+            C => None,
+            X => X_Tiny_Acceleration,
+            Y => No_JSON,
+            Z => No_JSON,
+            E => No_JSON);
+         T.Assert
+           (Cap_Changes = Cap_Changes_Before + 1
+            and then Planner_Caps.Tangential_Acceleration_Max = 0.05 * mm / s**2
+            and then Planner_Caps.Axial_Acceleration_Maxes (X_Axis) = 0.05 * mm / s**2,
+            "M204 accepts caps which are not slow for the speed which the motors allow");
+
+         Set_Max_Feedrate (Instance, Self_Ref, Planner, X => Given (300.0), Y => None, Z => None, E => None);
+         T.Assert
+           (Parameter_Changes = Parameter_Changes_Before + 1
+            and then Planner_Params.Axial_Velocity_Maxes (X_Axis) = 300.0 * mm / s,
+            "M203 is not stopped by caps which are only slow for the configured tangential velocity limit");
+
+         Set_Dynamic_Kinematic_Limits
+           (Instance, Self_Ref, Planner, "Prunt", A => Given (3_000.0), J => None, S => None, C => None);
+         T.Assert
+           (Parameter_Changes = Parameter_Changes_Before + 2
+            and then Planner_Params.Axial_Acceleration_Maxes (X_Axis) = 3_000.0 * mm / s**2,
+            "M205 is not stopped by caps which are only slow for the configured tangential velocity limit");
+      end;
+      Expect_Rejection
+        ("M204 with a tangential acceleration cap which is slow for the speed which the motors allow",
+         Tangential_Cap_Too_Low_For_Motors'Access,
+         Diagnostic =>
+           "tangential acceleration limit of 0.03 mm/s^2 is too low: the toolhead would need more than 30 seconds to "
+           & "reach its top speed of 1 mm/s.");
+
+      --  The limits which M203 and M205 set are still checked with the configured speed while caps are in force.
+      Planner_Params.Axial_Acceleration_Maxes (X_Axis) := 0.1 * mm / s**2;
+      Expect_Rejection
+        ("M203 with a feedrate which is slow for the configured tangential velocity limit while capped",
+         Feedrate_Too_High_For_Configuration'Access);
    end Test_Limit_Commands;
 
    procedure Test_Bounded_Limits (T : in out Trendy_Test.Operation'Class);

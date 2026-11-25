@@ -73,6 +73,7 @@ private with Prunt.Step_Generator;
 private with Prunt.Update_Checker;
 private with Prunt.Web_Server;
 private with Prunt.Wizards;
+private with System.Atomic_Operations.Modular_Arithmetic;
 
 generic
    with package Generic_Types is new Controller_Generic_Types (<>);
@@ -392,7 +393,8 @@ private
    --  Report a recoverable controller error after an M85 timeout.
 
    procedure Report_Recoverable_Module_Error (Occurrence : Ada.Exceptions.Exception_Occurrence);
-   --  Report Occurrence as a recoverable controller error for a module that has detected a hardware failure itself.
+   --  Report Occurrence as a recoverable controller error for a module that has detected a failure itself, such as of
+   --  its hardware or of an M16 machine-name check.
 
    procedure Request_Smart_Plug_Shutdown;
    --  Leave the current block without allowing subsequent hardware commands to run.
@@ -406,28 +408,31 @@ private
    Emergency_Stop_Error : exception;
 
    procedure Report_Emergency_Stop (Message : String);
-   --  Log Message and report it as a recoverable Emergency_Stop_Error, which ends the run.
+   --  Report Message as a recoverable Emergency_Stop_Error, which ends the run, and then log it. Ill-formed UTF-8 in
+   --  Message is logged as U+FFFD.
 
-   Stopped_Since_Reload_Request : Boolean := False
+   type Stop_Generation is mod 2 ** 32
    with Atomic;
-   --  Set by an emergency stop and cleared by the next reload request, so Prunt does not start again after a stop that
-   --  came after the reload request that is restarting it.
 
-   Stopped_Since_Hardware_Restart : Boolean := False
-   with Atomic;
-   --  Set by an emergency stop before and after it calls Stop_Hardware, and cleared as Run begins to restart the
-   --  hardware, which may run no commands while this is set.
+   package Stop_Generation_Atomics is new System.Atomic_Operations.Modular_Arithmetic (Stop_Generation);
 
-   function Emergency_Stop_In_Effect return Boolean
-   is (Stopped_Since_Reload_Request or else Stopped_Since_Hardware_Restart);
-   --  True while Prunt must not start, as a hardware failure may then be due to an emergency stop.
+   Emergency_Stop_Generation : aliased Stop_Generation := 0;
+   --  Advanced by every emergency stop before and after it calls Stop_Hardware. Run only starts the hardware with the
+   --  permission of a generation, and leaves it stopped once this has moved past that generation.
+
+   Reload_Request_Stop_Generation : Stop_Generation := 0;
+   --  Emergency_Stop_Generation as of the last reload request. That request permits Run to restart the hardware after
+   --  the emergency stops before it, but not after a later one.
 
    package My_Default_Modules_Children is
       package Idle_Emitter is new My_Default_Modules.Idle_Emitter;
       package Basic_Config is new My_Default_Modules.Basic_Config;
       package Blocking_Tracker is new My_Default_Modules.Blocking_Tracker;
       package Config_Saving is new My_Default_Modules.Config_Saving;
-      package Machine_Name is new My_Default_Modules.Machine_Name (Config_Saving_Module => Config_Saving);
+      package Machine_Name is new
+        My_Default_Modules.Machine_Name
+          (Config_Saving_Module     => Config_Saving,
+           Report_Recoverable_Error => Report_Recoverable_Module_Error);
       package Machine_Idle_Timeout is new
         My_Default_Modules.Machine_Idle_Timeout
           (Config_Saving_Module => Config_Saving,
@@ -921,9 +926,16 @@ private
    function Gcode_Cancellation_Is_Active return Boolean;
    --  Return True while a G-code cancellation barrier is active.
 
+   function Loop_Move_Request_Of (Resetting_Data : Extra_Block_Resetting_Data_Holders.Holder) return Loop_Move_Request;
+   --  Return the loop move that a loop-move block's data requests.
+
+   procedure Check_Loop_Move (Resetting_Data : Extra_Block_Resetting_Data_Holders.Holder; Repeated_Step : Length);
+   --  Before a loop-move block starts, raise Loop_Move_Rejected, reported as a recoverable error, when the repetitions
+   --  of a command that moves Repeated_Step that cover the requested maximum travel do not fit in a Loop_Move_Count.
+
    procedure Setup_Loop_Move (Resetting_Data : Extra_Block_Resetting_Data_Holders.Holder; Repeated_Step : Length);
    --  Configure the hardware from the loop-move block data, allowing the repetitions of a command that moves
-   --  Repeated_Step that cover the requested maximum travel. Raises Constraint_Error when they do not fit in a
+   --  Repeated_Step that cover the requested maximum travel. Check_Loop_Move has checked that they fit in a
    --  Loop_Move_Count.
 
    function Pin_Motor_To_Block_Start
@@ -938,6 +950,7 @@ private
         Pause_Planner                => My_Pause_Motion_Planner,
         Motor_Name                   => Motor_Name,
         Setup_Loop_Move              => Setup_Loop_Move,
+        Check_Loop_Move              => Check_Loop_Move,
         Pin_Motor_To_Block_Start     => Pin_Motor_To_Block_Start,
         Block_Uses_Live_Scales       => Block_Uses_Live_Scales,
         Kinematic_Transform          => Transforms.Kinematic_Transform,

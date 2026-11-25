@@ -365,7 +365,10 @@ package body Prunt.Default_Modules.Kinematics is
       Find_Slow_Limits (Params, Report'Access);
    end Report_Slow_Limits;
 
-   procedure Check_No_Slow_Limits (Params : Motion_Planner.Kinematic_Parameters; Caps : Motion_Planner.Motion_Limits)
+   procedure Check_No_Slow_Limits
+     (Params                         : Motion_Planner.Kinematic_Parameters;
+      Caps                           : Motion_Planner.Motion_Limits;
+      Configured_Tangential_Velocity : Velocity)
    is
       procedure Reject (Problem : Slow_Limit);
 
@@ -374,7 +377,11 @@ package body Prunt.Default_Modules.Kinematics is
          raise Gcode_Bad_Inputs_Error with Slow_Limit_Message (Problem);
       end Reject;
    begin
-      Find_Slow_Limits (Params, Reject'Access);
+      Find_Slow_Limits
+        ((Params
+          with delta Tangential_Velocity_Max =>
+            Velocity'Max (Params.Tangential_Velocity_Max, Configured_Tangential_Velocity)),
+         Reject'Access);
       Find_Slow_Limits (Motion_Planner.Capped_Parameters (Params, Caps), Reject'Access);
    end Check_No_Slow_Limits;
 
@@ -387,11 +394,7 @@ package body Prunt.Default_Modules.Kinematics is
    is
       Bounded : constant Motion_Planner.Kinematic_Parameters := Bounded_Limits (Params);
    begin
-      Check_No_Slow_Limits
-        ((Bounded
-          with delta Tangential_Velocity_Max =>
-            Velocity'Max (Bounded.Tangential_Velocity_Max, Configured_Tangential_Velocity)),
-         Planner.Get_Move_Limits);
+      Check_No_Slow_Limits (Bounded, Planner.Get_Move_Limits, Configured_Tangential_Velocity);
       Planner.Flush_And_Change_Kinematic_Parameters
         (Params     => Bounded,
          Extra_Data => Kinematics_Config_Update'(Module_Instance_Ref => Self_Ref, Updates => Updates));
@@ -1163,6 +1166,7 @@ package body Prunt.Default_Modules.Kinematics is
                    & Conversions.To_UTF_8_String (Name)
                    & """.";
             end if;
+            Updated := True;
          end Check_Field;
       begin
          if not Value.Present then
@@ -1187,8 +1191,8 @@ package body Prunt.Default_Modules.Kinematics is
          if Payload.Kind /= JSON.JSON_Object_Type then
             raise Gcode_Bad_Inputs_Error with "JSON for " & Axis'Image & " must be an object.";
          end if;
+         --  Check_Field sets Updated, so an empty object alone is reported as supplying no cap.
          Payload.Map_JSON_Object (Check_Field'Access);
-         Updated := True;
       end Update_Axis;
    begin
       if A.Present then
@@ -1231,7 +1235,6 @@ package body Prunt.Default_Modules.Kinematics is
       Z       : Gcode_Optional_String;
       E       : Gcode_Optional_String)
    is
-      pragma Unreferenced (This);
    begin
       if P /= "Prunt" then
          raise Gcode_Bad_Inputs_Error with "The P parameter must be set to ""Prunt"".";
@@ -1241,7 +1244,8 @@ package body Prunt.Default_Modules.Kinematics is
          Limits : constant Motion_Planner.Motion_Limits :=
            Updated_Move_Limits (Planner.Get_Move_Limits, A, J, S, C, X, Y, Z, E);
       begin
-         Check_No_Slow_Limits (Planner.Get_Last_Kinematic_Parameters, Limits);
+         Check_No_Slow_Limits
+           (Planner.Get_Last_Kinematic_Parameters, Limits, This.Get_Config.Kinematics.Maximum_Tangential_Velocity);
          Planner.Change_Move_Limits (Limits);
       end;
    end Set_Move_Limits;

@@ -575,7 +575,7 @@ private
 
    procedure Check_Loop_Count (Maximum_Travel : Length; Approach_Velocity : Velocity);
    --  Raise Constraint_Error when Required_Loop_Count is not a Loop_Move_Count. A pass that the planner slows needs
-   --  more repetitions still, which the controller checks when it runs the pass.
+   --  more repetitions still, which the controller checks before the pass moves.
 
    type Pass_Setup is record
       Stop_Conditions : My_Modules.Loop_Move_Stop_Condition_Array := [others => <>];

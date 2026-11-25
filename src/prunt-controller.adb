@@ -2096,6 +2096,16 @@ package body Prunt.Controller is
       Shutdown_Command_Index  : Command_Index := 0;
       Runtime_Workers_Stopped : Boolean := True;
 
+      Permitted_Stop_Generation : Stop_Generation := Emergency_Stop_Generation;
+      --  The emergency stop generation that the last hardware restart had the permission of. Run starts with the
+      --  hardware as Start_Hardware leaves it, before any emergency stop. An emergency stop since then has stopped the
+      --  hardware, which then runs no commands until a reload requested after the stop permits a restart.
+
+      function Emergency_Stop_In_Effect return Boolean
+      is (Emergency_Stop_Generation /= Permitted_Stop_Generation);
+      --  True while an emergency stop keeps the hardware stopped, so Prunt must not start and a hardware failure may
+      --  be due to the stop.
+
       procedure Stop_Runtime_Pipeline;
       --  Release blocked planner calls and halt motion before joining the per-run workers.
 
@@ -2116,11 +2126,12 @@ package body Prunt.Controller is
 
       type Run_End_Reason is (Reload_Requested, Power_Off_Requested, Error_Reported);
 
-      procedure Restart_Hardware;
-      --  Stop and start the hardware. An emergency stop from now on counts as stopping it again. Run starts the
-      --  hardware only through this. After an emergency stop during the restart, which Start_Hardware may have undone,
-      --  stop the hardware again and raise Hardware_Communication_Error, so it stays stopped until the next reload.
-      --  Only stop it, and raise, once a module worker has been abandoned.
+      procedure Restart_Hardware (Permitted : Stop_Generation);
+      --  Stop and start the hardware with the permission of emergency stop generation Permitted, which becomes
+      --  Permitted_Stop_Generation. Run starts the hardware only through this. After a later emergency stop, which has
+      --  stopped the hardware, raise Hardware_Communication_Error instead. After one during the restart, which
+      --  Start_Hardware may have undone, stop the hardware again before raising, so it stays stopped until a reload
+      --  requested after the stop. Only stop it, and raise, once a module worker has been abandoned.
 
       procedure Safe_Shutdown (Power_Off : Boolean; Reset_Succeeded : out Boolean; Reconnect : Boolean := False);
       --  Stop all remaining hardware users and settle disabled outputs. Then cut smart plug power if requested,
@@ -2768,7 +2779,7 @@ package body Prunt.Controller is
          end loop;
       end Process_Gcode_Queue;
 
-      procedure Restart_Hardware is
+      procedure Restart_Hardware (Permitted : Stop_Generation) is
       begin
          if My_Default_Modules.Worker_Was_Abandoned then
             --  The abandoned worker may still be in a hardware call, which Start_Hardware must not run alongside. Stop
@@ -2784,10 +2795,14 @@ package body Prunt.Controller is
               & "Prunt to start again.";
          end if;
 
-         Stopped_Since_Hardware_Restart := False;
+         if Emergency_Stop_Generation /= Permitted then
+            raise Hardware_Communication_Error with "Emergency stop requested before the hardware restarted.";
+         end if;
+
+         Permitted_Stop_Generation := Permitted;
          Stop_Hardware;
          Start_Hardware;
-         if Stopped_Since_Hardware_Restart then
+         if Emergency_Stop_Generation /= Permitted then
             Stop_Hardware;
             raise Hardware_Communication_Error with "Emergency stop requested while the hardware was restarting.";
          end if;
@@ -2818,9 +2833,9 @@ package body Prunt.Controller is
 
          if Reconnect then
             --  A later explicit reload has no live modules; reconnect and confirm the board's state.
-            Restart_Hardware;
+            Restart_Hardware (Permitted => Reload_Request_Stop_Generation);
             Shutdown_Command_Index := 0;
-         elsif Stopped_Since_Hardware_Restart then
+         elsif Emergency_Stop_In_Effect then
             Release_Modules_After_Hardware_Stop;
             return;
          elsif not Motion_Idle_Confirmed then
@@ -2851,12 +2866,9 @@ package body Prunt.Controller is
             --  Reset may reconnect and configure the board. Keep outputs disabled until power is removed; a later
             --  explicit reload will reset the board, including when the plug is unavailable.
             Cut_Smart_Plug_Power;
-         elsif Stopped_Since_Hardware_Restart then
-            --  An emergency stop since the idle wait has stopped the hardware, which stays stopped until a reload
-            --  requested after the stop restarts it.
-            Release_Modules_After_Hardware_Stop;
          else
-            Restart_Hardware;
+            --  After an emergency stop since the idle wait, this leaves the hardware stopped and raises.
+            Restart_Hardware (Permitted => Permitted_Stop_Generation);
             Shutdown_Command_Index := 0;
             Reset_Succeeded := True;
          end if;
@@ -3940,8 +3952,9 @@ package body Prunt.Controller is
          return;
       end if;
 
-      Stopped_Since_Reload_Request := True;
-      Stopped_Since_Hardware_Restart := True;
+      --  Advance before stopping, so that from now on Run leaves the hardware stopped until a later reload permits it
+      --  to restart the hardware.
+      Stop_Generation_Atomics.Atomic_Add (Emergency_Stop_Generation, 1);
       begin
          Stop_Hardware;
          Report_Emergency_Stop
@@ -3950,10 +3963,15 @@ package body Prunt.Controller is
          when E : others =>
             Cut_Smart_Plug_Power (Power_Cut_Requested);
             declare
+               --  The hardware can put any bytes in its message, so replace what is not UTF-8 rather than let a
+               --  conversion fail before the stop is reported.
+               Hardware_Message : constant String :=
+                 Conversions.To_UTF_8_String
+                   (Exception_Occurrence_Holders.UTF_8_Text (Ada.Exceptions.Exception_Message (E)));
                --  The plug only takes the request, so even then the power may still be on.
-               Message : constant String :=
+               Message          : constant String :=
                  "The hardware did not confirm that it stopped ("
-                 & Ada.Exceptions.Exception_Message (E)
+                 & Hardware_Message
                  & (if Power_Cut_Requested
                     then "), so smart plug power off was requested. Check that the machine has lost power."
                     else
@@ -3962,23 +3980,18 @@ package body Prunt.Controller is
             begin
                Report_Emergency_Stop ("Emergency stop: " & Message);
                Failure := Conversions.To_Virtual_String (Message);
-            exception
-               when Constraint_Error =>
-                  --  The hardware's message was not UTF-8.
-                  Failure :=
-                    (if Power_Cut_Requested
-                     then "The hardware did not confirm that it stopped, so smart plug power off was requested."
-                     else "The hardware did not confirm that it stopped, and the smart plug could not cut the power.");
             end;
       end;
-      --  A restart that began during Stop_Hardware may have started the hardware again after it stopped.
-      Stopped_Since_Hardware_Restart := True;
+      --  Advance again: a reload requested during Stop_Hardware only permits a restart after the first advance, and
+      --  that restart may have started the hardware again after it stopped.
+      Stop_Generation_Atomics.Atomic_Add (Emergency_Stop_Generation, 1);
    end Emergency_Stop;
 
    procedure Report_Emergency_Stop (Message : String) is
       Full_Message : constant String := Message & " Restart the server to continue, then home every axis again.";
    begin
-      My_Logger.Log (Conversions.To_Virtual_String (Full_Message));
+      --  End the run before logging, so that nothing that goes wrong with the log message can leave the controller
+      --  taking more work after the stop.
       begin
          raise Emergency_Stop_Error with Full_Message;
       exception
@@ -3986,6 +3999,7 @@ package body Prunt.Controller is
             Exception_Occurrence_Holder.all.Set_Recoverable
               (Ada.Task_Termination.Unhandled_Exception, Ada.Task_Identification.Current_Task, E);
       end;
+      My_Logger.Log (Exception_Occurrence_Holders.UTF_8_Text (Full_Message));
    end Report_Emergency_Stop;
 
    procedure Pause_Stepgen is
@@ -4163,37 +4177,56 @@ package body Prunt.Controller is
       return not Resetting_Data.Is_Empty and then Resetting_Data.Element in Pause_Plan_End_Event;
    end Is_Pause_Plan_Done;
 
-   procedure Setup_Loop_Move (Resetting_Data : Extra_Block_Resetting_Data_Holders.Holder; Repeated_Step : Length) is
-      procedure Setup (Request : Loop_Move_Request);
-      --  Configure the hardware for Request.
-
-      procedure Setup (Request : Loop_Move_Request) is
-         --  The planner may slow a homing move well below its requested feedrate to stop it within its overtravel, so
-         --  the count comes from the step that is actually repeated rather than from the requested feedrate.
-         Repetitions : constant Dimensionless := Module_Types.Loop_Repetitions (Request.Maximum_Travel, Repeated_Step);
-      begin
-         if Repetitions > Dimensionless (Loop_Move_Count'Last) then
-            raise Constraint_Error
-              with
-                "A loop move was planned too slowly for the hardware loop-count range to cover its maximum travel of"
-                & Request.Maximum_Travel'Image
-                & ".";
-         end if;
-         Setup_For_Loop_Move
-           ((Stop_Conditions => Request.Stop_Conditions, Maximum_Loop_Count => Loop_Move_Count (Repetitions)));
-      end Setup;
+   function Loop_Move_Request_Of (Resetting_Data : Extra_Block_Resetting_Data_Holders.Holder) return Loop_Move_Request
+   is
    begin
       if Resetting_Data.Is_Empty then
          raise Program_Error with "Got a loop-move block that has no resetting data.";
       elsif Resetting_Data.Element in Gcode_Block_End_Data then
-         Setup_Loop_Move (Gcode_Block_End_Data (Resetting_Data.Element).Nested_Data, Repeated_Step);
+         return Loop_Move_Request_Of (Gcode_Block_End_Data (Resetting_Data.Element).Nested_Data);
       elsif Resetting_Data.Element in Loop_Move_Block_End_Data then
-         Setup (Loop_Move_Block_End_Data (Resetting_Data.Element).Request);
+         return Loop_Move_Block_End_Data (Resetting_Data.Element).Request;
       elsif Resetting_Data.Element in Motor_Loop_Move_Block_End_Data then
-         Setup (Motor_Loop_Move_Block_End_Data (Resetting_Data.Element).Request);
+         return Motor_Loop_Move_Block_End_Data (Resetting_Data.Element).Request;
       else
          raise Program_Error with "Got a loop-move block without explicit loop parameters.";
       end if;
+   end Loop_Move_Request_Of;
+
+   procedure Check_Loop_Move (Resetting_Data : Extra_Block_Resetting_Data_Holders.Holder; Repeated_Step : Length) is
+      Request     : constant Loop_Move_Request := Loop_Move_Request_Of (Resetting_Data);
+      --  The planner may slow a homing move well below its requested feedrate to stop it within its overtravel, so
+      --  the count comes from the step that is actually repeated rather than from the requested feedrate, which is
+      --  all that the module could check the count for.
+      Repetitions : constant Dimensionless := Module_Types.Loop_Repetitions (Request.Maximum_Travel, Repeated_Step);
+   begin
+      if Repetitions > Dimensionless (Loop_Move_Count'Last) then
+         raise Loop_Move_Rejected
+           with
+             "A homing move was planned at"
+             & Dimensionless'Image (Repeated_Step / Interpolation_Time / (mm / s))
+             & " mm/s, too slowly for the hardware loop-count limit to cover its maximum travel of"
+             & Dimensionless'Image (Request.Maximum_Travel / mm)
+             & " mm. Reduce the maximum travel, or let the move run faster, for example with a longer overtravel or "
+             & "higher motion limits.";
+      end if;
+   exception
+      when E : Loop_Move_Rejected =>
+         --  The configuration can be corrected and reloaded in-process, which a fatal error would not allow.
+         Report_External_Error (E, Is_Fatal => False);
+         raise;
+   end Check_Loop_Move;
+
+   procedure Setup_Loop_Move (Resetting_Data : Extra_Block_Resetting_Data_Holders.Holder; Repeated_Step : Length) is
+      Request     : constant Loop_Move_Request := Loop_Move_Request_Of (Resetting_Data);
+      Repetitions : constant Dimensionless := Module_Types.Loop_Repetitions (Request.Maximum_Travel, Repeated_Step);
+   begin
+      if Repetitions > Dimensionless (Loop_Move_Count'Last) then
+         raise Program_Error
+           with "A loop command moves less than the step that Check_Loop_Move accepted for its homing move.";
+      end if;
+      Setup_For_Loop_Move
+        ((Stop_Conditions => Request.Stop_Conditions, Maximum_Loop_Count => Loop_Move_Count (Repetitions)));
    end Setup_Loop_Move;
 
    function Pin_Motor_To_Block_Start
@@ -4380,7 +4413,7 @@ package body Prunt.Controller is
          if Startup_Done then
             Reload_Requested := True;
             --  A reload requested after an emergency stop may start Prunt again.
-            Stopped_Since_Reload_Request := False;
+            Reload_Request_Stop_Generation := Emergency_Stop_Generation;
          else
             --  Apply saved configuration even while startup is waiting for the board to connect.
             Reset_Configuration;

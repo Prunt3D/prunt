@@ -256,6 +256,13 @@ package body Prunt.Integration_Test_Harness is
    procedure Wait_Until_Idle (Last_Command_Index : Command_Index);
    procedure Stop_Machine;
 
+   Fail_Next_Stop : Boolean := False
+   with Atomic;
+   --  Make the next Stop_Machine stop the machine and then raise, as hardware that does not confirm the stop would.
+
+   Unconfirmed_Stop_Message : constant String := "No reply to stop " & Character'Val (16#FF#) & ".";
+   --  What that Stop_Machine raises with. A raw byte FF is never UTF-8, as a board can send in its error text.
+
    procedure Enable_Motor (Motor : Motor_Name);
    procedure Disable_Motor (Motor : Motor_Name);
    procedure Set_Fan_Duty_Cycle (Fan : Fan_Name; Duty_Cycle : PWM_Scale);
@@ -953,6 +960,10 @@ package body Prunt.Integration_Test_Harness is
    procedure Stop_Machine is
    begin
       Machine.Stop;
+      if Fail_Next_Stop then
+         Fail_Next_Stop := False;
+         raise Hardware_Communication_Error with Unconfirmed_Stop_Message;
+      end if;
    end Stop_Machine;
 
    function Event_Kind_Count (Kind : String) return Natural is
@@ -1685,18 +1696,46 @@ package body Prunt.Integration_Test_Harness is
          --  stop.
          Machine.Hold_Loop_Moves;
       elsif Kind = "emergency_stop" then
+         --  With "unconfirmed", the machine stops but does not confirm it, and the emergency stop must report a
+         --  failure that contains "failure_contains".
+         --  With "after_reload_request", request a reload right before the stop, so that the controller task may
+         --  still be about to restart the hardware for the reload as the stop arrives.
          declare
-            Accepted : Boolean;
-            Failure  : Virtual_String;
+            Unconfirmed : constant Boolean :=
+              Action.Has_Field ("unconfirmed") and then Boolean'(Action.Get ("unconfirmed").Get);
+            Accepted    : Boolean;
+            Failure     : Virtual_String;
          begin
             Log_Event ("emergency_stop", "requested");
+            if Action.Has_Field ("after_reload_request")
+              and then Boolean'(Action.Get ("after_reload_request").Get)
+            then
+               Controller_Instance.Reload_Server;
+            end if;
+            Fail_Next_Stop := Unconfirmed;
             Controller_Instance.Emergency_Stop (Accepted, Failure);
+            Fail_Next_Stop := False;
             Assert (Accepted, "Controller refused the emergency stop.");
-            Assert
-              (Failure.Is_Empty,
-               "The integration machine always confirms a stop, but the emergency stop reported: "
-               & VSS.Strings.Conversions.To_UTF_8_String (Failure));
+            if Unconfirmed then
+               declare
+                  Expected : constant String :=
+                    VSS.Strings.Conversions.To_UTF_8_String (Virtual_String'(Action.Get ("failure_contains").Get));
+                  Reported : constant String := VSS.Strings.Conversions.To_UTF_8_String (Failure);
+               begin
+                  Assert
+                    (Ada.Strings.Fixed.Index (Reported, Expected) > 0,
+                     "The emergency stop reported """ & Reported & """, which does not contain """ & Expected & """.");
+               end;
+            else
+               Assert
+                 (Failure.Is_Empty,
+                  "The integration machine confirmed the stop, but the emergency stop reported: "
+                  & VSS.Strings.Conversions.To_UTF_8_String (Failure));
+            end if;
          end;
+      elsif Kind = "check_hardware_stopped" then
+         --  Check that the hardware is stopped as Stop_Hardware leaves it, and not started again since.
+         Assert (Machine.Is_Stopped, "The hardware is not stopped.");
       elsif Kind = "check_last_error" then
          --  Check that the controller's stored error contains "contains". A reload clears it.
          declare
@@ -1707,6 +1746,35 @@ package body Prunt.Integration_Test_Harness is
             Assert
               (Ada.Strings.Fixed.Index (Last_Error, Expected) > 0,
                "The controller's error """ & Last_Error & """ does not contain """ & Expected & """.");
+         end;
+      elsif Kind = "wait_for_error" then
+         --  Advance the machine until the controller's stored error contains "contains", within "timeout_s" seconds of
+         --  real time (default 10). A run that ends with a recoverable error waits for a reload, which the error
+         --  survives until then.
+         declare
+            Expected : constant String :=
+              VSS.Strings.Conversions.To_UTF_8_String (Virtual_String'(Action.Get ("contains").Get));
+            Timeout  : Time := 10.0 * s;
+         begin
+            if Action.Has_Field ("timeout_s") then
+               Timeout := JSON_Time (Action.Get ("timeout_s"));
+            end if;
+
+            declare
+               Deadline : constant Ada.Calendar.Time := Ada.Calendar."+" (Ada.Calendar.Clock, Duration (Timeout / s));
+            begin
+               while Ada.Strings.Fixed.Index (Controller_Instance.Last_Error_Message, Expected) = 0 loop
+                  Advance_By (0.002 * s);
+                  delay 0.001;
+                  Assert
+                    (Ada.Calendar.Clock < Deadline,
+                     "Timed out waiting for a controller error containing """
+                     & Expected
+                     & """. The last error was """
+                     & Controller_Instance.Last_Error_Message
+                     & """.");
+               end loop;
+            end;
          end;
       elsif Kind = "reload" then
          --  Request a reload, as the web interface's Restart Server button does, and wait until G-code can run again.

@@ -280,6 +280,7 @@ package body Prunt.Step_Generator_Restart_Test is
          end Pin_Motor;
 
          procedure Setup_Loop_Move (Data : Boolean; Repeated_Step : Length) is null;
+         procedure Check_Loop_Move (Data : Boolean; Repeated_Step : Length) is null;
          procedure Start_Block (Data : Boolean; Index : Command_Index) is null;
          procedure Start_Corner (Index : Command_Index; Data : Boolean) is null;
 
@@ -302,6 +303,7 @@ package body Prunt.Step_Generator_Restart_Test is
               Motor_Position               => Motor_Position,
               Kinematic_Transform          => Boolean,
               Setup_Loop_Move              => Setup_Loop_Move,
+              Check_Loop_Move              => Check_Loop_Move,
               Pin_Motor_To_Block_Start     => Pin_Motor,
               Block_Uses_Live_Scales       => Live_Scales,
               Transform_To_Motor_Position  => To_Motor,
@@ -709,6 +711,7 @@ package body Prunt.Step_Generator_Restart_Test is
             end Pin_Motor;
 
             procedure Setup_Loop_Move (Resetting_Data : Boolean; Repeated_Step : Length) is null;
+            procedure Check_Loop_Move (Resetting_Data : Boolean; Repeated_Step : Length) is null;
             procedure Start_Block (Resetting_Data : Boolean; Index : Command_Index) is null;
             procedure Start_Corner (Index : Command_Index; Extra : Data) is null;
 
@@ -724,6 +727,7 @@ package body Prunt.Step_Generator_Restart_Test is
                  Motor_Position               => Motor_Position,
                  Kinematic_Transform          => Boolean,
                  Setup_Loop_Move              => Setup_Loop_Move,
+                 Check_Loop_Move              => Check_Loop_Move,
                  Pin_Motor_To_Block_Start     => Pin_Motor,
                  Block_Uses_Live_Scales       => Live_Scales,
                  Transform_To_Motor_Position  => To_Motor,
@@ -980,6 +984,7 @@ package body Prunt.Step_Generator_Restart_Test is
          end Pin_Motor;
 
          procedure Setup_Loop_Move (Data : Boolean; Repeated_Step : Length) is null;
+         procedure Check_Loop_Move (Data : Boolean; Repeated_Step : Length) is null;
          procedure Start_Block (Data : Boolean; Index : Command_Index) is null;
          procedure Start_Corner (Index : Command_Index; Data : Boolean) is null;
          procedure Wait_Until_Idle (Index : Command_Index) is null;
@@ -998,6 +1003,7 @@ package body Prunt.Step_Generator_Restart_Test is
               Motor_Position               => Motor_Position,
               Kinematic_Transform          => Boolean,
               Setup_Loop_Move              => Setup_Loop_Move,
+              Check_Loop_Move              => Check_Loop_Move,
               Pin_Motor_To_Block_Start     => Pin_Motor,
               Block_Uses_Live_Scales       => Live_Scales,
               Transform_To_Motor_Position  => To_Motor,
@@ -1352,6 +1358,7 @@ package body Prunt.Step_Generator_Restart_Test is
          end Pin_Motor;
 
          procedure Setup_Loop_Move (Data : Boolean; Repeated_Step : Length) is null;
+         procedure Check_Loop_Move (Data : Boolean; Repeated_Step : Length) is null;
          procedure Start_Block (Data : Boolean; Index : Command_Index) is null;
          procedure Start_Corner (Index : Command_Index; Data : Boolean) is null;
 
@@ -1374,6 +1381,7 @@ package body Prunt.Step_Generator_Restart_Test is
               Motor_Position               => Motor_Position,
               Kinematic_Transform          => Boolean,
               Setup_Loop_Move              => Setup_Loop_Move,
+              Check_Loop_Move              => Check_Loop_Move,
               Pin_Motor_To_Block_Start     => Pin_Motor,
               Block_Uses_Live_Scales       => Live_Scales,
               Transform_To_Motor_Position  => To_Motor,
@@ -1926,6 +1934,7 @@ package body Prunt.Step_Generator_Restart_Test is
          end Pin_Motor;
 
          procedure Setup_Loop_Move (Data : Boolean; Repeated_Step : Length) is null;
+         procedure Check_Loop_Move (Data : Boolean; Repeated_Step : Length) is null;
          procedure Start_Block (Data : Boolean; Index : Command_Index) is null;
          procedure Start_Corner (Index : Command_Index; Data : Boolean) is null;
          procedure Wait_Until_Idle (Index : Command_Index) is null;
@@ -1944,6 +1953,7 @@ package body Prunt.Step_Generator_Restart_Test is
               Motor_Position               => Motor_Position,
               Kinematic_Transform          => Boolean,
               Setup_Loop_Move              => Setup_Loop_Move,
+              Check_Loop_Move              => Check_Loop_Move,
               Pin_Motor_To_Block_Start     => Pin_Motor,
               Block_Uses_Live_Scales       => Live_Scales,
               Transform_To_Motor_Position  => To_Motor,

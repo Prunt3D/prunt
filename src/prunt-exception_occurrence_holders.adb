@@ -145,20 +145,22 @@ package body Prunt.Exception_Occurrence_Holders is
       end Null_Occurrence;
    end Exception_Occurrence_Holder_Type;
 
-   function Exception_Information_Text (Occurrence : Ada.Exceptions.Exception_Occurrence) return Virtual_String is
-      Information : constant String := Ada.Exceptions.Exception_Information (Occurrence);
-      Bytes       : Ada.Streams.Stream_Element_Array (1 .. Information'Length);
-      Decoder     : VSS.Strings.Converters.Decoders.Virtual_String_Decoder;
+   function UTF_8_Text (Item : String) return Virtual_String is
+      Bytes   : Ada.Streams.Stream_Element_Array (1 .. Item'Length);
+      Decoder : VSS.Strings.Converters.Decoders.Virtual_String_Decoder;
    begin
-      for I in Information'Range loop
-         Bytes (Ada.Streams.Stream_Element_Offset (I - Information'First + 1)) := Character'Pos (Information (I));
+      for I in Item'Range loop
+         Bytes (Ada.Streams.Stream_Element_Offset (I - Item'First + 1)) := Character'Pos (Item (I));
       end loop;
 
       Decoder.Initialize ("UTF-8");
       --  Without Stop_On_Error the decoder replaces each ill-formed sequence and goes on. End_Of_Data defaults to
       --  True, so an incomplete sequence at the end is replaced as well.
       return Decoder.Decode (Bytes);
-   end Exception_Information_Text;
+   end UTF_8_Text;
+
+   function Exception_Information_Text (Occurrence : Ada.Exceptions.Exception_Occurrence) return Virtual_String
+   is (UTF_8_Text (Ada.Exceptions.Exception_Information (Occurrence)));
 
    task body Report_Printer is
       Occurrence    : Ada.Exceptions.Exception_Occurrence;

@@ -99,6 +99,22 @@ package body Prunt.Exception_Occurrence_Holders.Test is
       end;
    end Test_Enter_When_Fatal_Set;
 
+   procedure Test_UTF_8_Text (T : in out Trendy_Test.Operation'Class) is
+      Well_Formed : constant String := "Hotend at 300" & Degree_Sign & "C";
+      Ill_Formed  : constant String := "No reply " & Character'Val (16#FF#) & ", cut " & Character'Val (16#C2#);
+   begin
+      T.Register;
+
+      T.Assert (UTF_8_Text ("").Is_Empty, "Empty text stays empty");
+      T.Assert
+        (UTF_8_Text (Well_Formed) = Conversions.To_Virtual_String (Well_Formed),
+         "Well-formed text is converted unchanged");
+      T.Assert (Raises_On_Conversion (Ill_Formed), "The text is ill-formed UTF-8");
+      T.Assert
+        (Conversions.To_UTF_8_String (UTF_8_Text (Ill_Formed)) = "No reply " & Replacement & ", cut " & Replacement,
+         "A raw byte and a truncated character at the end are each replaced");
+   end Test_UTF_8_Text;
+
    procedure Test_Exception_Information_Text_Keeps_Well_Formed (T : in out Trendy_Test.Operation'Class) is
    begin
       T.Register;
@@ -597,7 +613,8 @@ package body Prunt.Exception_Occurrence_Holders.Test is
          Test_Set_Recoverable_Abnormal_Cause'Access,
          Test_Set_Recoverable_Does_Not_Overwrite'Access,
          Test_Set_Recoverable_Normal_Cause'Access,
-         Test_Set_Recoverable_Sets'Access];
+         Test_Set_Recoverable_Sets'Access,
+         Test_UTF_8_Text'Access];
    end All_Tests;
 
 end Prunt.Exception_Occurrence_Holders.Test;

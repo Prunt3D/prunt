@@ -36,6 +36,11 @@ generic
    --  Configure the hardware immediately before the repeated command is enqueued. Repeated_Step is how far that
    --  command moves along the planned Cartesian path, which is always more than zero.
 
+   with procedure Check_Loop_Move (Resetting_Data : Planner.Flush_Resetting_Data_Type; Repeated_Step : Length);
+   --  Called for a homing move before any of its commands are queued, with the Repeated_Step that Setup_Loop_Move
+   --  gets for it. Raise Loop_Move_Rejected, after reporting why, if the hardware can not run it. The worker then
+   --  abandons the move at the safe stop before it and waits there to be halted and reset.
+
    with
      function Pin_Motor_To_Block_Start
        (Resetting_Data : Planner.Flush_Resetting_Data_Type; Transform : Kinematic_Transform; Motor : Motor_Name)
@@ -163,7 +168,7 @@ package Prunt.Step_Generator is
    --  False. Last_Command_Index is the final command submitted before stopping. If a reset has already stopped the
    --  worker, this waits for the hardware to execute the commands it queued before that stop. A planner whose runner
    --  has terminated, for example on a planning failure, leaves the worker waiting at the stop it took its last block
-   --  at, so a halt then still confirms physical idle.
+   --  at, as does a homing move that Check_Loop_Move rejects, so a halt then still confirms physical idle.
 
    procedure Pause;
    --  Request the step generator to pause execution. This call is non-blocking. Use Is_Paused to check if the pause

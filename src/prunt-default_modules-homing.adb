@@ -383,7 +383,8 @@ package body Prunt.Default_Modules.Homing is
       begin
          --  The planner never runs a pass faster than Approach_Velocity, so a pass needs at least this many
          --  repetitions. It needs more when the planner slows the pass to stop within Maximum_Overtravel, which is
-         --  only known once the pass is planned, so the controller checks the count again when it runs the pass.
+         --  only known once the pass is planned, so the controller checks the count again before the pass moves and
+         --  stops the run with an error if it does not fit.
          if Required_Loop_Count (Maximum_Travel, Approach_Velocity) > Dimensionless (Loop_Move_Count'Last) then
             Report_Config_Error
               (Path, "This homing move requires more repeated commands than the hardware loop-count limit permits.");

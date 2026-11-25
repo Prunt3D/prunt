@@ -1,0 +1,26 @@
+{
+  "description": "Press the emergency stop while the hardware stops but does not confirm it, raising with error text that is not UTF-8. The smart plug is disabled, so the stop reports that it could not cut the power, with the ill-formed byte replaced. The run must still end with the emergency stop as its error and release the modules, rather than take more G-code after the failed stop, and after a reload Prunt homes and moves again.",
+  "config": {},
+  "actions": [
+    { "kind": "submit_gcode", "command": "G28" },
+    { "kind": "submit_gcode", "command": "G1 X10 F600" },
+    { "kind": "wait_idle", "timeout_s": 5.0 },
+    {
+      "kind": "emergency_stop",
+      "unconfirmed": true,
+      "failure_contains": "The hardware did not confirm that it stopped (No reply to stop �.), and the smart plug is disabled or not ready"
+    },
+    { "kind": "wait_for_event", "event": { "kind": "motor", "label": "disable", "target": "X_MOTOR" } },
+    { "kind": "check_last_error", "contains": "Emergency stop: The hardware did not confirm that it stopped (No reply to stop �.)" },
+    { "kind": "reload" },
+    { "kind": "submit_gcode", "command": "G28" },
+    { "kind": "submit_gcode", "command": "G1 X20 Y5 F600" },
+    { "kind": "wait_idle", "timeout_s": 20.0 }
+  ],
+  "expect": {
+    "final_position": { "X": 20.0, "Y": 5.0, "Z": 0.0, "E": 0.0 },
+    "position_tolerance": 0.05,
+    "min_samples": 1,
+    "event_counts": { "gcode": 2, "reload": 1 }
+  }
+}

@@ -102,6 +102,101 @@ package body Prunt.Default_Modules.Blocking_Tracker.Test is
          "releasing an instance after a later one has started must not clear the later one's blocker");
    end Test_Retained_Instance_Leaves_Newer_Blocker;
 
+   procedure Test_Racing_Release_Leaves_Newer_Blocker (T : in out Trendy_Test.Operation'Class) is
+      Device  : constant Module := (My_Modules.Module with null record);
+      Status  : constant Status_Manager.Status_Data_Collection :=
+        Status_Manager.Build_Collection ([Module_Name => Device.Status_Schema]);
+      Emitter : constant Status_Manager.Status_Emitter := Status.Get_Emitter (Module_Name);
+      Planner : Prunt.Worker_Release_Test_Support.Unused_Planner;
+      Rounds  : constant := 200;
+      Erased  : Natural := 0;
+      Done    : Boolean := False
+      with Atomic;
+   begin
+      --  Sequential, as an instance started by a test running alongside would count as the latest start.
+      T.Register (Parallelize => False);
+
+      --  A reference to the instance of the previous run, such as a live heater request's, can be released while the
+      --  next run starts and publishes a wait. Each round races such a release against a start and a wait, so that a
+      --  release that decides to clear before the start but clears after the wait would erase the wait.
+      declare
+         task Releaser is
+            entry Take (Instance : in out My_Modules.Module_Instance_Shared_Pointers.Ref);
+            --  Take the only reference to Instance and release it once the caller continues.
+
+            entry Released;
+            --  Wait until the instance taken last has been released.
+         end Releaser;
+
+         task Contender;
+         --  Hold the status lock often, so that clears and sets queue up on it.
+
+         task body Releaser is
+         begin
+            loop
+               declare
+                  Retained : My_Modules.Module_Instance_Shared_Pointers.Ref;
+                  pragma Unreferenced (Retained);
+                  --  Only held, so that leaving this block releases the instance.
+               begin
+                  select
+                     accept Take (Instance : in out My_Modules.Module_Instance_Shared_Pointers.Ref) do
+                        Retained := Instance;
+                        Instance := My_Modules.Module_Instance_Shared_Pointers.Null_Ref;
+                     end Take;
+                  or
+                     terminate;
+                  end select;
+               end;
+               select
+                  accept Released;
+               or
+                  terminate;
+               end select;
+            end loop;
+         end Releaser;
+
+         task body Contender is
+            Ignored : Virtual_String;
+         begin
+            while not Done loop
+               Ignored := Status.JSON_Data;
+            end loop;
+         end Contender;
+      begin
+         for Round in 1 .. Rounds loop
+            declare
+               Older : My_Modules.Module_Instance_Shared_Pointers.Ref := Create_Instance (Emitter);
+               Newer : constant My_Modules.Module_Instance_Shared_Pointers.Ref := Create_Instance (Emitter);
+            begin
+               Module_Instance (Older.Get.Element.all).Start (Older.Weak, Planner);
+               Releaser.Take (Older);
+               Module_Instance (Newer.Get.Element.all).Start (Newer.Weak, Planner);
+               Module_Instance (Newer.Get.Element.all).Set_Blocker ("Waiting for heater temperature.");
+               Releaser.Released;
+
+               if Current_Blocker (Status) /= "Waiting for heater temperature." then
+                  Erased := @ + 1;
+               end if;
+            end;
+         end loop;
+
+         Done := True;
+      exception
+         when others =>
+            Done := True;
+            raise;
+      end;
+
+      T.Assert
+        (Erased = 0,
+         "releasing an instance while a later one starts must not clear the later one's blocker, cleared in"
+         & Erased'Image
+         & " of"
+         & Rounds'Image
+         & " rounds");
+   end Test_Racing_Release_Leaves_Newer_Blocker;
+
    procedure Test_Start_And_Release_Clear_Blocker (T : in out Trendy_Test.Operation'Class) is
       Device  : constant Module := (My_Modules.Module with null record);
       Status  : constant Status_Manager.Status_Data_Collection :=
@@ -130,6 +225,7 @@ package body Prunt.Default_Modules.Blocking_Tracker.Test is
    is (Trendy_Test.Test_Group'
          [Test_Config_Check_Leaves_Live_Blocker'Unrestricted_Access,
           Test_Retained_Instance_Leaves_Newer_Blocker'Unrestricted_Access,
+          Test_Racing_Release_Leaves_Newer_Blocker'Unrestricted_Access,
           Test_Start_And_Release_Clear_Blocker'Unrestricted_Access]);
 
 end Prunt.Default_Modules.Blocking_Tracker.Test;

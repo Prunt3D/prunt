@@ -132,6 +132,25 @@ package body Prunt.Default_Modules.Heaters.Test is
       end if;
    end Flush;
 
+   type Polling_Block_End is new Worker_Release_Test_Support.Idle_Block_End with record
+      Polls     : not null access Natural;
+      --  Counts the calls to Cancellation_Is_Active, which a heater wait makes once per period.
+      On_Poll   : not null access procedure (Poll : Positive);
+      --  Called by each call to Cancellation_Is_Active with its count.
+      Last_Poll : Positive;
+      --  Cancellation is reported from this call on, so that a wait which would never end still returns.
+   end record;
+
+   overriding
+   function Cancellation_Is_Active (This : Polling_Block_End) return Boolean;
+
+   function Cancellation_Is_Active (This : Polling_Block_End) return Boolean is
+   begin
+      This.Polls.all := @ + 1;
+      This.On_Poll (This.Polls.all);
+      return This.Polls.all >= This.Last_Poll;
+   end Cancellation_Is_Active;
+
    type Mock_Pause_Context is new Pause_Context with null record;
 
    overriding
@@ -895,6 +914,140 @@ package body Prunt.Default_Modules.Heaters.Test is
          "a heater disabled after a restart must clear the thermistor the earlier run published");
    end Test_Running_Thermistor_Status;
 
+   procedure Test_Wait_Follows_Live_Target (T : in out Trendy_Test.Operation'Class) is
+      Device       : constant Module := (My_Modules.Module with null record);
+      Tracker      : constant Blocking_Tracker_Module.Module := (My_Modules.Module with null record);
+      Status       : constant Status_Manager.Status_Data_Collection :=
+        Status_Manager.Build_Collection
+          (["Heaters" => Device.Status_Schema, "Blocking_Tracker" => Tracker.Status_Schema]);
+      Settings     : User_Config;
+      Sensor_Ref   : My_Modules.Module_Instance_Shared_Pointers.Ref;
+      Tracker_Ref  : My_Modules.Module_Instance_Shared_Pointers.Ref;
+      Heater_Ref   : My_Modules.Module_Instance_Shared_Pointers.Ref;
+      H            : constant Heater_Name := Heater_Name'First;
+      Polls        : aliased Natural := 0;
+      Live_Poll    : Natural := 0;
+      --  The poll on which a wait run by Run_Wait gets the live target Live_Request, or 0 for none.
+      Live_Request : Temperature := 0.0 * celsius;
+
+      function Create_Sensor return My_Modules.Module_Instance_Parent'Class;
+      function Create_Tracker return My_Modules.Module_Instance_Parent'Class;
+      function Create_Heater return My_Modules.Module_Instance_Parent'Class;
+      procedure On_Poll (Poll : Positive);
+      procedure Run_Wait
+        (Target               : Temperature;
+         Wait_Only_If_Heating : Boolean;
+         Ramp_Duration        : Duration;
+         Last_Poll            : Positive;
+         Ended                : out Boolean);
+      --  Run a heater wait as the step generator does, reporting cancellation from poll Last_Poll on. Ended is whether
+      --  the wait ended before that.
+      procedure Expect_Target (Value : Temperature; Message : String);
+      --  Check that Value is the current target, on the hardware, and in the status.
+
+      function Create_Sensor return My_Modules.Module_Instance_Parent'Class is
+      begin
+         return Result : Mock_Thermistors;
+      end Create_Sensor;
+
+      function Create_Tracker return My_Modules.Module_Instance_Parent'Class is
+         Data : Config.Config_Data;
+      begin
+         return Tracker.Initialize (Data, null, Status.Get_Emitter ("Blocking_Tracker"), null);
+      end Create_Tracker;
+
+      function Create_Heater return My_Modules.Module_Instance_Parent'Class is
+      begin
+         return Result : Module_Instance do
+            Result.Initialize (Settings, Status.Get_Emitter ("Heaters"), Sensor_Ref, Tracker_Ref);
+         end return;
+      end Create_Heater;
+
+      procedure On_Poll (Poll : Positive) is
+      begin
+         if Poll = Live_Poll then
+            Set_Live_Heater_Target (Heater_Ref, H, Live_Request);
+         end if;
+      end On_Poll;
+
+      procedure Run_Wait
+        (Target               : Temperature;
+         Wait_Only_If_Heating : Boolean;
+         Ramp_Duration        : Duration;
+         Last_Poll            : Positive;
+         Ended                : out Boolean)
+      is
+         Instance : Module_Instance renames Module_Instance (Heater_Ref.Get.Element.all);
+         --  The instance is not started, so it has no reference to itself to put in the wait.
+         Wait     : constant Heater_Temperature_Wait :=
+           (Instance.Build_Temperature_Wait
+              (H, Target, Wait_Only_If_Heating, Ramp_Duration, Ramp_Only_If_Heating => False)
+            with delta Module_Instance_Ref => Heater_Ref);
+         Context  : constant Polling_Block_End :=
+           (Worker_Release_Test_Support.Idle_Block_End
+            with
+              Polls     => Polls'Unchecked_Access,
+              On_Poll   => On_Poll'Unrestricted_Access,
+              Last_Poll => Last_Poll);
+      begin
+         Polls := 0;
+         Wait.Process_After_Block (Context);
+         Ended := Polls < Last_Poll;
+      end Run_Wait;
+
+      procedure Expect_Target (Value : Temperature; Message : String) is
+      begin
+         T.Assert
+           (Module_Instance (Heater_Ref.Get.Element.all).Recorded_Target (H).Target = Value,
+            Message & ": current target");
+         T.Assert (Hardware_Target = Value, Message & ": hardware target");
+         T.Assert
+           (Dimensionless'(Prunt.JSON.Read (Status.JSON_Data).Get ("Heaters").Get ("Target").Get (+H'Image).Get)
+            = Value / celsius,
+            Message & ": status target");
+      end Expect_Target;
+   begin
+      --  Sequential, as the hardware target is shared by every heater test.
+      T.Register (Parallelize => False);
+      Sensor_Ref.Set (Create_Sensor'Access);
+      Tracker_Ref.Set (Create_Tracker'Access);
+      Settings.Heaters (H) := (Kind => Enabled, others => <>);
+      Heater_Ref.Set (Create_Heater'Access);
+
+      declare
+         Sensor : Mock_Thermistors renames Mock_Thermistors (Sensor_Ref.Get.Element.all);
+         Ended  : Boolean;
+      begin
+         --  M109 S200 and M109 R200 with a heater that settles at 150 °C, which the user then sets as the target.
+         Sensor.Set_Temperature (150.0 * celsius);
+         Live_Request := 150.0 * celsius;
+         Live_Poll := 1;
+         for Wait_Only_If_Heating in Boolean loop
+            Run_Wait (200.0 * celsius, Wait_Only_If_Heating, 0.0, Last_Poll => 20, Ended => Ended);
+            T.Assert (Ended, "a wait must end once the heater reaches a live target set during it");
+            Expect_Target (150.0 * celsius, "a wait keeps a live target set during it");
+         end loop;
+
+         --  M190 S100 T60 from 50 °C, where the user holds the bed at 50 °C as the ramp starts.
+         Sensor.Set_Temperature (50.0 * celsius);
+         Live_Request := 50.0 * celsius;
+         Run_Wait (100.0 * celsius, True, 60.0, Last_Poll => 20, Ended => Ended);
+         T.Assert (Ended, "a live target must end a ramp and be waited for");
+         Expect_Target (50.0 * celsius, "a ramp must not overwrite a live target");
+
+         --  A live target set before a wait, or before a queued target, is replaced by it.
+         Sensor.Set_Temperature (150.0 * celsius);
+         Live_Poll := 0;
+         Set_Live_Heater_Target (Heater_Ref, H, 150.0 * celsius);
+         Process (Module_Instance (Heater_Ref.Get.Element.all).Build_Target_Command (H, 180.0 * celsius), 0);
+         Expect_Target (180.0 * celsius, "a queued target replaces an earlier live target");
+         Set_Live_Heater_Target (Heater_Ref, H, 150.0 * celsius);
+         Run_Wait (200.0 * celsius, True, 0.0, Last_Poll => 3, Ended => Ended);
+         T.Assert (not Ended, "a wait must not end at a live target set before it");
+         Expect_Target (200.0 * celsius, "a wait replaces an earlier live target");
+      end;
+   end Test_Wait_Follows_Live_Target;
+
    function All_Tests return Trendy_Test.Test_Group
    is (Trendy_Test.Test_Group'
          [Test_Cold_Extrusion'Unrestricted_Access,
@@ -903,6 +1056,7 @@ package body Prunt.Default_Modules.Heaters.Test is
           Test_Estimation_State_And_Waits'Unrestricted_Access,
           Test_Heater_Release'Unrestricted_Access,
           Test_Live_Target_Races_Queued_Target'Unrestricted_Access,
-          Test_Running_Thermistor_Status'Unrestricted_Access]);
+          Test_Running_Thermistor_Status'Unrestricted_Access,
+          Test_Wait_Follows_Live_Target'Unrestricted_Access]);
 
 end Prunt.Default_Modules.Heaters.Test;

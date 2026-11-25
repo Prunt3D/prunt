@@ -692,10 +692,21 @@ private
       Report_Config_Error : not null access procedure (Path : Config.Config_Path; Message : Virtual_String));
    --  Report each slow limit of Params at the setting which holds it.
 
-   procedure Check_No_Slow_Limits (Params : Motion_Planner.Kinematic_Parameters; Caps : Motion_Planner.Motion_Limits);
-   --  Raise Gcode_Bad_Inputs_Error with the message of the first slow limit of Params, or of Params as Caps lower
-   --  them. Params must pass by themselves as well as with the caps, because g-code cancellation removes the caps and
-   --  a cap on a velocity can be what keeps a limit from being slow.
+   procedure Check_No_Slow_Limits
+     (Params                         : Motion_Planner.Kinematic_Parameters;
+      Caps                           : Motion_Planner.Motion_Limits;
+      Configured_Tangential_Velocity : Velocity);
+   --  Raise Gcode_Bad_Inputs_Error with the message of the first slow limit of Params, the parameters which the
+   --  planner holds or is to hold, or of Params as Caps lower them. Params must pass by themselves as well as with the
+   --  caps, because g-code cancellation removes the caps and a cap on a velocity can be what keeps a limit from being
+   --  slow.
+   --
+   --  By themselves, Params are checked with Configured_Tangential_Velocity, the tangential velocity limit of the
+   --  configuration, where the planner's is lower. The controller lowers the planner's on a linear delta to what the
+   --  motors allow, and checking the configured one keeps M500 from saving limits which loading the configuration
+   --  rejects. The caps are never saved, so with them Params are checked as they are, with the speed which the planner
+   --  can actually reach. A cap which that speed keeps from being slow then does not stop M203 or M205 from setting
+   --  limits which are not slow themselves.
 
    type Axial_Update_Set is array (Axis_Name) of Boolean;
 
@@ -733,9 +744,8 @@ private
       Configured_Tangential_Velocity : Velocity);
    --  Give the planner Params with their limits bounded, as M203 or M205 leaves them, and have Updates applied to
    --  the configuration once the planner has changed over. Raises Gcode_Bad_Inputs_Error instead if a limit would
-   --  then be slow. Updates holds the values as they were given, which is what M500 saves. The check uses the
-   --  tangential velocity limit of the configuration where the planner's is lower, as the controller lowers it on a
-   --  linear delta to what the motors allow, so that M500 never saves limits which loading the configuration rejects.
+   --  then be slow, by itself for Configured_Tangential_Velocity or with the planner's caps, as Check_No_Slow_Limits
+   --  defines. Updates holds the values as they were given, which is what M500 saves.
 
    function Build_Motion_Planner_Configuration
      (Config : User_Config; Motor_Drivers_Module_Instance : Motor_Drivers_Module.Module_Instance_Interface'Class)
