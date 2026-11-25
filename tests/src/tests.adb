@@ -72,6 +72,7 @@ with Prunt.Kinematic_Transforms;
 with Prunt.LAPACK.Test;
 with Prunt.Logger;
 with Prunt.Logger.Test_Control;
+with Prunt.Print_Time_Estimates.Test;
 with Prunt.Motion_Planner.Corner_Transitions.Test;
 with Prunt.Motion_Planner.Test;
 with Prunt.Motion_Planner.Block_Ring_Test;
@@ -493,6 +494,7 @@ begin
    Trendy_Test.Register (Prunt.Gcode_Arguments.Test.All_Tests);
    Trendy_Test.Register (Prunt.Gcode_Queues.Test.All_Tests);
    Trendy_Test.Register (Prunt.Idle_Scheduling.Test.All_Tests);
+   Trendy_Test.Register (Prunt.Print_Time_Estimates.Test.All_Tests);
    Trendy_Test.Register (Prunt.Indefinite_Ordered_Maps_With_Insertion_Order_Test.All_Tests);
    Trendy_Test.Register (Prunt.Integration_Config_Overlays.Test.All_Tests);
    Trendy_Test.Register (Prunt.JSON.Test.All_Tests);

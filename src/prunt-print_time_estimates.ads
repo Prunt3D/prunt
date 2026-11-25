@@ -1,0 +1,250 @@
+--  Part of the Prunt Motion Controller
+--
+--  Copyright (C) 2026 Liam Powell (liam@prunt3d.com)
+--
+--  Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated
+--  documentation files (the "Software"), to deal in the Software without restriction, including without limitation the
+--  rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to
+--  permit persons to whom the Software is furnished to do so, subject to the following conditions:
+--
+--  The above copyright notice and this permission notice (including the next paragraph) shall be included in all
+--  copies or substantial portions of the Software.
+--
+--  THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO
+--  THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+--  AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
+--  TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+--  SOFTWARE.
+--------------------------------------------------
+
+pragma Extensions_Allowed (On);
+
+package Prunt.Print_Time_Estimates is
+
+   --  The estimated duration of a G-code file, kept as the cumulative time at the end of its lines in a fixed pool of
+   --  points, so that a file of any length uses the same memory.
+   --
+   --  A pass records one run of the file through an estimating planner: the time of each line's motion and known
+   --  waits, and the stops whose duration can not be known in advance (unknown waits). Every line that adds time or an
+   --  unknown wait ends at a new point, and one that adds time after lines that added nothing also starts at one, at
+   --  the end of the line before it, so that its time is not spread over those lines, such as comments and settings
+   --  before a long dwell. When the pool is full, the point whose removal changes the curve least is
+   --  merged into the next one: removing it costs the time error that interpolating between its neighbours makes at
+   --  its line and, if it holds unknown waits, how far in time they move. Long runs of similar lines therefore cost
+   --  almost nothing to merge, while points where the time per line changes, such as stops and slow layers, stay. A
+   --  run of unknown waits without time between them merges for free, so a billion consecutive heater waits take one
+   --  point. Errors close to the start of the pass weigh more than later ones (see Near_Term_Horizon), since a later
+   --  pass, started as the file runs, refines the rest.
+   --
+   --  A completed pass stays published while the next one is built in the same pool. Remaining estimates use the new
+   --  pass up to the line it has reached and the published one after that, and points that can no longer affect an
+   --  estimate are released as the file runs and as the new pass progresses.
+   --
+   --  This is a plain data structure; callers that share it between tasks must lock it.
+
+   Near_Term_Horizon : constant Time := 600.0 * s;
+   --  A point this much estimated time after the start of its pass weighs half as much when choosing what to merge,
+   --  and one twice as far a third as much.
+
+   Max_Reasons : constant := 64;
+   type Reason_Index is range 1 .. Max_Reasons;
+   --  Reasons are numbered in the order they are first seen. Every reason after the first Max_Reasons - 1 is counted
+   --  under the last index, whose text is Other_Reasons_Text.
+
+   Other_Reasons_Text : constant Virtual_String := "Other reasons";
+
+   type Event_Count is range 0 .. 2**63 - 1;
+
+   type Stop_Summary is record
+      Stops         : Event_Count := 0;
+      --  Block ends with this reason, which all stop motion.
+      Unknown_Stops : Event_Count := 0;
+      --  Those whose duration is unknown.
+      Known_Time    : Time := 0.0 * s;
+      --  The time all of them take that is known in advance, which is included in the estimated time.
+   end record;
+
+   type Knot_Count is range 0 .. 2**29;
+   subtype Storage_Capacity is Knot_Count range 8 .. Knot_Count'Last - 1;
+
+   Bytes_Per_Knot : constant := 64;
+   --  An upper bound on the storage of one point.
+
+   function Capacity_For (Bytes : Long_Long_Integer) return Storage_Capacity;
+   --  Return the number of points that fit in Bytes, but at least Storage_Capacity'First.
+
+   type Timeline (Capacity : Storage_Capacity) is limited private;
+   --  Holds at most Capacity points, shared between the pass being built and the published one. Allocate it on the
+   --  heap: its storage is about Capacity * Bytes_Per_Knot.
+
+   procedure Clear (This : in out Timeline);
+   --  Remove both passes and every reason, as for a new file.
+
+   procedure Start_Pass (This : in out Timeline; Kept_From : File_Line_Count)
+   with Pre => not Pass_Active (This);
+   --  Start building a new pass. Lines up to Kept_From have already run, so the pass keeps only their total time and
+   --  stop counts. The published pass, if any, stays in use until Finish_Pass.
+
+   procedure Add_Time (This : in out Timeline; Line : File_Line_Count; Amount : Time)
+   with Pre => Pass_Active (This) and then Line >= Current_Line (This) and then Amount >= 0.0 * s;
+   --  Add Amount of estimated time to Line. Lines must not decrease within a pass. A line counts towards estimates
+   --  once a later line is added to or the pass finishes.
+
+   procedure Add_Stop
+     (This             : in out Timeline;
+      Line             : File_Line_Count;
+      Reason           : Virtual_String;
+      Unknown_Duration : Boolean;
+      Known_Duration   : Time)
+   with Pre => Pass_Active (This) and then Line >= Current_Line (This) and then Known_Duration >= 0.0 * s;
+   --  Record that motion stops at the end of Line for Reason, for Known_Duration and, if Unknown_Duration, for a time
+   --  that can not be known. Known_Duration is added to Line's time.
+
+   procedure Finish_Pass (This : in out Timeline)
+   with Pre => Pass_Active (This), Post => not Pass_Active (This) and then Has_Published_Pass (This);
+   --  Publish the pass being built, replacing the published one.
+
+   procedure Abandon_Pass (This : in out Timeline)
+   with Post => not Pass_Active (This);
+   --  Discard the pass being built, if any, and keep the published one. The published pass has already released its
+   --  points up to the line that the discarded pass had reached, so Remaining loses the time of the lines between the
+   --  last that has run and that line. Only abandon a pass once its file's remaining time is no longer needed. A pass
+   --  that stops early while it still is can be left active instead, as Remaining uses it up to the line it reached.
+
+   procedure Discard_Before (This : in out Timeline; Completed_Line : File_Line_Count);
+   --  Release points that no estimate after Completed_Line needs. Completed_Line must not decrease between calls
+   --  until the next Clear.
+
+   function Pass_Active (This : Timeline) return Boolean;
+   --  Return whether a pass is being built.
+
+   function Has_Published_Pass (This : Timeline) return Boolean;
+   --  Return whether a completed pass is published.
+
+   function Current_Line (This : Timeline) return File_Line_Count
+   with Pre => Pass_Active (This);
+   --  Return the last line passed to Add_Time or Add_Stop in the pass being built.
+
+   function Points_In_Use (This : Timeline) return Knot_Count;
+   --  Return how many of the Capacity points are in use.
+
+   type Remaining_Estimate is record
+      Known_Time    : Time := 0.0 * s;
+      --  Estimated time of the motion and known waits after Completed_Line, up to Last_Line.
+      Error_Bound   : Time := 0.0 * s;
+      --  How far Known_Time can be from the time the estimating planner computed, because points were merged.
+      Unknown_Waits : Event_Count := 0;
+      --  Stops of unknown duration after Completed_Line. Waits merged into a span of lines are assumed to be spread
+      --  evenly over it.
+      Complete      : Boolean := False;
+      --  Whether the estimate reaches the end of the file. It does not while the first pass is being built.
+      Last_Line     : File_Line_Count := 0;
+      --  The last line the estimate covers.
+   end record;
+
+   function Remaining (This : Timeline; Completed_Line : File_Line_Count) return Remaining_Estimate;
+   --  Estimate what remains once every line up to Completed_Line has run.
+
+   function Reason_Count (This : Timeline) return Reason_Index'Base;
+   --  Return how many reasons have been seen since Clear.
+
+   function Reason_Text (This : Timeline; Index : Reason_Index) return Virtual_String
+   with Pre => Index <= Reason_Count (This);
+   --  Return the text of a reason.
+
+   function Summary (This : Timeline; Index : Reason_Index) return Stop_Summary
+   with Pre => Index <= Reason_Count (This);
+   --  Return the stops with a reason in the published pass or, before one is published, in the pass being built.
+
+   type Wait_Span is record
+      First_Line, Last_Line : File_Line_Count := 0;
+      --  The unknown waits are somewhere in these lines.
+      Waits                 : Event_Count := 0;
+      Single_Reason         : Boolean := True;
+      Reason                : Reason_Index := Reason_Index'First;
+      --  The reason of every wait in the span, if they share one.
+      With_Motion           : Boolean := False;
+      --  Whether the lines of the span also take estimated time, so that the waits are interspersed with motion.
+   end record;
+
+   procedure Iterate_Unknown_Waits
+     (This : Timeline; Completed_Line : File_Line_Count; Process : not null access procedure (Span : Wait_Span));
+   --  Call Process for each span of lines after Completed_Line that holds unknown waits, in line order, from the pass
+   --  being built up to the line it has reached and from the published pass after that.
+
+private
+
+   subtype Knot_Index is Knot_Count;
+   No_Knot : constant Knot_Index := 0;
+
+   type Reason_Tag is range 0 .. Max_Reasons + 1 with Size => 8;
+   No_Reason       : constant Reason_Tag := 0;
+   Several_Reasons : constant Reason_Tag := Max_Reasons + 1;
+
+   type Curve_Slot is range 1 .. 2 with Size => 8;
+
+   type Line_Array is array (Knot_Index range <>) of File_Line_Count;
+   type Time_Array is array (Knot_Index range <>) of Time;
+   type Cost_Array is array (Knot_Index range <>) of Dimensionless;
+   type Link_Array is array (Knot_Index range <>) of Knot_Index;
+   type Count_Array is array (Knot_Index range <>) of Event_Count;
+   type Tag_Array is array (Knot_Index range <>) of Reason_Tag with Component_Size => 8;
+   type Flag_Array is array (Knot_Index range <>) of Boolean with Component_Size => 8;
+   type Slot_Array is array (Knot_Index range <>) of Curve_Slot with Component_Size => 8;
+
+   type Summary_Array is array (Reason_Index) of Stop_Summary;
+   type Reason_Text_Array is array (Reason_Index) of Virtual_String;
+
+   type Curve is record
+      Head, Tail       : Knot_Index := No_Knot;
+      --  The head is at the last line before the points the curve holds, and is never merged. The tail is the last
+      --  point and is merged only once another follows it.
+      Reference        : Time := 0.0 * s;
+      --  Cumulative time at the start of the pass, from which Near_Term_Horizon is measured.
+      Waits_After_Head : Event_Count := 0;
+      --  Unknown waits held by every point after the head.
+      Summaries        : Summary_Array;
+   end record;
+
+   type Curve_Array is array (Curve_Slot) of Curve;
+
+   type Timeline (Capacity : Storage_Capacity) is limited record
+      Heap_Size        : Knot_Count := 0;
+      Free_List        : Knot_Index := No_Knot;
+      Never_Used       : Knot_Index := 1;
+      Used             : Knot_Count := 0;
+      Curves           : Curve_Array;
+      Building         : Curve_Slot := 1;
+      Published        : Curve_Slot := 2;
+      Building_Active  : Boolean := False;
+      Published_Exists : Boolean := False;
+      Kept_From        : File_Line_Count := 0;
+      Line             : File_Line_Count := 0;
+      --  The line being added to in the pass being built.
+      Line_Time        : Time := 0.0 * s;
+      --  Cumulative time including the line being added to.
+      Line_Has_Time    : Boolean := False;
+      Line_Waits       : Event_Count := 0;
+      Line_Reason      : Reason_Tag := No_Reason;
+      Reason_Texts     : Reason_Text_Array;
+      Reasons_Seen     : Reason_Index'Base := 0;
+      --  Every point is in the doubly linked list of one curve, in line order. A point that is neither a head nor a
+      --  tail is in the min-heap ordered by Costs.
+      Lines            : Line_Array (1 .. Capacity);
+      Times            : Time_Array (1 .. Capacity);
+      --  Cumulative time at the end of the point's line.
+      Errors           : Time_Array (1 .. Capacity);
+      --  How far interpolation inside the span that ends at the point can be from the recorded times.
+      Costs            : Cost_Array (1 .. Capacity);
+      Prev, Next       : Link_Array (1 .. Capacity);
+      Heap_Positions   : Link_Array (1 .. Capacity);
+      Waits            : Count_Array (1 .. Capacity);
+      --  Unknown waits in the span that ends at the point.
+      Reasons          : Tag_Array (1 .. Capacity);
+      Spread           : Flag_Array (1 .. Capacity);
+      --  Whether the waits are spread over the span rather than all at the end of its last line.
+      Owners           : Slot_Array (1 .. Capacity);
+      Heap             : Link_Array (1 .. Capacity);
+   end record;
+
+end Prunt.Print_Time_Estimates;
