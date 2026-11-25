@@ -28,6 +28,7 @@ with Prunt.Default_Modules;
 with Prunt.Default_Modules.Basic_Motor_Drivers;
 with Prunt.Default_Modules.Basic_Motor_Drivers.Test;
 with Prunt.Default_Modules.Blocking_Tracker;
+with Prunt.Default_Modules.Blocking_Tracker.Test;
 with Prunt.Default_Modules.Thermistors;
 with Prunt.Default_Modules.Thermistors.Test;
 with Prunt.Default_Modules.Tachometers;
@@ -120,6 +121,7 @@ procedure Tests is
      Machine_Idle_Timeout_Test_Default_Modules.Thermistors
        (Thermistor_Hardware => [others => (Reconfigure => null, Get_Temperature => null)]);
    package Cold_Extrusion_Blocking_Tracker is new Machine_Idle_Timeout_Test_Default_Modules.Blocking_Tracker;
+   package Blocking_Tracker_Test is new Cold_Extrusion_Blocking_Tracker.Test;
    Heater_Disable_Count : Natural := 0;
    Fail_Heater_Start    : Boolean := False;
    Heater_Current_Reads : Prunt.Worker_Release_Test_Support.Read_Fault;
@@ -586,6 +588,7 @@ begin
    Trendy_Test.Register (Internal_Status_Reporter_Test.All_Tests);
    Trendy_Test.Register (Motor_Drivers_Test.All_Tests);
    Trendy_Test.Register (Basic_Motor_Drivers_Test.All_Tests);
+   Trendy_Test.Register (Blocking_Tracker_Test.All_Tests);
    Trendy_Test.Register (Kinematics_Test.All_Tests);
    Trendy_Test.Register (Prunt.Smart_Plugs.Test.All_Tests);
    Trendy_Test.Register (Generic_Lock_Test.All_Tests);

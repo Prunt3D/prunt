@@ -105,7 +105,7 @@ package body Prunt.Default_Modules.Tachometers.Test is
          end return;
       end Create_Instance;
    begin
-      T.Register;
+      T.Register (Parallelize => False);
       Settings.Tachometers := [others => (Enabled => True, others => <>)];
       Frequency_Reads.Reset (Mode => Succeed);
 

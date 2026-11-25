@@ -109,7 +109,7 @@ package body Prunt.Default_Modules.Thermistors.Test is
          end return;
       end Create_Instance;
    begin
-      T.Register;
+      T.Register (Parallelize => False);
       Settings.Thermistors :=
         [others =>
            (Minimum_Temperature => 0.0 * celsius,

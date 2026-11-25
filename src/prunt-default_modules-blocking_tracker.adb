@@ -61,11 +61,33 @@ package body Prunt.Default_Modules.Blocking_Tracker is
       raise Constraint_Error with "Not implemented.";
    end Gcode_Dispatch;
 
+   protected Starts is
+      procedure Next (Number : out Start_Number);
+      --  Record that an instance has started and return the number of its start.
+
+      function Latest return Start_Number;
+      --  Return the number of the latest start.
+   private
+      Count : Start_Number := 0;
+   end Starts;
+
+   protected body Starts is
+      procedure Next (Number : out Start_Number) is
+      begin
+         Count := @ + 1;
+         Number := Count;
+      end Next;
+
+      function Latest return Start_Number is
+      begin
+         return Count;
+      end Latest;
+   end Starts;
+
    protected body Module_Instance is
       procedure Initialize (Status_Emitter_In : Status_Manager.Status_Emitter) is
       begin
          Status_Emitter := Status_Emitter_In;
-         Status_Emitter.Set_Value ("Blocking", "Current", "");
       end Initialize;
 
       procedure Start
@@ -73,8 +95,20 @@ package body Prunt.Default_Modules.Blocking_Tracker is
       is
          pragma Unreferenced (Self_Ref_In, Planner);
       begin
-         null;
+         Started := True;
+         Starts.Next (Started_As);
+         Clear_Blocker;
       end Start;
+
+      procedure Finalize is
+      begin
+         if Started then
+            Started := False;
+            if Starts.Latest = Started_As then
+               Clear_Blocker;
+            end if;
+         end if;
+      end Finalize;
 
       procedure Set_Blocker (Value : Virtual_String) is
       begin

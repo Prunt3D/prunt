@@ -45,9 +45,6 @@ package Prunt.Default_Modules.Blocking_Tracker is
    type Module_Instance (<>) is synchronized new My_Modules.Module_Instance and Module_Instance_Interface with private;
 
    overriding
-   procedure Finalize (This : in out Module_Instance) is null;
-
-   overriding
    function Initialize
      (This                : Module;
       Config_Data         : Config.Config_Data;
@@ -68,12 +65,25 @@ private
       Command_Identifier : Gcode_Command_Identifier);
    --  Reject G-code dispatch.
 
+   type Start_Number is mod 2**64;
+   --  Numbers the starts of this package's instances, which all publish the same blocker.
+
    protected type Module_Instance is new My_Modules.Module_Instance and Module_Instance_Interface with
       procedure Initialize (Status_Emitter_In : Status_Manager.Status_Emitter);
+      --  Keep the emitter without publishing, as an instance created only to check a config must not change the
+      --  status.
 
       overriding
       procedure Start
         (Self_Ref_In : My_Modules.Module_Instance_Shared_Pointers.Weak_Ref; Planner : Planner_Interface'Class);
+      --  Publish that nothing is blocking.
+
+      overriding
+      procedure Finalize;
+      --  Clear the blocker of a started instance, so that a wait it never cleared, for example one that raised, does
+      --  not outlive it when the next instance fails to start. Once a later instance has started the blocker is its
+      --  own, so it is left alone: a reference kept past teardown, such as a live heater request's, can release this
+      --  instance after the next run has published a wait.
 
       overriding
       procedure Set_Blocker (Value : Virtual_String);
@@ -82,6 +92,8 @@ private
       procedure Clear_Blocker;
    private
       Status_Emitter : Status_Manager.Status_Emitter;
+      Started        : Boolean := False;
+      Started_As     : Start_Number := 0;
    end Module_Instance;
 
 end Prunt.Default_Modules.Blocking_Tracker;

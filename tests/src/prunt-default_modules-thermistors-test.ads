@@ -22,7 +22,9 @@ with Prunt.Worker_Release_Test_Support;
 
 generic
    Temperature_Reads : in out Prunt.Worker_Release_Test_Support.Read_Fault;
-   --  Counts the temperature reads made through Thermistor_Hardware and can make them fail.
+   --  Counts the temperature reads made through Thermistor_Hardware and can make them fail. Every test resets it and
+   --  starts a reporter that reads through it, so only the reporter release test registers as a parallel test. The
+   --  others run sequentially, after every parallel test has finished.
 package Prunt.Default_Modules.Thermistors.Test is
 
    function All_Tests return Trendy_Test.Test_Group;
