@@ -6008,6 +6008,143 @@ package body Prunt.Motion_Planner.Planner.Test is
       Plan_Kinematics (Block, Map, Work);
    end Prepare_Gentle_Corners;
 
+   procedure Test_Run_Distance_Never_Decreases (T : in out Trendy_Test.Operation'Class) is
+      --  The prefix, the central profile and the suffix of a run are evaluated separately, and each ends within
+      --  rounding of where the next begins. The run's distance, as execution evaluates it, must not decrease where
+      --  one hands over to the next or where the run ends: Assign_Timing_Members bisects it for the member
+      --  boundaries. It is evaluated at the machine numbers around each join and at times across the run.
+      --
+      --  Rounding makes a piece overshoot only now and then, so each run is also evaluated with its window and its
+      --  whole distance shortened by a part in 1.0E9. Each of its pieces then ends well beyond where the next
+      --  begins.
+
+      Steps : constant := 40;
+      --  How many machine numbers on each side of a join are evaluated.
+
+      Shortened : constant Dimensionless := 1.0 - 1.0E-9;
+
+      Work    : aliased Planning_Workspace (Corners_Index'Last);
+      Corners : aliased Execution_Block (7);
+      Line    : aliased Execution_Block (12);
+
+      Runs, With_Prefix, With_Suffix                          : Natural := 0;
+      At_Prefix_End, At_Central_End, At_Run_End, Between_Them : Natural := 0;
+      --  How many times the distance decreased around each join and across the runs.
+
+      procedure Check_Run
+        (Block : aliased Execution_Block; Run_First : Finishing_Corners_Index; Timing : Timing_Evaluation);
+
+      procedure Check_Run
+        (Block : aliased Execution_Block; Run_First : Finishing_Corners_Index; Timing : Timing_Evaluation)
+      is
+         function Distance (Run_Time : Time) return Length
+         is (Timing_Distance_At_Time (Block'Access, Run_First, Run_Time, Timing));
+
+         procedure Walk_Around (Centre : Time; Decreases : in out Natural);
+
+         procedure Walk_Around (Centre : Time; Decreases : in out Natural) is
+            At_Time  : Time := Centre;
+            Previous : Length;
+         begin
+            for I in 1 .. Steps loop
+               exit when At_Time <= 0.0 * s;
+               At_Time := Time'Pred (At_Time);
+            end loop;
+            Previous := Distance (At_Time);
+            for I in 1 .. 2 * Steps loop
+               At_Time := Time'Succ (At_Time);
+               if Distance (At_Time) < Previous then
+                  Decreases := @ + 1;
+               end if;
+               Previous := Distance (At_Time);
+            end loop;
+         end Walk_Around;
+
+         Previous : Length := Distance (0.0 * s);
+      begin
+         if Timing.Prefix_Time > 0.0 * s then
+            Walk_Around (Timing.Prefix_Time, At_Prefix_End);
+         end if;
+         if Timing.Suffix_Time > 0.0 * s then
+            Walk_Around (Timing.Prefix_Time + Timing.Profile_Time, At_Central_End);
+         end if;
+         Walk_Around (Timing.Motion_Time, At_Run_End);
+         for K in 1 .. 1_000 loop
+            declare
+               Here : constant Length := Distance (Timing.Motion_Time * (Dimensionless (K) / 1_000.0));
+            begin
+               if Here < Previous then
+                  Between_Them := @ + 1;
+               end if;
+               Previous := Here;
+            end;
+         end loop;
+         T.Assert
+           (Distance (0.0 * s) = 0.0 * mm and then Distance (Timing.Motion_Time) = Timing.Total_Distance,
+            "Run" & Run_First'Image & " starts at zero and ends at its whole distance");
+      end Check_Run;
+
+      procedure Check (Block : aliased in out Execution_Block);
+
+      procedure Check (Block : aliased in out Execution_Block) is
+      begin
+         for Run_First in Block.Primitives'Range loop
+            if Timing_Run_First (Block'Access, Run_First) = Run_First then
+               declare
+                  Timing : constant Timing_Evaluation := Assigned_Timing_Evaluation (Block'Access, Run_First);
+                  Window : constant Profile_Window := Block.Profile_Windows (Run_First);
+               begin
+                  Runs := @ + 1;
+                  if Timing.Prefix_Time > 0.0 * s then
+                     With_Prefix := @ + 1;
+                  end if;
+                  if Timing.Suffix_Time > 0.0 * s then
+                     With_Suffix := @ + 1;
+                  end if;
+                  Check_Run (Block, Run_First, Timing);
+                  Block.Profile_Windows (Run_First) :=
+                    (Start_Distance => Shortened * Window.Start_Distance, Distance => Shortened * Window.Distance);
+                  Check_Run
+                    (Block,
+                     Run_First,
+                     (Has_Ramp_End   => False,
+                      Prefix_Time    => Timing.Prefix_Time,
+                      Profile_Time   => Timing.Profile_Time,
+                      Suffix_Time    => Timing.Suffix_Time,
+                      Motion_Time    => Timing.Motion_Time,
+                      Total_Distance => Shortened * Timing.Total_Distance));
+                  Block.Profile_Windows (Run_First) := Window;
+               end;
+            end if;
+         end loop;
+      end Check;
+   begin
+      T.Register;
+      for Continuous in Boolean loop
+         Prepare_Gentle_Corners (Corners, Work'Access, Continuous);
+         Check (Corners);
+         for Slow_From in Corners_Index range 3 .. 11 loop
+            if Slow_From mod 2 = 1 then
+               Prepare_Continuous_Line (Line, Work'Access, Continuous, Slow_From => Slow_From);
+               Check (Line);
+            end if;
+         end loop;
+      end loop;
+      T.Assert
+        (At_Prefix_End = 0 and then At_Central_End = 0 and then At_Run_End = 0 and then Between_Them = 0,
+         "The run distance decreases where the prefix, the central profile and the run end, and between:"
+         & At_Prefix_End'Image
+         & At_Central_End'Image
+         & At_Run_End'Image
+         & Between_Them'Image);
+      T.Assert
+        (Runs >= 50 and then With_Prefix >= 2 and then With_Suffix >= 2,
+         "The fixtures have runs, some with a prefix and some with a suffix:"
+         & Runs'Image
+         & With_Prefix'Image
+         & With_Suffix'Image);
+   end Test_Run_Distance_Never_Decreases;
+
    procedure Check_Sampled_Axial_Limits
      (Block : aliased Execution_Block; Name : String; T : in out Trendy_Test.Operation'Class);
    --  Sample the block as the executor does and bound each axis's velocity, acceleration, jerk and snap by central
@@ -6267,6 +6404,353 @@ package body Prunt.Motion_Planner.Planner.Test is
          end loop;
       end;
    end Test_Cellular_Certificate;
+
+   procedure Test_Cellular_Full_Cell_Stretch (T : in out Trendy_Test.Operation'Class) is
+      Params : Kinematic_Parameters;
+      type Curvatures is array (1 .. 3) of Curvature;
+      type Offsets is array (Positive range <>) of Length;
+      type Peaks is array (Positive range <>) of Velocity;
+      Curve : constant Curvatures := [0.04 / mm, 0.008 / mm, 320.0 / mm];
+
+      procedure Check (Reverse_Path : Boolean; Offset : Length; Peak : Velocity);
+
+      procedure Check (Reverse_Path : Boolean; Offset : Length; Peak : Velocity) is
+         Distance  : constant Length := 164.0 * mm;
+         Start_Vel : constant Velocity := (if Reverse_Path then 1.55 * mm / s else 0.0 * mm / s);
+         End_Vel   : constant Velocity := (if Reverse_Path then 0.0 * mm / s else 1.55 * mm / s);
+         Tight     : constant Positive := (if Reverse_Path then 1 else 3);
+         Cells     : Path_Cells (Curve'Range);
+         Caches    : Path_Cell_Caches (Cells'Range);
+         Eval      : Profile_Window_Evaluation;
+      begin
+         for I in Cells'Range loop
+            declare
+               K      : constant Curvature := Curve (if Reverse_Path then 4 - I else I);
+               Bounds : constant Unit_Speed_Axial_Derivative_Bounds :=
+                 (Velocity     => [X_Axis | Y_Axis => 1.0, others => 0.0],
+                  Acceleration => [X_Axis | Y_Axis => K, others => 0.0 / mm],
+                  Jerk         => [X_Axis | Y_Axis => K**2, others => 0.0 / mm**2],
+                  Snap         => [X_Axis | Y_Axis => K**3, others => 0.0 / mm**3],
+                  Crackle      => [X_Axis | Y_Axis => K**4, others => 0.0 / mm**4]);
+            begin
+               Cells (I) :=
+                 (Start   => Offset + Dimensionless (I - 1) / 3.0 * Distance,
+                  Stop    => Offset + Dimensionless (I) / 3.0 * Distance,
+                  Bounds  => Bounds,
+                  Ceiling => Constant_Speed_Axial_Ceiling (Params, Bounds, 250.0 * mm / s),
+                  Curved  => True);
+            end;
+         end loop;
+         Eval :=
+           (Valid         => True,
+            Window        => (Start_Distance => Offset, Distance => Distance),
+            Limits        =>
+              Mixed_Derivative_Limits
+                (Params, (Velocity => Cells (1).Bounds.Velocity, others => <>), 250.0 * mm / s)
+                .Limits,
+            Max_Vel       => Cells (Tight).Ceiling,
+            Start_Max_Vel => Cells (1).Ceiling,
+            End_Max_Vel   => Cells (3).Ceiling,
+            Bounds        => Cells (Tight).Bounds,
+            Curved        => True,
+            Cellular      => True);
+         declare
+            Result : constant Window_Profile_Result :=
+              Cellular_Profile_At_Peak (Params, Cells, Caches, Eval, Start_Vel, End_Vel, Peak);
+            Total  : constant Time := Total_Time (Result.Profile);
+         begin
+            T.Assert (Result.Valid, "A short ramp stretches across the full cell within the attempt budget");
+            if not Result.Valid then
+               return;
+            end if;
+            T.Assert
+              (abs (Profile_Distance_At_Time
+                      (Result.Profile, Total, Result.Max_Crackle, Result.Decel_Crackle, Start_Vel)
+                    - Distance)
+               < 1.0E-8 * mm
+               and then
+                 abs (Profile_Velocity_At_Time
+                        (Result.Profile, Total, Result.Max_Crackle, Result.Decel_Crackle, Start_Vel)
+                      - End_Vel)
+                 < 1.0E-8 * mm / s,
+               "Stretching preserves distance and endpoint speed in both directions");
+            for I in 0 .. 500 loop
+               declare
+                  At_Time : constant Time := Total * Dimensionless (I) / 500.0;
+                  X       : constant Length :=
+                    Offset
+                    + Profile_Distance_At_Time
+                        (Result.Profile, At_Time, Result.Max_Crackle, Result.Decel_Crackle, Start_Vel);
+                  V       : constant Velocity :=
+                    Profile_Velocity_At_Time
+                      (Result.Profile, At_Time, Result.Max_Crackle, Result.Decel_Crackle, Start_Vel);
+               begin
+                  for Cell of Cells loop
+                     if X >= Cell.Start and then X <= Cell.Stop then
+                        T.Assert (V <= Cell.Ceiling * (1.0 + 1.0E-9), "The stretched ramp respects each cell ceiling");
+                     end if;
+                  end loop;
+               end;
+            end loop;
+            --  The speed samples above are far apart beside the ramp at the loose end, which lasts milliseconds, and
+            --  check no derivative. Check every axial derivative, through the chain rule from the speed and the ramp's
+            --  derivatives, at each stage boundary and densely inside both ramps, in every cell holding the point.
+            --  A ramp's ends are left out: a cell which only touches a ramp there holds none of its motion.
+            for Decelerating in Boolean loop
+               declare
+                  Times        : constant Feedrate_Profile_Times :=
+                    (if Decelerating then Result.Profile.Decel else Result.Profile.Accel);
+                  Signed       : constant Crackle :=
+                    (if Decelerating then -Result.Decel_Crackle else Result.Max_Crackle);
+                  Ramp_Start   : constant Time :=
+                    (if Decelerating then Total_Time (Result.Profile.Accel) + Result.Profile.Coast else 0.0 * s);
+                  Ramp_Time    : constant Time := Total_Time (Times);
+                  Durations    : constant array (1 .. 15) of Time :=
+                    [Times (1),
+                     Times (2),
+                     Times (1),
+                     Times (3),
+                     Times (1),
+                     Times (2),
+                     Times (1),
+                     Times (4),
+                     Times (1),
+                     Times (2),
+                     Times (1),
+                     Times (3),
+                     Times (1),
+                     Times (2),
+                     Times (1)];
+                  Stage_End    : Time := 0.0 * s;
+                  Samples      : constant := 400;
+
+                  procedure Check_At (Local : Time);
+
+                  procedure Check_At (Local : Time) is
+                     X  : constant Length :=
+                       Offset
+                       + Profile_Distance_At_Time
+                           (Result.Profile, Ramp_Start + Local, Result.Max_Crackle, Result.Decel_Crackle, Start_Vel);
+                     V  : constant Velocity :=
+                       Profile_Velocity_At_Time
+                         (Result.Profile, Ramp_Start + Local, Result.Max_Crackle, Result.Decel_Crackle, Start_Vel);
+                     A  : constant Acceleration := abs Acceleration_At_Time (Times, Local, Signed);
+                     J  : constant Jerk := abs Jerk_At_Time (Times, Local, Signed);
+                     Sn : constant Snap := abs Snap_At_Time (Times, Local, Signed);
+                     Cr : constant Crackle := abs Crackle_At_Time (Times, Local, Signed);
+                     Slack : constant Dimensionless := 1.0 + 1.0E-6;
+                  begin
+                     for Cell of Cells loop
+                        if X >= Cell.Start and then X <= Cell.Stop then
+                           for Axis in Axis_Name loop
+                              declare
+                                 B : Unit_Speed_Axial_Derivative_Bounds renames Cell.Bounds;
+                              begin
+                                 T.Assert
+                                   (B.Acceleration (Axis) * V**2 + B.Velocity (Axis) * A
+                                    <= Params.Axial_Acceleration_Maxes (Axis) * Slack,
+                                    "The stretched ramp's axial acceleration is certified in each cell");
+                                 T.Assert
+                                   (B.Jerk (Axis) * V**3 + 3.0 * B.Acceleration (Axis) * V * A + B.Velocity (Axis) * J
+                                    <= Params.Axial_Jerk_Maxes (Axis) * Slack,
+                                    "The stretched ramp's axial jerk is certified in each cell");
+                                 T.Assert
+                                   (B.Snap (Axis) * V**4 + 6.0 * B.Jerk (Axis) * V**2 * A
+                                    + 3.0 * B.Acceleration (Axis) * A**2
+                                    + 4.0 * B.Acceleration (Axis) * V * J
+                                    + B.Velocity (Axis) * Sn
+                                    <= Params.Axial_Snap_Maxes (Axis) * Slack,
+                                    "The stretched ramp's axial snap is certified in each cell");
+                                 T.Assert
+                                   (B.Crackle (Axis) * V**5 + 10.0 * B.Snap (Axis) * V**3 * A
+                                    + 15.0 * B.Jerk (Axis) * V * A**2
+                                    + 10.0 * B.Jerk (Axis) * V**2 * J
+                                    + 10.0 * B.Acceleration (Axis) * A * J
+                                    + 5.0 * B.Acceleration (Axis) * V * Sn
+                                    + B.Velocity (Axis) * Cr
+                                    <= Params.Axial_Crackle_Maxes (Axis) * Slack,
+                                    "The stretched ramp's axial crackle is certified in each cell");
+                              end;
+                           end loop;
+                        end if;
+                     end loop;
+                  end Check_At;
+               begin
+                  for Stage_Duration of Durations loop
+                     Stage_End := Stage_End + Stage_Duration;
+                     if Stage_End > 0.0 * s and then Stage_End < Ramp_Time then
+                        Check_At (Stage_End);
+                     end if;
+                  end loop;
+                  for I in 1 .. Samples - 1 loop
+                     Check_At (Ramp_Time * Dimensionless (I) / Dimensionless (Samples));
+                  end loop;
+               end;
+            end loop;
+         end;
+         declare
+            Inner : constant Profile_Window_Evaluation :=
+              (Eval with delta
+                 Window =>
+                   (Start_Distance => Cells (Tight).Start, Distance => Cells (Tight).Stop - Cells (Tight).Start));
+         begin
+            T.Assert
+              (not Cellular_Profile_At_Peak
+                 (Params, Cells, Caches, Inner, 1.55 * mm / s, 1.55 * mm / s, Peak)
+                 .Valid,
+               "A peak above the ceiling throughout the window remains infeasible");
+         end;
+      end Check;
+   begin
+      T.Register;
+      Params.Tangential_Velocity_Max := 250.0 * mm / s;
+      Params.Axial_Velocity_Maxes := [others => 250.0 * mm / s];
+      Params.Axial_Acceleration_Maxes := [others => 5_000.0 * mm / s**2];
+      Params.Axial_Jerk_Maxes := [others => 500_000.0 * mm / s**3];
+      Params.Axial_Snap_Maxes := [others => 500_000_000.0 * mm / s**4];
+      Params.Axial_Crackle_Maxes := [others => 500_000_000_000.0 * mm / s**5];
+      --  These peaks used to exhaust all 16 attempts while the short initial ramp remained inside the long cell.
+      --  Reverse the path to exercise acceleration too, and translate it to check the boundary's coordinate system.
+      for Reverse_Path in Boolean loop
+         for Offset of Offsets'[0.0 * mm, 1_000.0 * mm] loop
+            for Peak of Peaks'[1.695 * mm / s, 1.7 * mm / s, 1.738214 * mm / s, 1.79 * mm / s] loop
+               Check (Reverse_Path, Offset, Peak);
+            end loop;
+         end loop;
+      end loop;
+   end Test_Cellular_Full_Cell_Stretch;
+
+   procedure Test_Cellular_Profile_Search (T : in out Trendy_Test.Operation'Class) is
+      type Cell_Curvatures is array (1 .. 3) of Curvature;
+
+      Params : Kinematic_Parameters;
+
+      function Bounds_For (K : Curvature) return Unit_Speed_Axial_Derivative_Bounds
+      is (Velocity     => [X_Axis | Y_Axis => 1.0, others => 0.0],
+          Acceleration => [X_Axis | Y_Axis => K, others => 0.0 / mm],
+          Jerk         => [X_Axis | Y_Axis => K**2, others => 0.0 / mm**2],
+          Snap         => [X_Axis | Y_Axis => K**3, others => 0.0 / mm**3],
+          Crackle      => [X_Axis | Y_Axis => K**4, others => 0.0 / mm**4]);
+
+      procedure Check
+        (Distance           : Length;
+         Curvatures         : Cell_Curvatures;
+         Start_Vel, End_Vel : Velocity;
+         Maximum_Time       : Time);
+
+      procedure Check
+        (Distance           : Length;
+         Curvatures         : Cell_Curvatures;
+         Start_Vel, End_Vel : Velocity;
+         Maximum_Time       : Time)
+      is
+         Cells : Path_Cells (Curvatures'Range);
+         Eval  : Profile_Window_Evaluation;
+      begin
+         for I in Cells'Range loop
+            declare
+               Bounds : constant Unit_Speed_Axial_Derivative_Bounds := Bounds_For (Curvatures (I));
+            begin
+               Cells (I) :=
+                 (Start   => Dimensionless (I - 1) / 3.0 * Distance,
+                  Stop    => Dimensionless (I) / 3.0 * Distance,
+                  Bounds  => Bounds,
+                  Ceiling => Constant_Speed_Axial_Ceiling (Params, Bounds, 250.0 * mm / s),
+                  Curved  => True);
+            end;
+         end loop;
+         Eval :=
+           (Valid         => True,
+            Window        => (Start_Distance => 0.0 * mm, Distance => Distance),
+            Limits        =>
+              Mixed_Derivative_Limits
+                (Params, (Velocity => Cells (1).Bounds.Velocity, others => <>), 250.0 * mm / s)
+                .Limits,
+            Max_Vel       => Velocity'Min (Cells (1).Ceiling, Cells (3).Ceiling),
+            Start_Max_Vel => Cells (1).Ceiling,
+            End_Max_Vel   => Cells (3).Ceiling,
+            Bounds        =>
+              Bounds_For (Curvature'Max (Curvatures (1), Curvature'Max (Curvatures (2), Curvatures (3)))),
+            Curved        => True,
+            Cellular      => True);
+         declare
+            Result : constant Window_Profile_Result :=
+              Generate_Cellular_Profile (Params, Cells, Eval, Start_Vel, End_Vel);
+            Total  : constant Time := Total_Time (Result.Profile);
+         begin
+            T.Assert (Result.Valid, "Different cell curvatures admit a certified profile");
+            if not Result.Valid then
+               return;
+            end if;
+            T.Assert (Total <= Maximum_Time, "Cellular search retains faster intermediate peaks");
+            T.Assert
+              (abs (Profile_Distance_At_Time
+                      (Result.Profile, Total, Result.Max_Crackle, Result.Decel_Crackle, Start_Vel)
+                    - Distance)
+               < 1.0E-8 * mm
+               and then
+                 abs (Profile_Velocity_At_Time
+                        (Result.Profile, Total, Result.Max_Crackle, Result.Decel_Crackle, Start_Vel)
+                      - End_Vel)
+                 < 1.0E-8 * mm / s,
+               "The faster profile still closes distance and endpoint velocity");
+         end;
+      end Check;
+   begin
+      T.Register;
+      Params.Tangential_Velocity_Max := 250.0 * mm / s;
+      Params.Axial_Velocity_Maxes := [others => 250.0 * mm / s];
+      Params.Axial_Acceleration_Maxes := [others => 5_000.0 * mm / s**2];
+      Params.Axial_Jerk_Maxes := [others => 500_000.0 * mm / s**3];
+      Params.Axial_Snap_Maxes := [others => 500_000_000.0 * mm / s**4];
+      Params.Axial_Crackle_Maxes := [others => 500_000_000_000.0 * mm / s**5];
+
+      --  A near-maximum peak can be a local minimum while a much lower peak is faster. The near-top shortcut
+      --  chose 9.5664 s and 0.0394482 s here, despite certified profiles taking 6.3310 s and 0.0381419 s.
+      Check (24.6 * mm, [0.0074 / mm, 1.27 / mm, 86.5 / mm], 0.0 * mm / s, 0.0 * mm / s, 6.34 * s);
+      Check (0.7 * mm, [0.003 / mm, 0.75 / mm, 0.017 / mm], 12.7 * mm / s, 0.0 * mm / s, 0.0382 * s);
+      --  Changing only the feasibility search to a residual model also skipped a faster intermediate candidate:
+      --  96.7853 s rather than 90.2063 s, even with the full lower-peak search enabled.
+      Check (164.0 * mm, [0.04 / mm, 0.008 / mm, 320.0 / mm], 0.0 * mm / s, 1.55 * mm / s, 90.3 * s);
+      --  A coarse scan refined only around its fastest sample took 16.2686 ms, 42.4818 ms and 17.3469 ms here rather
+      --  than 15.7886 ms, 40.9274 ms and 16.5507 ms. The first bracket excluded a faster bisection candidate; the
+      --  second held two minima and kept the slower one.
+      Check (0.0147 * mm, [0.0193 / mm, 77.3 / mm, 0.00177 / mm], 0.0 * mm / s, 0.0 * mm / s, 0.01581 * s);
+      Check (0.311 * mm, [4.43 / mm, 6.39 / mm, 0.924 / mm], 0.0 * mm / s, 0.0 * mm / s, 0.04097 * s);
+      Check (0.0184 * mm, [0.657 / mm, 65.4 / mm, 0.688 / mm], 0.0 * mm / s, 0.0 * mm / s, 0.01657 * s);
+   end Test_Cellular_Profile_Search;
+
+   procedure Test_Cellular_Bisection_Bound (T : in out Trendy_Test.Operation'Class) is
+      Limit : Velocity := 0.0 * mm / s;
+      Calls : Natural := 0;
+
+      function Feasible (Speed : Velocity) return Boolean;
+
+      function Feasible (Speed : Velocity) return Boolean is
+      begin
+         Calls := Calls + 1;
+         return Speed <= Limit;
+      end Feasible;
+
+      function Highest is new Highest_Feasible_Speed (Feasible);
+
+      Found : Velocity;
+   begin
+      T.Register;
+      --  From rest, the relative stop never applies while nothing is feasible. Halving alone would only stop at the
+      --  bottom of the denormals, more than a thousand certificates below 250 mm/s.
+      Found := Highest (0.0 * mm / s, 250.0 * mm / s);
+      T.Assert
+        (Found = 0.0 * mm / s and then Calls <= Cellular_Search_Bisections,
+         "An infeasible search from rest stops after the bisection limit");
+
+      Limit := 1.7 * mm / s;
+      Calls := 0;
+      Found := Highest (0.0 * mm / s, 250.0 * mm / s);
+      T.Assert
+        (Found <= Limit and then Found >= (1.0 - Cellular_Search_Tolerance) * Limit and then Calls <= 30,
+         "A feasible search from rest still stops on the relative tolerance");
+   end Test_Cellular_Bisection_Bound;
 
    procedure Test_Cellular_Endpoint_Ceilings (T : in out Trendy_Test.Operation'Class) is
       Work  : aliased Planning_Workspace (6);
@@ -6838,8 +7322,12 @@ package body Prunt.Motion_Planner.Planner.Test is
          Test_Continuous_Profile_Window_Handoff'Unrestricted_Access,
          Test_Prepared_Timing_Evaluation'Unrestricted_Access,
          Test_Continuous_Timing_Blend_Seams'Unrestricted_Access,
+         Test_Run_Distance_Never_Decreases'Unrestricted_Access,
          Test_Continuous_Curved_Merges'Unrestricted_Access,
          Test_Cellular_Certificate'Unrestricted_Access,
+         Test_Cellular_Full_Cell_Stretch'Unrestricted_Access,
+         Test_Cellular_Profile_Search'Unrestricted_Access,
+         Test_Cellular_Bisection_Bound'Unrestricted_Access,
          Test_Timing_Join_Vetoes'Unrestricted_Access,
          Test_Cellular_Endpoint_Ceilings'Unrestricted_Access,
          Test_Inter_Block_Blending'Unrestricted_Access,

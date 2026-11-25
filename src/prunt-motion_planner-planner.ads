@@ -1009,6 +1009,19 @@ private
    --  Relative width at which the cellular speed bisections stop. Every step costs a full cellular certificate, and
    --  Reachable_Cellular_Velocity keeps only 0.999 of its result, so a finer search buys almost nothing.
 
+   Cellular_Search_Bisections : constant Positive := 64;
+   --  The most halvings a cellular speed bisection makes. The relative stop above never applies while the bracket's
+   --  lower end is zero, so without this a search from rest in which nothing is feasible would halve its way down
+   --  through the denormals, more than a thousand certificates. Sixty-four halvings leave a bracket far below any
+   --  usable speed; a normal search stops on the tolerance after about ten to twenty.
+
+   generic
+      with function Feasible (Speed : Velocity) return Boolean;
+   function Highest_Feasible_Speed (Lower, Upper : Velocity) return Velocity;
+   --  Bisect between Lower, which is feasible or zero, and Upper, which is not, and return the highest speed found
+   --  feasible, or Lower if none is. Every midpoint is passed to Feasible, so a caller can keep each candidate. Stops
+   --  at a bracket within Cellular_Search_Tolerance of its lower end, or after Cellular_Search_Bisections halvings.
+
    function Timing_Run_First
      (Block : not null access constant Execution_Block; Segment : Finishing_Corners_Index)
       return Finishing_Corners_Index;
@@ -1096,6 +1109,8 @@ private
    function Timing_Distance_At_Time
      (Block : not null access constant Execution_Block; Run_First : Finishing_Corners_Index; Run_Time : Time)
       return Length;
+   --  How far the run has gone at Run_Time. It never decreases as Run_Time increases, across the joins of the run's
+   --  prefix, central profile and suffix too, as long as the distance of none of those profiles does.
 
    function Timing_Velocity_At_Time
      (Block : not null access constant Execution_Block; Run_First : Finishing_Corners_Index; Run_Time : Time)
@@ -1290,7 +1305,8 @@ private
       Cells              : Path_Cells;
       Eval               : Profile_Window_Evaluation;
       Start_Vel, End_Vel : Velocity) return Window_Profile_Result;
-   --  Generate_Window_Profile with the cellular certificate.
+   --  Generate_Window_Profile with the cellular certificate. Retains intermediate feasibility candidates and always
+   --  searches lower peaks: cell-dependent stretches can give the duration multiple local minima.
 
    function Reachable_Cellular_Velocity
      (Params    : Kinematic_Parameters;

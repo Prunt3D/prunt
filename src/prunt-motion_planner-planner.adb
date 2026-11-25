@@ -2974,13 +2974,14 @@ package body Prunt.Motion_Planner.Planner is
             Span_High : constant Length := (if Forward then Anchor + Ramp else Anchor);
             Scale     : Dimensionless := 1.0;
 
-            function Speed_Scale (Target : Velocity; Far : Length) return Dimensionless;
-            --  The stretch that brings the speed at local distance Far down to Target. The ramp reaches Far further
-            --  from its slow end after stretching, at the speed the unstretched ramp has proportionally closer.
+            function Speed_Scale (Target : Velocity; Boundary : Length) return Dimensionless;
+            --  The stretch that brings the speed at Boundary down to Target. Boundary is a run distance and may lie
+            --  beyond the current ramp. Time stretching scales every distance from the ramp's slow end by the same
+            --  factor while preserving its speeds.
 
-            function Speed_Scale (Target : Velocity; Far : Length) return Dimensionless is
+            function Speed_Scale (Target : Velocity; Boundary : Length) return Dimensionless is
                Slow_End : constant Velocity := (if Forward then Start_Vel else Stages.States (15).V);
-               From_End : constant Length := (if Forward then Far else Ramp - Far);
+               From_End : constant Length := (if Forward then Boundary - Anchor else Anchor - Boundary);
             begin
                if Slow_End >= Target or else From_End <= 0.0 * mm then
                   return 0.0;
@@ -3003,10 +3004,14 @@ package body Prunt.Motion_Planner.Planner is
                      High       : constant Length := Length'Min (Cell.Stop, Span_High) - Span_Low;
                      Far        : constant Length := (if Forward then High else Low);
                      Speed      : constant Velocity := Ramp_Speed_Bound (Stages, Far, Forward);
+                     Boundary   : constant Length := (if Forward then Cell.Stop else Cell.Start);
+                     --  The cell's end away from the anchor, even when only part of the cell overlaps the ramp.
+                     --  Clipping the target to the current ramp repeats the same fractional stretch until it spans
+                     --  the cell, which can exhaust the attempt budget for an otherwise feasible profile.
                      Cell_Scale : Dimensionless;
                   begin
                      if Speed > Cell.Ceiling then
-                        Cell_Scale := Speed_Scale (Cell.Ceiling, Far);
+                        Cell_Scale := Speed_Scale (Cell.Ceiling, Boundary);
                      elsif not Cell.Curved then
                         Cell_Scale := 1.0;
                      else
@@ -3026,7 +3031,7 @@ package body Prunt.Motion_Planner.Planner is
                            Cell_Scale := 1.0;
                         elsif Cell_Scale <= 0.0 then
                            --  Curvature uses the whole budget at this speed. A slightly lower speed frees some.
-                           Cell_Scale := Speed_Scale (0.99 * Speed, Far);
+                           Cell_Scale := Speed_Scale (0.99 * Speed, Boundary);
                         end if;
                      end if;
                      if not (Cell_Scale > 0.0) then
@@ -3076,49 +3081,29 @@ package body Prunt.Motion_Planner.Planner is
            Peak);
    end Cellular_Profile_At_Peak;
 
-   procedure Certify_Cellular_Profile_At_Peak
+   function Cellular_Profile_At_Peak
      (Params                   : Kinematic_Parameters;
       Cells                    : Path_Cells;
       Caches                   : in out Path_Cell_Caches;
       Ramp_Solver              : Delta_V_Solver;
       Eval                     : Profile_Window_Evaluation;
-      Start_Vel, End_Vel, Peak : Velocity;
-      Result                   : out Window_Profile_Result;
-      Overrun                  : out Length)
-   with Pre => Caches'First = Cells'First and then Caches'Last = Cells'Last;
-   --  Cellular_Profile_At_Peak, also reporting how far the certified ramps overrun the window, as
-   --  Certify_Profile_At_Peak does: nonpositive exactly when Result is valid, the positive excess for a candidate
-   --  rejected only because its ramps are too long, and Length'Last for one rejected for any other reason.
-
-   procedure Certify_Cellular_Profile_At_Peak
-     (Params                   : Kinematic_Parameters;
-      Cells                    : Path_Cells;
-      Caches                   : in out Path_Cell_Caches;
-      Ramp_Solver              : Delta_V_Solver;
-      Eval                     : Profile_Window_Evaluation;
-      Start_Vel, End_Vel, Peak : Velocity;
-      Result                   : out Window_Profile_Result;
-      Overrun                  : out Length)
+      Start_Vel, End_Vel, Peak : Velocity) return Window_Profile_Result
    is
       Window_Start                   : constant Length := Eval.Window.Start_Distance;
       Window_End                     : constant Length := Eval.Window.Start_Distance + Eval.Window.Distance;
+      Result                         : Window_Profile_Result;
       Accel_Valid, Decel_Valid       : Boolean;
       Accel_Distance, Decel_Distance : Length;
       Actual_Peak                    : Velocity;
    begin
-      Result := (others => <>);
-      Overrun := Length'Last;
       --  Callers admit the endpoint speeds with Eval's endpoint ceilings; the cells cap the peak.
       if not Eval.Valid or else Peak < Velocity'Max (Start_Vel, End_Vel) then
-         return;
+         return Result;
       elsif Eval.Window.Distance <= 0.0 * mm then
          Result.Valid := Eval.Window.Distance = 0.0 * mm and then Start_Vel = End_Vel;
-         if Result.Valid then
-            Overrun := 0.0 * mm;
-         end if;
-         return;
+         return Result;
       elsif Peak <= 0.0 * mm / s then
-         return;
+         return Result;
       end if;
       Result.Max_Crackle := Eval.Limits.Crackle_Max;
       Result.Decel_Crackle := Eval.Limits.Crackle_Max;
@@ -3127,31 +3112,23 @@ package body Prunt.Motion_Planner.Planner is
       Certify_Cellular_Ramp
         (Params, Cells, Caches, Result.Profile.Accel, Result.Max_Crackle, Start_Vel, Window_Start, True, Accel_Valid);
       if not Accel_Valid then
-         Result := (others => <>);
-         return;
+         return (others => <>);
       end if;
       Certify_Cellular_Ramp
         (Params, Cells, Caches, Result.Profile.Decel, Result.Decel_Crackle, Peak, Window_End, False, Decel_Valid);
       if not Decel_Valid then
-         Result := (others => <>);
-         return;
+         return (others => <>);
       end if;
       if (Peak > Start_Vel and then Result.Max_Crackle < Dimensionless'Model_Small * mm / s**5)
         or else (Peak > End_Vel and then Result.Decel_Crackle < Dimensionless'Model_Small * mm / s**5)
       then
-         Result := (others => <>);
-         return;
+         return (others => <>);
       end if;
       Actual_Peak := Fast_Velocity_At_Max_Time (Result.Profile.Accel, Result.Max_Crackle, Start_Vel);
       Accel_Distance := Fast_Distance_At_Max_Time (Result.Profile.Accel, Result.Max_Crackle, Start_Vel);
       Decel_Distance := Fast_Distance_At_Max_Time (Result.Profile.Decel, -Result.Decel_Crackle, Actual_Peak);
-      if Accel_Distance + Decel_Distance > Eval.Window.Distance then
-         Overrun := Accel_Distance + Decel_Distance - Eval.Window.Distance;
-         Result := (others => <>);
-         return;
-      elsif Actual_Peak <= 0.0 * mm / s then
-         Result := (others => <>);
-         return;
+      if Accel_Distance + Decel_Distance > Eval.Window.Distance or else Actual_Peak <= 0.0 * mm / s then
+         return (others => <>);
       end if;
       declare
          Coast_Start : constant Length := Window_Start + Accel_Distance;
@@ -3163,8 +3140,7 @@ package body Prunt.Motion_Planner.Planner is
               and then (Cell.Stop > Cell.Start or else Coast_End > Coast_Start)
               and then Actual_Peak > Cell.Ceiling
             then
-               Result := (others => <>);
-               return;
+               return (others => <>);
             end if;
          end loop;
       end;
@@ -3179,30 +3155,30 @@ package body Prunt.Motion_Planner.Planner is
            Actual_Peak,
            Accel_Distance,
            Decel_Distance);
-      if Result.Valid then
-         Overrun := Accel_Distance + Decel_Distance - Eval.Window.Distance;
-      end if;
+      return Result;
    exception
       when Constraint_Error =>
-         Result := (others => <>);
-         Overrun := Length'Last;
-   end Certify_Cellular_Profile_At_Peak;
-
-   function Cellular_Profile_At_Peak
-     (Params                   : Kinematic_Parameters;
-      Cells                    : Path_Cells;
-      Caches                   : in out Path_Cell_Caches;
-      Ramp_Solver              : Delta_V_Solver;
-      Eval                     : Profile_Window_Evaluation;
-      Start_Vel, End_Vel, Peak : Velocity) return Window_Profile_Result
-   is
-      Result  : Window_Profile_Result;
-      Overrun : Length;
-   begin
-      Certify_Cellular_Profile_At_Peak
-        (Params, Cells, Caches, Ramp_Solver, Eval, Start_Vel, End_Vel, Peak, Result, Overrun);
-      return Result;
+         return (others => <>);
    end Cellular_Profile_At_Peak;
+
+   function Highest_Feasible_Speed (Lower, Upper : Velocity) return Velocity is
+      Low  : Velocity := Lower;
+      High : Velocity := Upper;
+   begin
+      for Halving in 1 .. Cellular_Search_Bisections loop
+         declare
+            Mid : constant Velocity := Low + 0.5 * (High - Low);
+         begin
+            exit when Mid = Low or else Mid = High or else High - Low <= Cellular_Search_Tolerance * Low;
+            if Feasible (Mid) then
+               Low := Mid;
+            else
+               High := Mid;
+            end if;
+         end;
+      end loop;
+      return Low;
+   end Highest_Feasible_Speed;
 
    function Generate_Cellular_Profile
      (Params             : Kinematic_Parameters;
@@ -3210,32 +3186,24 @@ package body Prunt.Motion_Planner.Planner is
       Eval               : Profile_Window_Evaluation;
       Start_Vel, End_Vel : Velocity) return Window_Profile_Result
    is
-      Window_End : constant Length := Eval.Window.Start_Distance + Eval.Window.Distance;
-      Best       : Window_Profile_Result;
-      Lower      : Velocity := Velocity'Max (Start_Vel, End_Vel);
-      Upper      : Velocity := 0.0 * mm / s;
-      Lowest     : Velocity := Velocity'Last;
-      Best_Time  : Time := 1.0E100 * s;
-      Straight   : Boolean := True;
-      Caches     : Path_Cell_Caches (Cells'Range);
-      Solver     : constant Delta_V_Solver :=
+      Window_End      : constant Length := Eval.Window.Start_Distance + Eval.Window.Distance;
+      Minimum_Peak    : constant Velocity := Velocity'Max (Start_Vel, End_Vel);
+      Best            : Window_Profile_Result;
+      Best_Time       : Time := 1.0E100 * s;
+      Highest_Ceiling : Velocity := 0.0 * mm / s;
+      Lowest_Ceiling  : Velocity := Velocity'Last;
+      Straight        : Boolean := True;
+      Caches          : Path_Cell_Caches (Cells'Range);
+      Solver          : constant Delta_V_Solver :=
         Prepare_Delta_V
           (Eval.Limits.Acceleration_Max, Eval.Limits.Jerk_Max, Eval.Limits.Snap_Max, Eval.Limits.Crackle_Max);
 
       Last_Peak       : Velocity := 0.0 * mm / s;
       Last_Duration   : Time := 1.0E100 * s;
-      Last_Overrun    : Length := Length'Last;
       Last_Considered : Boolean := False;
 
-      Lower_Overrun : Length := -Eval.Window.Distance;
-      --  The overrun at the minimum peak. With both ends at rest that peak has no ramps and is never considered.
-
-      Top_Known    : Boolean := False;
-      Top_Peak     : Velocity := 0.0 * mm / s;
-      Top_Duration : Time := 1.0E100 * s;
-      --  The highest valid peak considered so far and its duration, which the feasibility search ends on.
-
       function Consider (Peak : Velocity) return Time;
+      --  The duration of the candidate at Peak, or 1.0E100 s if it is infeasible. Every candidate is offered to Best.
 
       function Consider (Peak : Velocity) return Time is
       begin
@@ -3244,20 +3212,14 @@ package body Prunt.Motion_Planner.Planner is
          end if;
 
          declare
-            Candidate      : Window_Profile_Result;
-            Candidate_Time : Time;
+            Candidate      : constant Window_Profile_Result :=
+              Cellular_Profile_At_Peak (Params, Cells, Caches, Solver, Eval, Start_Vel, End_Vel, Peak);
+            Candidate_Time : constant Time :=
+              (if Candidate.Valid then Total_Time (Candidate.Profile) else 1.0E100 * s);
          begin
-            Certify_Cellular_Profile_At_Peak
-              (Params, Cells, Caches, Solver, Eval, Start_Vel, End_Vel, Peak, Candidate, Last_Overrun);
-            Candidate_Time := (if Candidate.Valid then Total_Time (Candidate.Profile) else 1.0E100 * s);
             if Candidate.Valid and then (not Best.Valid or else Candidate_Time < Best_Time) then
                Best := Candidate;
                Best_Time := Candidate_Time;
-            end if;
-            if Candidate.Valid and then (not Top_Known or else Peak >= Top_Peak) then
-               Top_Known := True;
-               Top_Peak := Peak;
-               Top_Duration := Candidate_Time;
             end if;
             Last_Peak := Peak;
             Last_Duration := Candidate_Time;
@@ -3266,25 +3228,19 @@ package body Prunt.Motion_Planner.Planner is
          end;
       end Consider;
 
-      function Raw_Overrun (Peak : Dimensionless) return Dimensionless;
-      --  The ramp overrun of the candidate at Peak, which Consider also offers to Best.
+      function Feasible (Peak : Velocity) return Boolean
+      is (Consider (Peak) < 1.0E100 * s);
 
-      function Raw_Overrun (Peak : Dimensionless) return Dimensionless is
-         Unused : constant Time := Consider (Peak * (mm / s));
-      begin
-         return Last_Overrun / mm;
-      end Raw_Overrun;
+      function Highest_Feasible_Peak is new Highest_Feasible_Speed (Feasible);
 
-      function Highest_Peak is new Largest_Nonpositive (Raw_Overrun);
-
-      Top_Time : Time;
-      --  The duration of the candidate at Upper.
+      Top_Peak : Velocity;
+      --  The highest peak found feasible.
    begin
       for Cell of Cells loop
          if Cell_Overlaps (Cell, Eval.Window.Start_Distance, Window_End) then
             Straight := Straight and then not Cell.Curved;
-            Upper := Velocity'Max (Upper, Cell.Ceiling);
-            Lowest := Velocity'Min (Lowest, Cell.Ceiling);
+            Highest_Ceiling := Velocity'Max (Highest_Ceiling, Cell.Ceiling);
+            Lowest_Ceiling := Velocity'Min (Lowest_Ceiling, Cell.Ceiling);
          end if;
       end loop;
 
@@ -3292,14 +3248,14 @@ package body Prunt.Motion_Planner.Planner is
          return Best;
       elsif Straight then
          --  Without curvature the tangent-only optimum under the lowest ceiling is certified, as for one segment.
-         if Lowest < Lower then
+         if Lowest_Ceiling < Minimum_Peak then
             return Best;
          end if;
          declare
             Full : constant Full_Profile_Result :=
               Try_Optimal_Full_Profile
                 (Start_Vel,
-                 Lowest,
+                 Lowest_Ceiling,
                  End_Vel,
                  Eval.Window.Distance,
                  Eval.Limits.Acceleration_Max,
@@ -3322,48 +3278,31 @@ package body Prunt.Motion_Planner.Planner is
 
       --  A curved window's peak may exceed the ceilings of cells that its ramps cross at lower speed, but no peak
       --  exceeds the ceiling of every cell.
-      if Upper < Lower then
+      if Highest_Ceiling < Minimum_Peak then
          return Best;
       elsif Eval.Window.Distance <= 0.0 * mm then
-         return Cellular_Profile_At_Peak (Params, Cells, Caches, Solver, Eval, Start_Vel, End_Vel, Lower);
+         return Cellular_Profile_At_Peak (Params, Cells, Caches, Solver, Eval, Start_Vel, End_Vel, Minimum_Peak);
       end if;
 
-      if Lower > 0.0 * mm / s then
-         if Consider (Lower) = 1.0E100 * s then
-            return Best;
-         end if;
-         Lower_Overrun := Last_Overrun;
+      if Minimum_Peak > 0.0 * mm / s and then not Feasible (Minimum_Peak) then
+         return Best;
       end if;
-      Top_Time := Consider (Upper);
-      if Top_Time = 1.0E100 * s then
-         --  Locate the highest feasible peak as Generate_Window_Profile does: the ramps lengthen with the peak, and
-         --  a candidate rejected for another reason, such as a coast above a cell's ceiling, counts as too long.
-         --  Every accepted candidate remains available even when a later trial is infeasible.
-         Upper :=
-           Highest_Peak
-             (Lower              => Lower / (mm / s),
-              Upper              => Upper / (mm / s),
-              Lower_Residual     => Lower_Overrun / mm,
-              Upper_Residual     => Last_Overrun / mm,
-              Relative_Tolerance => Cellular_Search_Tolerance)
-           * (mm / s);
-         Top_Time := (if Top_Known and then Identical (Top_Peak, Upper) then Top_Duration else Consider (Upper));
-      end if;
-      declare
-         Ratio    : constant Dimensionless := 0.618033988749895;
-         Near_Top : constant Velocity := Upper - Ratio**12 * (Upper - Lower);
-      begin
-         --  As in Generate_Window_Profile: a candidate as far below the highest feasible peak as the search would
-         --  resolve, and no faster than that peak, puts the minimum which the search assumes within that distance
-         --  of it.
-         if Top_Time < 1.0E100 * s and then Near_Top > Lower and then Near_Top < Upper then
-            if Consider (Near_Top) >= Top_Time then
-               return Best;
-            end if;
-         end if;
-      end;
+      --  TODO: Investigate whether this search is worth its cost on real prints. Compared with the earlier near-top
+      --  shortcut and overrun-guided feasibility search, it made Benchy CONTINUOUS planning about 11% slower (4.45 s
+      --  to 4.95 s) and its planned motion 45 ms longer, despite the faster profiles in Test_Cellular_Profile_Search.
+
+      --  Keep the intermediate candidates from bisection as well as its feasible endpoint. Cellular stretches change
+      --  at cell and ramp-stage boundaries, so fitting a smooth overrun model can skip faster candidates.
+      Top_Peak :=
+        (if Feasible (Highest_Ceiling)
+         then Highest_Ceiling
+         else Highest_Feasible_Peak (Minimum_Peak, Highest_Ceiling));
+      --  Always search lower peaks too. A cellular profile can have a local time minimum near the highest feasible
+      --  peak and a faster one below it, so one nearby comparison cannot justify skipping the interval.
       declare
          Ratio      : constant Dimensionless := 0.618033988749895;
+         Lower      : Velocity := Minimum_Peak;
+         Upper      : Velocity := Top_Peak;
          Left       : Velocity := Upper - Ratio * (Upper - Lower);
          Right      : Velocity := Lower + Ratio * (Upper - Lower);
          Left_Time  : Time := Consider (Left);
@@ -3418,6 +3357,8 @@ package body Prunt.Motion_Planner.Planner is
       is (if Forward
           then Cellular_Profile_At_Peak (Params, Cells, Caches, Solver, Eval, Fixed_Vel, Free, Free).Valid
           else Cellular_Profile_At_Peak (Params, Cells, Caches, Solver, Eval, Free, Fixed_Vel, Free).Valid);
+
+      function Highest_Feasible is new Highest_Feasible_Speed (Feasible);
    begin
       for Cell of Cells loop
          if Cell_Overlaps (Cell, Eval.Window.Start_Distance, Window_End) then
@@ -3465,19 +3406,7 @@ package body Prunt.Motion_Planner.Planner is
       elsif Reach_Margin * Upper <= Floor then
          return Floor;
       end if;
-      loop
-         declare
-            Mid : constant Velocity := Lower + 0.5 * (Upper - Lower);
-         begin
-            exit when Mid = Lower or else Mid = Upper or else Upper - Lower <= Cellular_Search_Tolerance * Lower;
-            if Feasible (Mid) then
-               Lower := Mid;
-            else
-               Upper := Mid;
-            end if;
-         end;
-      end loop;
-      return Velocity'Max (Velocity'Max (Fixed_Vel, Floor), Reach_Margin * Lower);
+      return Velocity'Max (Velocity'Max (Fixed_Vel, Floor), Reach_Margin * Highest_Feasible (Lower, Upper));
    end Reachable_Cellular_Velocity;
 
    function Accel_Ramp_End_Of
@@ -5262,20 +5191,35 @@ package body Prunt.Motion_Planner.Planner is
       Profile_Time : constant Time := Timing.Profile_Time;
       Suffix_Time  : constant Time := Timing.Suffix_Time;
       Motion_Time  : constant Time := Timing.Motion_Time;
+
+      --  The prefix, the central profile and the suffix are evaluated separately, and each ends within a few units
+      --  in the last place of where the next begins, on either side. So each is kept between the run's distances at
+      --  its two ends, which are put in order here. The run's distance then never decreases with time as long as
+      --  the distance of none of its profiles does, which the bisection of Assign_Timing_Members relies on.
+      Total       : constant Length := Timing.Total_Distance;
+      Window_End  : constant Length := Window.Start_Distance + Window.Distance;
+      Prefix_End  : constant Length := Length'Min (Window.Start_Distance, Total);
+      Central_End : constant Length := Length'Min (Length'Max (Window_End, Prefix_End), Total);
+
+      function Between (Distance, Low, High : Length) return Length
+      is (Length'Min (Length'Max (Distance, Low), High));
    begin
       if Run_Time >= Motion_Time then
-         return Timing.Total_Distance;
+         return Total;
       elsif Run_Time < Prefix_Time then
          return
-           (if Ends.Enabled
-            then
-              Profile_Distance_At_Time
-                (Ends.Prefix.Profile,
-                 Run_Time,
-                 Ends.Prefix.Max_Crackle,
-                 Ends.Prefix.Decel_Crackle,
-                 Block.Corner_Velocity_Limits (Run_First - 1))
-            else Block.Corner_Velocity_Limits (Run_First - 1) * Run_Time);
+           Between
+             ((if Ends.Enabled
+               then
+                 Profile_Distance_At_Time
+                   (Ends.Prefix.Profile,
+                    Run_Time,
+                    Ends.Prefix.Max_Crackle,
+                    Ends.Prefix.Decel_Crackle,
+                    Block.Corner_Velocity_Limits (Run_First - 1))
+               else Block.Corner_Velocity_Limits (Run_First - 1) * Run_Time),
+              0.0 * mm,
+              Prefix_End);
       elsif Run_Time < Prefix_Time + Profile_Time then
          declare
             Profile : constant Feedrate_Profile := Block.Feedrate_Profiles (Run_First);
@@ -5283,34 +5227,40 @@ package body Prunt.Motion_Planner.Planner is
          begin
             --  Each branch is the arithmetic of Profile_Distance_At_Time, so what was prepared changes no result.
             return
-              Window.Start_Distance
-              + (if Ramps /= null
-                 then Profile_Distance_At_Time (Profile, T, Ramps.all)
-                 elsif Timing.Has_Ramp_End and then T > Timing.Ramp_End.Accel_Time
-                 then Distance_After_Accel_Ramp (Profile, T, Block.Profile_Decel_Crackles (Run_First), Timing.Ramp_End)
-                 else
-                   Profile_Distance_At_Time
-                     (Profile,
-                      T,
-                      Block.Profile_Crackles (Run_First),
-                      Block.Profile_Decel_Crackles (Run_First),
-                      Central_Profile_Start_Velocity (Block, Run_First)));
+              Between
+                (Window.Start_Distance
+                 + (if Ramps /= null
+                    then Profile_Distance_At_Time (Profile, T, Ramps.all)
+                    elsif Timing.Has_Ramp_End and then T > Timing.Ramp_End.Accel_Time
+                    then
+                      Distance_After_Accel_Ramp (Profile, T, Block.Profile_Decel_Crackles (Run_First), Timing.Ramp_End)
+                    else
+                      Profile_Distance_At_Time
+                        (Profile,
+                         T,
+                         Block.Profile_Crackles (Run_First),
+                         Block.Profile_Decel_Crackles (Run_First),
+                         Central_Profile_Start_Velocity (Block, Run_First))),
+                 Prefix_End,
+                 Central_End);
          end;
       else
          return
-           Window.Start_Distance
-           + Window.Distance
-           + (if Ends.Enabled
-              then
-                Profile_Distance_At_Time
-                  (Ends.Suffix.Profile,
-                   Time'Min (Run_Time - (Prefix_Time + Profile_Time), Suffix_Time),
-                   Ends.Suffix.Max_Crackle,
-                   Ends.Suffix.Decel_Crackle,
-                   Ends.Suffix.Boundary_Velocity)
-              else
-                Block.Corner_Velocity_Limits (Timing_Run_Last (Block, Run_First))
-                * Time'Min (Run_Time - (Prefix_Time + Profile_Time), Suffix_Time));
+           Between
+             (Window_End
+              + (if Ends.Enabled
+                 then
+                   Profile_Distance_At_Time
+                     (Ends.Suffix.Profile,
+                      Time'Min (Run_Time - (Prefix_Time + Profile_Time), Suffix_Time),
+                      Ends.Suffix.Max_Crackle,
+                      Ends.Suffix.Decel_Crackle,
+                      Ends.Suffix.Boundary_Velocity)
+                 else
+                   Block.Corner_Velocity_Limits (Timing_Run_Last (Block, Run_First))
+                   * Time'Min (Run_Time - (Prefix_Time + Profile_Time), Suffix_Time)),
+              Central_End,
+              Total);
       end if;
    end Timing_Distance_At_Time;
 
