@@ -1,0 +1,27 @@
+{
+  "description": "Run a file whose third line is not valid UTF-8, as a Latin-1 degree sign in its comment makes it. The line can not be read, which ends the file there, the estimate reports that line, and the G-code processor goes on to run later commands.",
+  "config": {},
+  "actions": [
+    { "kind": "submit_gcode", "command": "G28" },
+    { "kind": "wait_idle", "timeout_s": 5.0 },
+    {
+      "kind": "submit_gcode_file",
+      "latin_1": true,
+      "commands": [
+        "G1 X10 Y10 F3000",
+        "G1 X40 Y20",
+        "G1 X60 Y30 ; 200°C",
+        "G1 X80 Y80"
+      ]
+    },
+    { "kind": "wait_idle", "timeout_s": 30.0 },
+    { "kind": "submit_gcode", "command": "G1 X5 Y5 F3000" },
+    { "kind": "wait_idle", "timeout_s": 10.0 }
+  ],
+  "expect": {
+    "final_position": { "X": 5.0, "Y": 5.0, "Z": 0.0, "E": 0.0 },
+    "position_tolerance": 0.05,
+    "max_position": { "X": 40.05, "Y": 20.05 },
+    "estimate": { "unknown_waits": 0, "problem_line": 3 }
+  }
+}

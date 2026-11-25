@@ -778,13 +778,14 @@ async function runControl(line: HTMLElement, action: string, request: () => Prom
 
     show(t('ui.status.control.pending', '{action}…', { action }), 'pending');
     let end: GcodeCommandUpdate | null;
+    const connection = wsClient.currentConnection();
     try {
         const id = await request();
         if (id === null) {
             show(t('ui.status.control.done', '{action}: done', { action }), 'done');
             return;
         }
-        end = await waitForCommandEnd(id);
+        end = await waitForCommandEnd(id, connection);
     } catch (error) {
         fail(error instanceof Error && error.message ? error.message : t('ui.status.control.unknownError', 'Request failed.'));
         return;

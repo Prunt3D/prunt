@@ -41,6 +41,10 @@ function appendInlineMarkdown(parent: HTMLElement, text: string) {
     let index = 0;
 
     while (index < text.length) {
+        // An unclosed delimiter is shown as literal text. Most are one character, but an unclosed `**` must be skipped
+        // as a whole, otherwise its second star would close a `*` started by its first and both would vanish.
+        let literalLength = 1;
+
         if (text.startsWith('**', index)) {
             const closeIndex = text.indexOf('**', index + 2);
             if (closeIndex !== -1) {
@@ -50,9 +54,8 @@ function appendInlineMarkdown(parent: HTMLElement, text: string) {
                 index = closeIndex + 2;
                 continue;
             }
-        }
-
-        if (text[index] === '*') {
+            literalLength = 2;
+        } else if (text[index] === '*') {
             const closeIndex = text.indexOf('*', index + 1);
             if (closeIndex !== -1) {
                 const emphasis = document.createElement('em');
@@ -91,7 +94,7 @@ function appendInlineMarkdown(parent: HTMLElement, text: string) {
         }
 
         const nextSpecialIndex = (() => {
-            for (let probe = index + 1; probe < text.length; probe++) {
+            for (let probe = index + literalLength; probe < text.length; probe++) {
                 if (text[probe] === '[' || text[probe] === '*' || text[probe] === '`') {
                     return probe;
                 }

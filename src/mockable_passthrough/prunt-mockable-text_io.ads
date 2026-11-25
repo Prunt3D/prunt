@@ -55,4 +55,13 @@ package Prunt.Mockable.Text_IO is
    procedure Reset (File : in out File_Type) renames Ada.Text_IO.Reset;
    --  Return to the start of File, keeping its mode.
 
+   procedure Open_Again (File : in out File_Type; Source : File_Type; Form : String := "");
+   --  Open File for reading as a second, independent reader of the file that Source has open, before its first line.
+   --  This is the file that Source opened even if its name has since been given to another file, as by an upload
+   --  that replaces it: File is opened through /proc/self/fd, which Linux provides. Raises the exceptions of a failed
+   --  open.
+
+   function Size (File : File_Type) return Long_Long_Integer;
+   --  Return the size of the open file in bytes, whatever its name now names.
+
 end Prunt.Mockable.Text_IO;

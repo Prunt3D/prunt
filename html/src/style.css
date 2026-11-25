@@ -466,6 +466,7 @@ input:focus-visible + .slider { outline: 2px solid var(--focus); outline-offset:
 .gcode-entry-command-card { padding: 10px var(--space-4) 10px 14px; border-bottom: var(--stroke-hair) solid var(--construction); border-left: var(--stroke-thick) solid var(--construction); }
 .gcode-entry-command-card.state-running { border-left-color: var(--ink); }
 .gcode-entry-command-card.state-completed { border-left-color: var(--rev); }
+.gcode-entry-command-card.state-lost,
 .gcode-entry-command-card.state-cancelled { border-left-color: var(--caution); }
 .gcode-entry-command-card.state-failed { border-left-color: var(--fault); }
 .gcode-entry-command-header { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: var(--space-2) var(--space-4); }
@@ -478,9 +479,11 @@ input:focus-visible + .slider { outline: 2px solid var(--focus); outline-offset:
 .gcode-entry-command-state::before { content: ""; border-left: 5px solid transparent; border-right: 5px solid transparent; border-bottom: 9px solid currentColor; }
 .state-running .gcode-entry-command-state { color: var(--ink); }
 .state-completed .gcode-entry-command-state { color: var(--rev); }
+.state-lost .gcode-entry-command-state,
 .state-cancelled .gcode-entry-command-state { color: var(--caution); }
 .state-failed .gcode-entry-command-state { color: var(--fault); }
-.gcode-entry-command-output, .gcode-entry-command-failure { margin-top: var(--space-2); padding-top: var(--space-2); border-top: var(--stroke-hair) dashed var(--construction); }
+.gcode-entry-command-output, .gcode-entry-command-note, .gcode-entry-command-failure { margin-top: var(--space-2); padding-top: var(--space-2); border-top: var(--stroke-hair) dashed var(--construction); }
+.gcode-entry-command-note { margin-bottom: 0; color: var(--caution); font-size: 13px; line-height: 1.5; }
 .gcode-entry-command-output pre, .gcode-entry-command-failure { margin: 0; font-family: var(--font-mono); font-size: 13px; line-height: 1.5; color: var(--ink); white-space: pre-wrap; overflow-wrap: anywhere; }
 .gcode-entry-command-output pre + pre { margin-top: var(--space-1); }
 .gcode-entry-command-failure { color: var(--fault); }

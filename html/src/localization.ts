@@ -21,6 +21,8 @@ let localeManifest: LocaleManifest = DEFAULT_MANIFEST;
 let translations: TranslationBundle = {};
 let localePreference = 'auto';
 let activeLocale = DEFAULT_LOCALE;
+// Counts applyLocale calls, so that a call can tell whether a later one started while its bundle was loading.
+let latestLocaleRequest = 0;
 const localeListeners = new Set<() => void>();
 
 function normalizeLocale(locale: string): string {
@@ -278,9 +280,19 @@ export function setTranslatedText(element: HTMLElement, key: string, fallback: s
 }
 
 async function applyLocale(): Promise<void> {
+    const request = ++latestLocaleRequest;
     const defaultLocale = localeManifest.defaultLocale || DEFAULT_LOCALE;
-    activeLocale = pickSupportedLocale(getRequestedLocales(), defaultLocale);
-    translations = await loadBundle(activeLocale);
+    const locale = pickSupportedLocale(getRequestedLocales(), defaultLocale);
+    const bundle = await loadBundle(locale);
+
+    // Bundles can arrive out of order when the preference changes again while one is loading, such as when stepping
+    // through the closed select with the arrow keys. Only the latest request matches localePreference, so an older
+    // bundle is dropped instead of overwriting the newer one. The active locale changes together with the bundle so
+    // that number and time formatting always matches the text.
+    if (request !== latestLocaleRequest) return;
+
+    activeLocale = locale;
+    translations = bundle;
 
     document.documentElement.lang = activeLocale;
     updateLocaleSelect();

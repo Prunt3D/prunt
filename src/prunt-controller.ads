@@ -222,7 +222,9 @@ package Prunt.Controller is
    --  Queue a single G-code command for execution.
 
    procedure Submit_Gcode_File (Path : Virtual_String; Succeeded : out Boolean);
-   --  Queue a G-code file for execution.
+   --  Queue a G-code file for execution. Succeeded is set to False while another file is queued or running, which
+   --  lasts until the hardware has executed all of its motion, as the Print status that the web interface shows says,
+   --  or if the file can not be opened.
 
    function Parse_Machine_Control is new Machine_Control.Parse_Request (Heater_Name);
    --  Parse a machine control request from the web interface, naming this controller's heaters.
@@ -247,6 +249,10 @@ package Prunt.Controller is
    --  dispatched, without running it. Succeeded is set to False while G-code is queued or running or a file's moves
    --  are still running, or if the file can not be opened. An estimate of another file that is still in progress is
    --  cancelled, as only one estimate runs at a time. See Get_Print_Time_Estimate.
+
+   procedure Forget_Replaced_File (Path : Virtual_String);
+   --  Drop every print-time estimate of the file at Path, done, in progress or queued, other than that of a file that
+   --  is running from it, as an upload has just replaced the file. The web server calls this. Does not wait.
 
    procedure Cancel_Gcode (Succeeded : out Boolean);
    --  Cancel all pending G-code, stop motion, wait for the hardware to execute every queued command, and restart the
@@ -690,6 +696,10 @@ private
 
    type Gcode_Source_Kind is (Internal_Source, Interactive_Source, File_Source);
 
+   type File_Run_ID is range 0 .. 2**62;
+   --  Numbers the runs of G-code files, and the estimates of files that are not run, so that each can be told apart
+   --  from an earlier one of the same file. It can not run out.
+
    type Gcode_Source (Kind : Gcode_Source_Kind := Internal_Source) is record
       case Kind is
          when Internal_Source =>
@@ -701,6 +711,8 @@ private
          when File_Source =>
             File_Name   : Virtual_String;
             Line_Number : File_Line_Count;
+            Run         : File_Run_ID;
+            --  The run of the file that the line is from, or 0 for a line that is only estimated.
       end case;
    end record;
 
@@ -974,6 +986,7 @@ private
         Parse_Machine_Control       => Parse_Machine_Control,
         Submit_Machine_Control      => Submit_Machine_Control,
         Submit_Print_Time_Estimate  => Submit_Print_Time_Estimate,
+        Forget_Replaced_File        => Forget_Replaced_File,
         Pause_Stepgen               => My_Step_Generator.Pause,
         Resume_Stepgen              => My_Step_Generator.Resume,
         Cancel_Gcode                => Cancel_Gcode,
@@ -1271,7 +1284,8 @@ private
       Final       : Boolean := False;
       Live_Scales : Boolean := True) return Extra_Block_Resetting_Data_Holders.Holder;
    --  Wrap block-end data with This's G-code source when it has one. The live scales apply to the block only if both
-   --  Live_Scales and This.Live_Scales say so, see Block_Uses_Live_Scales.
+   --  Live_Scales and This.Live_Scales say so, see Block_Uses_Live_Scales. For the estimating planner, also tell
+   --  Estimates.Note_Estimate_Flush about the block end that the data is for.
 
    procedure Flush_Final_Interactive_Command (This : Planner_Wrapper);
    --  Append the terminal full block for an interactively submitted command.

@@ -17,9 +17,9 @@
 --  SOFTWARE.
 --------------------------------------------------
 
+with Ada.Exceptions;
 with Ada.IO_Exceptions;
 with Ada.Strings.Unbounded;
-with Prunt.Mockable.Directories;
 with Prunt.Mockable.Text_IO.Unbounded_IO;
 with VSS.Strings.Conversions;
 
@@ -32,6 +32,12 @@ package body Prunt.Gcode_Queues is
       if Mockable.Text_IO.Is_Open (State.File) then
          Mockable.Text_IO.Close (State.File);
       end if;
+   exception
+      when Ada.IO_Exceptions.Device_Error =>
+         --  The system could not close the file. Nothing was written to it, so nothing is lost, while an exception
+         --  here would escape a reader's finalization or the queue's Get_Next_Line, which ends a file that could not
+         --  be read by closing it.
+         null;
    end Close_File;
 
    procedure Open (Reader : in out Line_Reader; Name : Virtual_String) is
@@ -46,13 +52,26 @@ package body Prunt.Gcode_Queues is
       State.Set (New_State'Access);
       Mockable.Text_IO.Open (State.Get.File, Mockable.Text_IO.In_File, UTF_8_Name, Form => "shared=no");
       begin
-         State.Get.Total_Size := Mockable.Directories.Size (UTF_8_Name);
+         --  The size of the file that was opened, which the name may no longer name.
+         State.Get.Total_Size := Mockable.Text_IO.Size (State.Get.File);
       exception
          when Ada.IO_Exceptions.Name_Error | Ada.IO_Exceptions.Use_Error | Ada.IO_Exceptions.Device_Error =>
             State.Get.Total_Size := 0;
       end;
       Reader.State := State;
    end Open;
+
+   procedure Open_Again (Reader : in out Line_Reader; Source : Line_Reader) is
+      function New_State return Reader_State
+      is (others => <>);
+
+      State : Reader_State_Pointers.Ref;
+   begin
+      State.Set (New_State'Access);
+      Mockable.Text_IO.Open_Again (State.Get.File, Source.State.Get.File, Form => "shared=no");
+      State.Get.Total_Size := Source.State.Get.Total_Size;
+      Reader.State := State;
+   end Open_Again;
 
    procedure Close (Reader : in out Line_Reader) is
    begin
@@ -62,16 +81,52 @@ package body Prunt.Gcode_Queues is
    function Is_Open (Reader : Line_Reader) return Boolean
    is (not Reader.State.Is_Null);
 
-   function End_Of_File (Reader : Line_Reader) return Boolean
-   is (Mockable.Text_IO.End_Of_File (Reader.State.Get.File));
+   procedure Raise_Device_Failure (Occurrence : Ada.Exceptions.Exception_Occurrence)
+   with No_Return;
+   --  Raise Line_Read_Error for the Device_Error Occurrence.
+
+   procedure Raise_Device_Failure (Occurrence : Ada.Exceptions.Exception_Occurrence) is
+      Detail : constant String := Ada.Exceptions.Exception_Message (Occurrence);
+   begin
+      if Detail = "" then
+         raise Line_Read_Error with "the file could not be read";
+      else
+         raise Line_Read_Error with "the file could not be read: " & Detail;
+      end if;
+   end Raise_Device_Failure;
+
+   function End_Of_File (Reader : Line_Reader) return Boolean is
+   begin
+      return Mockable.Text_IO.End_Of_File (Reader.State.Get.File);
+   exception
+      when E : Ada.IO_Exceptions.Device_Error =>
+         Raise_Device_Failure (E);
+   end End_Of_File;
 
    procedure Read_Line (Reader : in out Line_Reader; Line : out Virtual_String) is
       State : constant Reader_State_Pointers.Reference_Type := Reader.State.Get;
-      Text  : constant Ada.Strings.Unbounded.Unbounded_String := Mockable.Text_IO.Unbounded_IO.Get_Line (State.File);
+      Text  : Ada.Strings.Unbounded.Unbounded_String;
    begin
       State.Line := @ + 1;
+      begin
+         Text := Mockable.Text_IO.Unbounded_IO.Get_Line (State.File);
+      exception
+         when E : Ada.IO_Exceptions.Device_Error =>
+            Raise_Device_Failure (E);
+      end;
       State.Bytes := @ + Long_Long_Integer (Ada.Strings.Unbounded.Length (Text)) + 1;
-      Line := Conversions.To_Virtual_String (Text);
+      if State.Total_Size > 0 then
+         --  Text_IO does not say whether the last line had a terminator.
+         State.Bytes := Long_Long_Integer'Min (State.Bytes, State.Total_Size);
+      end if;
+
+      begin
+         Line := Conversions.To_Virtual_String (Text);
+      exception
+         when Constraint_Error =>
+            --  VSS raises this for ill-formed UTF-8, in every build profile.
+            raise Line_Read_Error with "the line is not valid UTF-8";
+      end;
    end Read_Line;
 
    function Line_Number (Reader : Line_Reader) return File_Line_Count
@@ -108,6 +163,7 @@ package body Prunt.Gcode_Queues is
            not Claimed
            and then not Item_In_Flight
            and then not Is_Open (Current_File)
+           and then not File_Starting
            and then Current_Command = ""
            and then not Control_Pending
            and then not Is_Open (Pending_Estimate);
@@ -128,14 +184,16 @@ package body Prunt.Gcode_Queues is
          return Current_Claim;
       end Claim_Reason;
 
-      procedure Try_Set_File (File_Name : Virtual_String; Succeeded : out Boolean) is
+      procedure Try_Set_File
+        (File_Name : Virtual_String; File_Running : not null access function return Boolean; Succeeded : out Boolean)
+      is
       begin
-         if Claimed or else Is_Open (Current_File) then
+         if Claimed or else Is_Open (Current_File) or else File_Starting or else File_Running.all then
             Succeeded := False;
          else
             begin
-               Current_File_Name := File_Name;
                Open (Current_File, File_Name);
+               Current_File_Name := File_Name;
                Succeeded := True;
             exception
                --  Expected filesystem failures are ordinary failed opens. Let unexpected exceptions propagate.
@@ -146,7 +204,8 @@ package body Prunt.Gcode_Queues is
             if Succeeded then
                Close (Estimate_Reader);
                begin
-                  Open (Estimate_Reader, File_Name);
+                  --  From the open file rather than by name, as an upload can replace the file at any time.
+                  Open_Again (Estimate_Reader, Current_File);
                exception
                   when Ada.IO_Exceptions.Name_Error | Ada.IO_Exceptions.Use_Error | Ada.IO_Exceptions.Device_Error =>
                      --  The reader stays closed, so there is no estimate reader.
@@ -161,6 +220,7 @@ package body Prunt.Gcode_Queues is
          Succeeded := False;
          if Claimed
            or else Is_Open (Current_File)
+           or else File_Starting
            or else Current_Command /= ""
            or else Control_Pending
            or else Is_Open (Pending_Estimate)
@@ -179,6 +239,14 @@ package body Prunt.Gcode_Queues is
          Succeeded := True;
       end Try_Set_Estimate;
 
+      procedure Drop_Estimate (File_Name : Virtual_String) is
+      begin
+         --  Take_Pending_Estimate leaves its reader closed if Get_Next_Line has returned the estimate's item.
+         if Is_Open (Pending_Estimate) and then Estimate_Name = File_Name then
+            Close (Pending_Estimate);
+         end if;
+      end Drop_Estimate;
+
       procedure Take_Pending_Estimate (Reader : in out Line_Reader) is
       begin
          if Estimate_Announced then
@@ -192,6 +260,7 @@ package body Prunt.Gcode_Queues is
       procedure Take_Estimate_Reader (Reader : in out Line_Reader) is
       begin
          Move (Source => Started_Reader, Target => Reader);
+         File_Starting := False;
       end Take_Estimate_Reader;
 
       procedure Close_Current_File is
@@ -221,6 +290,7 @@ package body Prunt.Gcode_Queues is
       begin
          Close_Current_File;
          Close (Started_Reader);
+         File_Starting := False;
       end Cancel_File;
 
       procedure Try_Set_Command (Command : Virtual_String; Command_ID : Gcode_Command_ID; Succeeded : out Boolean) is
@@ -249,7 +319,7 @@ package body Prunt.Gcode_Queues is
             Result := Machine_Control.Queue_Claimed;
          elsif Control_Pending or else Current_Command /= "" then
             Result := Machine_Control.Control_Busy;
-         elsif Is_Open (Current_File) then
+         elsif Is_Open (Current_File) or else File_Starting then
             Result := Machine_Control.Gcode_Busy;
          else
             Pending_Control := Request;
@@ -309,7 +379,11 @@ package body Prunt.Gcode_Queues is
             --  It was queued while nothing else was, so whatever is queued now came after it.
             Line := "";
             Source :=
-              (Kind => Estimate_Item, Generation => Cancellation_Count, File_Name => Estimate_Name, Line_Number => 0);
+              (Kind         => Estimate_Item,
+               Generation   => Cancellation_Count,
+               File_Name    => Estimate_Name,
+               Line_Number  => 0,
+               Read_Failure => "");
             End_Of_Item := True;
             Stopped := False;
             Estimate_Announced := True;
@@ -329,25 +403,44 @@ package body Prunt.Gcode_Queues is
             --  The file is closed once its last line is read, so it is only at its end here if it has no lines. GNAT
             --  also counts a file holding just a line terminator as having none. Such a file still ends, with an empty
             --  line 0, so that the consumer sees it start and finish.
-            if End_Of_File (Current_File) then
-               Line := "";
-               End_Of_Item := True;
-            else
-               Read_Line (Current_File, Line);
-               End_Of_Item := End_Of_File (Current_File);
-            end if;
+            declare
+               Read_Failure : Virtual_String;
+               Failed_Line  : File_Line_Count := Line_Number (Current_File) + 1;
+               --  The line that could not be read, if one could not: the next one, unless one was read before the
+               --  file could not be read past it.
+            begin
+               begin
+                  if End_Of_File (Current_File) then
+                     Line := "";
+                     End_Of_Item := True;
+                  else
+                     Read_Line (Current_File, Line);
+                     Failed_Line := Line_Number (Current_File);
+                     End_Of_Item := End_Of_File (Current_File);
+                  end if;
+               exception
+                  when E : Line_Read_Error =>
+                     --  A file that can not be read ends here, so that the consumer can end it as it ends a file whose
+                     --  line is rejected, rather than having the exception stop the controller.
+                     Line := "";
+                     End_Of_Item := True;
+                     Read_Failure := Conversions.To_Virtual_String (Ada.Exceptions.Exception_Message (E));
+               end;
 
-            Source :=
-              (Kind        => File_Item,
-               Generation  => Cancellation_Count,
-               File_Name   => Current_File_Name,
-               Line_Number => Line_Number (Current_File));
+               Source :=
+                 (Kind         => File_Item,
+                  Generation   => Cancellation_Count,
+                  File_Name    => Current_File_Name,
+                  Line_Number  => (if Read_Failure.Is_Empty then Line_Number (Current_File) else Failed_Line),
+                  Read_Failure => Read_Failure);
+            end;
             Stopped := False;
 
             if Source.Line_Number <= 1 then
-               --  Hand the estimate reader over with the first line, as the file may end with it and another file may
-               --  be set before the consumer takes the reader.
+               --  Hand the estimate reader over with the first line, as the file may end with it, and keep another
+               --  file from being set until the consumer has taken the reader.
                Move (Source => Estimate_Reader, Target => Started_Reader);
+               File_Starting := True;
             end if;
 
             if End_Of_Item then

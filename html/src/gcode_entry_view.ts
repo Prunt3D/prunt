@@ -43,7 +43,9 @@ type EntryState = {
     usedArguments: Set<string>;
 };
 
-type CommandCardState = 'Submitting' | 'Queued' | 'Running' | 'Completed' | 'Cancelled' | 'Failed';
+// Lost is a command that had not ended when the connection dropped. The server does not replay updates sent while the
+// page was disconnected, so it may have ended then, and nothing would say so.
+type CommandCardState = 'Submitting' | 'Queued' | 'Running' | 'Lost' | 'Completed' | 'Cancelled' | 'Failed';
 
 type HistoryEntry = {
     localId: number;
@@ -52,6 +54,9 @@ type HistoryEntry = {
     state: CommandCardState;
     outputs: string[];
     failureMessage?: string;
+    // Whether updates for this command may have been sent while the page was disconnected. It stays set when a later
+    // update arrives, as the output may still be incomplete.
+    updatesMissed: boolean;
 };
 
 const MAX_COMMAND_CANDIDATES = 8;
@@ -69,7 +74,9 @@ let popupShouldBeVisible = false;
 let commandHistory: HistoryEntry[] = [];
 let nextLocalCommandId = 1;
 const commandsById = new Map<string, HistoryEntry>();
-const unmatchedCommandUpdates = new Map<string, GcodeCommandUpdate[]>();
+// Updates for an ID that no reply has carried yet, each with the connection it arrived on.
+type BufferedCommandUpdate = GcodeCommandUpdate & { connection: number | null };
+const unmatchedCommandUpdates = new Map<string, BufferedCommandUpdate[]>();
 
 export function initGcodeEntryView() {
     const input = document.getElementById('gcode-entry-input') as HTMLInputElement | null;
@@ -94,12 +101,16 @@ export function initGcodeEntryView() {
             localId: nextLocalCommandId++,
             command,
             state: 'Submitting',
-            outputs: []
+            outputs: [],
+            updatesMissed: false
         };
         commandHistory = [...commandHistory, entry];
         input.value = '';
         render();
 
+        // The command's updates can only be sent once the server has accepted it, so none were missed if the same
+        // connection stayed open from now until the reply arrives. The disconnected handler covers the time after.
+        const connection = wsClient.currentConnection();
         try {
             const submission = await runCommand(command);
             entry.commandId = submission.ID;
@@ -108,8 +119,16 @@ export function initGcodeEntryView() {
 
             const bufferedUpdates = unmatchedCommandUpdates.get(submission.ID) || [];
             unmatchedCommandUpdates.delete(submission.ID);
+            // Each change of connection is taken as lost where it happened among the updates, so an update that came
+            // after it still shows the command running, and a final update still says that output may be missing.
+            let lastConnection = connection;
             for (const update of bufferedUpdates) {
+                if (update.connection !== lastConnection) markUpdatesMissed(entry);
+                lastConnection = update.connection;
                 applyCommandUpdate(entry, update);
+            }
+            if (lastConnection === null || wsClient.currentConnection() !== lastConnection) {
+                markUpdatesMissed(entry);
             }
             render();
         } catch (error) {
@@ -163,6 +182,18 @@ export function initGcodeEntryView() {
             bufferUnmatchedCommandUpdate(update);
         }
     });
+    // A command still being submitted is checked when the reply arrives, as it has no ID to match updates to yet.
+    // This also runs after each failed reconnection attempt, when the commands it marks are already Lost.
+    wsClient.on('disconnected', () => {
+        let changed = false;
+        for (const entry of commandHistory) {
+            if (entry.state === 'Queued' || entry.state === 'Running') {
+                markUpdatesMissed(entry);
+                changed = true;
+            }
+        }
+        if (changed) renderHistory(history);
+    });
     render();
     void loadSchema(render);
 }
@@ -174,13 +205,27 @@ function isGcodeCommandUpdate(value: GcodeCommandUpdate): boolean {
         && (value.Message === undefined || typeof value.Message === 'string');
 }
 
+function commandHasEnded(entry: HistoryEntry): boolean {
+    return entry.state === 'Completed' || entry.state === 'Cancelled' || entry.state === 'Failed';
+}
+
+function markUpdatesMissed(entry: HistoryEntry) {
+    if (commandHasEnded(entry)) return;
+
+    entry.updatesMissed = true;
+    entry.state = 'Lost';
+}
+
+// A Lost command still takes updates, as one still running when the page reconnects sends the rest of them.
 function applyCommandUpdate(entry: HistoryEntry, update: GcodeCommandUpdate) {
-    if (entry.state === 'Completed' || entry.state === 'Cancelled' || entry.state === 'Failed') {
+    if (commandHasEnded(entry)) {
         return;
     }
 
     if (update.Kind === 'Output') {
         entry.outputs.push(update.Message || '');
+        // The server only sends output after a command's Running update and before it ends.
+        if (entry.state === 'Lost') entry.state = 'Running';
         return;
     }
 
@@ -197,7 +242,7 @@ function bufferUnmatchedCommandUpdate(update: GcodeCommandUpdate) {
         updates = [];
         unmatchedCommandUpdates.set(update.ID, updates);
     }
-    updates.push(update);
+    updates.push({ ...update, connection: wsClient.currentConnection() });
 }
 
 function evictUnmatchedCommandUpdatesIfNeeded() {
@@ -434,6 +479,15 @@ function renderHistory(history: HTMLElement) {
             card.appendChild(output);
         }
 
+        if (entry.updatesMissed) {
+            const note = document.createElement('p');
+            note.className = 'gcode-entry-command-note';
+            note.textContent = entry.state === 'Lost'
+                ? t('ui.gcodeEntry.lostNote', 'The connection dropped before this command ended, so its result is unknown.')
+                : t('ui.gcodeEntry.updatesMissedNote', 'The connection dropped before this command ended, so some of its output may be missing.');
+            card.appendChild(note);
+        }
+
         if (entry.failureMessage) {
             const failure = document.createElement('pre');
             failure.className = 'gcode-entry-command-failure';
@@ -457,6 +511,8 @@ function commandStateLabel(state: CommandCardState): string {
             return t('ui.gcodeEntry.queued', 'Queued');
         case 'Running':
             return t('ui.gcodeEntry.running', 'Running');
+        case 'Lost':
+            return t('ui.gcodeEntry.lost', 'Connection lost');
         case 'Completed':
             return t('ui.gcodeEntry.completed', 'Completed');
         case 'Cancelled':

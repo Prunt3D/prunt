@@ -1,0 +1,19 @@
+{
+  "description": "Run a file, then estimate the same moves followed by M81 P, which turns the smart plug off and shuts the controller down before anything after it runs. The estimate accepts M81 P and ends there, so neither the long dwell nor the move after it count, and it matches the time that the moves took when they ran.",
+  "config": {},
+  "actions": [
+    { "kind": "submit_gcode", "command": "G28" },
+    { "kind": "wait_idle", "timeout_s": 5.0 },
+    { "kind": "submit_gcode_file", "commands": ["G1 X10 Y10 F3000", "G1 X40 Y10", "G1 X0 Y0"] },
+    { "kind": "wait_idle", "timeout_s": 30.0 },
+    {
+      "kind": "estimate_gcode_file",
+      "commands": ["G1 X10 Y10 F3000", "G1 X40 Y10", "G1 X0 Y0", "M81 P", "G4 P100000", "G1 X100 Y100"]
+    }
+  ],
+  "expect": {
+    "final_position": { "X": 0.0, "Y": 0.0, "Z": 0.0, "E": 0.0 },
+    "position_tolerance": 0.05,
+    "estimate": { "manual_time_matches_samples_within": 0.005, "unknown_waits": 0, "problem_line": 0 }
+  }
+}

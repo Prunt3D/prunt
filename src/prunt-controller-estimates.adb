@@ -51,9 +51,9 @@ package body Estimates is
    function Seconds_Since_Epoch return Time
    is (Dimensionless (Ada.Real_Time.To_Duration (Ada.Real_Time."-" (Ada.Real_Time.Clock, Clock_Epoch))) * s);
 
-   type Tracking_Generation is range 0 .. 2**62;
-   --  Numbers the files whose progress is tracked, so that an estimate is only given the progress of its own file. It
-   --  can not run out.
+   subtype Tracking_Generation is File_Run_ID;
+   --  Numbers the files whose progress is tracked, so that an estimate is only given the progress of its own file and
+   --  a block end is only counted for the run of the file that it comes from.
 
    type Tracking_State is (Not_Tracking, Running, Ended);
    --  Ended: the G-code processor has dispatched the last line of the file, which may not have run yet.
@@ -107,6 +107,7 @@ package body Estimates is
       Move_Limits   : Motion_Planner.Motion_Limits;
       Homed         : Homed_Axis_Array;
       Motor_Map     : Transforms.Motor_Position_Map;
+      Transform     : Transforms.Kinematic_Transform;
       States        : Module_State_Maps.Map;
       Module_Config : Config_Pointers.Ref;
    end record;
@@ -126,10 +127,16 @@ package body Estimates is
    with Atomic;
    Reading_Line   : File_Line_Count := 0
    with Atomic;
-   --  The line Producer is dispatching, for corners it has queued but not yet recorded.
+   --  The line Producer is dispatching, for reports of problems that no corner places.
    Pass_Failed    : Boolean := False
    with Atomic;
    --  Consumer stopped timing the pass because planning failed or it raised.
+   Run_Ended      : Boolean := False
+   with Atomic;
+   --  A line of the pass has queued a block end that ends the controller's run, see Note_Estimate_Flush.
+
+   Estimate_Transform : Transforms.Kinematic_Transform;
+   --  The kinematic transform of the estimate in progress. Only Producer's task uses it, see Kinematic_Transform.
 
    protected Config_Holder is
       procedure Set (Item : Config_Pointers.Ref);
@@ -166,11 +173,19 @@ package body Estimates is
 
       entry Wait_For_Stop;
       --  Wait until the estimate in progress is cancelled. Producer calls this between passes.
+
+      procedure Drop_File
+        (File_Name : Virtual_String; Keep : Tracking_Generation; Dropped : in out Request_Pointers.Ref);
+      --  Drop the pending request and cancel the estimate in progress if they are of File_Name, unless they are of
+      --  file Keep. Dropped is left with a pending request that was dropped, for the caller to release.
    private
       Pending        : Request_Pointers.Ref;
       Planner_Active : Boolean := False;
       Stopping       : Boolean := False;
       --  The same as Stop_Requested, which a barrier can not see.
+      Current_Name   : Virtual_String;
+      Current_File   : Tracking_Generation := 0;
+      --  The request that Next last started.
    end Requests;
 
    protected body Requests is
@@ -187,6 +202,8 @@ package body Estimates is
       entry Next (Item : out Request_Pointers.Ref) when not Pending.Is_Null is
       begin
          Item := Pending;
+         Current_Name := Pending.Get.Element.File_Name;
+         Current_File := Pending.Get.Element.Generation;
          Pending := Request_Pointers.Null_Ref;
          Stop_Requested := False;
          Stopping := False;
@@ -211,6 +228,24 @@ package body Estimates is
       begin
          null;
       end Wait_For_Stop;
+
+      procedure Drop_File
+        (File_Name : Virtual_String; Keep : Tracking_Generation; Dropped : in out Request_Pointers.Ref) is
+      begin
+         if not Pending.Is_Null
+           and then Pending.Get.Element.File_Name = File_Name
+           and then Pending.Get.Element.Generation /= Keep
+         then
+            Dropped := Pending;
+            Pending := Request_Pointers.Null_Ref;
+         end if;
+         if Current_Name = File_Name and then Current_File /= Keep then
+            --  Producer may have finished it, which leaves this until the next request, as Next clears it.
+            Stop_Requested := True;
+            Stopping := True;
+            Release_Producer;
+         end if;
+      end Drop_File;
    end Requests;
 
    protected Registry is
@@ -349,34 +384,45 @@ package body Estimates is
    --  planner's input queue, so it does not fill. If it did, a line's time would be counted under a later line.
 
    protected Corner_Lines is
+      procedure Start_Line (Line : File_Line_Count);
+      --  Record that Producer is dispatching Line, so that the corners it queues come from Line until it records them.
+
       procedure Record_Line (Corner : Planner_Corner_ID; Line : File_Line_Count);
       --  Record that the corners queued since the last call, up to Corner, come from Line.
 
-      procedure Line_Of (Corner : Planner_Corner_ID; Line : out File_Line_Count; Found : out Boolean);
-      --  Return the line of Corner and forget the entries before it. Corners must not decrease between calls.
+      procedure Line_Of (Corner : Planner_Corner_ID; Line : out File_Line_Count);
+      --  Return the line of Corner and forget the entries before it. Corners must not decrease between calls. A corner
+      --  that has not been recorded comes from the line being dispatched, which is read in the same action, as
+      --  Producer may otherwise record the corner and start the next line in between.
 
       procedure Clear;
    private
       Entries : Line_Rings.Ring (Corner_Line_Capacity);
+      Reading : File_Line_Count := 0;
    end Corner_Lines;
    --  The lines of the corners of My_Estimating_Motion_Planner that Consumer has not timed.
 
    protected body Corner_Lines is
+      procedure Start_Line (Line : File_Line_Count) is
+      begin
+         Reading := Line;
+      end Start_Line;
+
       procedure Record_Line (Corner : Planner_Corner_ID; Line : File_Line_Count) is
       begin
          Line_Rings.Append (Entries, (Corner => Corner, Line => Line));
       end Record_Line;
 
-      procedure Line_Of (Corner : Planner_Corner_ID; Line : out File_Line_Count; Found : out Boolean) is
+      procedure Line_Of (Corner : Planner_Corner_ID; Line : out File_Line_Count) is
       begin
          Line_Rings.Drop_Before (Entries, Corner);
-         Found := Line_Rings.Length (Entries) > 0;
-         Line := (if Found then Line_Rings.Element (Entries, 1).Line else 0);
+         Line := (if Line_Rings.Length (Entries) > 0 then Line_Rings.Element (Entries, 1).Line else Reading);
       end Line_Of;
 
       procedure Clear is
       begin
          Line_Rings.Clear (Entries);
+         Reading := 0;
       end Clear;
    end Corner_Lines;
 
@@ -397,12 +443,13 @@ package body Estimates is
       procedure Stop;
       --  Stop tracking the file.
 
-      procedure Detach (Generation : out Tracking_Generation);
-      --  Stop tracking the file and number an estimate whose file will not run.
+      procedure Detach (Generation : out Tracking_Generation; Detached : out Boolean);
+      --  Stop tracking the file and number an estimate whose file will not run, unless the hardware has not executed
+      --  all of the file's motion, when Detached is False and the file is still tracked.
 
-      procedure Note_Block_End (File_Name : Virtual_String; Line : File_Line_Count; After_Command : Command_Index);
-      --  Record that the step generator has reached the block end of Line of File_Name, which starts once the hardware
-      --  has executed After_Command.
+      procedure Note_Block_End (Run : File_Run_ID; Line : File_Line_Count; After_Command : Command_Index);
+      --  Record that the step generator has reached the block end of Line of the file that Start numbered Run, which
+      --  starts once the hardware has executed After_Command.
 
       procedure Locate (Report : out Live_Report);
       --  Return how far the file has got.
@@ -412,6 +459,9 @@ package body Estimates is
 
       function Position_Of (Corner : Planner_Corner_ID) return Line_Position;
       --  Return the position in the file of a corner that has not been released.
+
+      function Is_Finished return Boolean;
+      --  Return whether the file has ended and the hardware has executed its last corner.
 
       Marks      : Line_Rings.Ring (Line_Mark_Capacity);
       --  The lines of the primary planner's corners. The floor is the last released mark, or Base and line 0.
@@ -484,6 +534,9 @@ package body Estimates is
          end if;
       end Position_Of;
 
+      function Is_Finished return Boolean
+      is (State = Ended and then (Line_Rings.Length (Marks) = 0 or else Line_Rings.Last_Corner (Marks) <= Reached));
+
       procedure Start (Base : Planner_Corner_ID; File_Name : Virtual_String; Generation : out Tracking_Generation) is
       begin
          File := File_Name;
@@ -520,17 +573,24 @@ package body Estimates is
          Line_Rings.Clear (Marks);
       end Stop;
 
-      procedure Detach (Generation : out Tracking_Generation) is
+      procedure Detach (Generation : out Tracking_Generation; Detached : out Boolean) is
       begin
-         Tracker.Generation := @ + 1;
-         Generation := Tracker.Generation;
-         State := Not_Tracking;
-         Line_Rings.Clear (Marks);
+         Release;
+         Detached := State = Not_Tracking or else Is_Finished;
+         if Detached then
+            Tracker.Generation := @ + 1;
+            Generation := Tracker.Generation;
+            State := Not_Tracking;
+            Line_Rings.Clear (Marks);
+         else
+            Generation := Tracker.Generation;
+         end if;
       end Detach;
 
-      procedure Note_Block_End (File_Name : Virtual_String; Line : File_Line_Count; After_Command : Command_Index) is
+      procedure Note_Block_End (Run : File_Run_ID; Line : File_Line_Count; After_Command : Command_Index) is
       begin
-         if State /= Not_Tracking and then File_Name = File then
+         --  A file run again as soon as its last line is dispatched starts before its last run's block ends do.
+         if State /= Not_Tracking and then Run = Generation then
             Release;
             Pending_End := Line;
             Pending_Command := After_Command;
@@ -545,8 +605,7 @@ package body Estimates is
            (Generation => Generation,
             File_Name  => File,
             State      => State,
-            Finished   =>
-              State = Ended and then (Line_Rings.Length (Marks) = 0 or else Line_Rings.Last_Corner (Marks) <= Reached),
+            Finished   => Is_Finished,
             Reached    => Reached,
             Current    => Position_Of (Reached),
             Next       => Position_Of (Reached + 1),
@@ -611,6 +670,10 @@ package body Estimates is
 
       procedure Forget (For_File : Tracking_Generation);
       --  Drop the estimate, because For_File has started without one.
+
+      procedure Forget_File (File_Name : Virtual_String; Keep : Tracking_Generation);
+      --  Drop the estimate if it is of File_Name, unless it is the estimate of file Keep. Later calls about the
+      --  dropped estimate's file do nothing.
 
       procedure Add_Time (Line : File_Line_Count; Amount : Time);
       procedure Add_Stop
@@ -699,6 +762,16 @@ package body Estimates is
          Generation := For_File;
          Print_Time_Estimates.Reset (Display);
       end Forget;
+
+      procedure Forget_File (File_Name : Virtual_String; Keep : Tracking_Generation) is
+      begin
+         if Phase /= No_Estimate and then File = File_Name and then Generation /= Keep then
+            Phase := No_Estimate;
+            --  No file has this number, as Tracker numbers them from 1.
+            Generation := 0;
+            Print_Time_Estimates.Reset (Display);
+         end if;
+      end Forget_File;
 
       procedure Begin_Refinement is
       begin
@@ -985,11 +1058,10 @@ package body Estimates is
    --  Return the line that queued Corner.
 
    function Line_Of_Corner (Corner : Planner_Corner_ID) return File_Line_Count is
-      Line  : File_Line_Count;
-      Found : Boolean;
+      Line : File_Line_Count;
    begin
-      Corner_Lines.Line_Of (Corner, Line, Found);
-      return (if Found then Line else Reading_Line);
+      Corner_Lines.Line_Of (Corner, Line);
+      return Line;
    end Line_Of_Corner;
 
    Block_Boundary_Reason : constant Virtual_String := "Stopping between planner blocks";
@@ -1286,7 +1358,9 @@ package body Estimates is
       Executed := 0;
       Reading_Line := 0;
       Pass_Failed := False;
+      Run_Ended := False;
       Corner_Lines.Clear;
+      Estimate_Transform := Item.Transform;
 
       Estimate_Planner_State.Reset;
       Estimate_Planner_State.Set_Last_Position (Item.Start);
@@ -1323,16 +1397,40 @@ package body Estimates is
       Pass_Started := True;
 
       Gcode_Queues.Rewind (Reader);
-      while not (Stop_Requested or else Pass_Failed or else Problem) and then not Gcode_Queues.End_Of_File (Reader)
-      loop
-         My_Estimating_Motion_Planner.Wait_For_Input_Space;
-         Gcode_Queues.Read_Line (Reader, Text);
-         Reading_Line := Gcode_Queues.Line_Number (Reader);
-         Planner.Source := (Kind => File_Source, File_Name => Item.File_Name, Line_Number => Reading_Line);
-         Dispatch_Line (Instances, Text, Planner, Problem);
-         Record_Corners (Reading_Line);
-         Store.Set_Bytes_Read (Gcode_Queues.Bytes_Read (Reader));
-      end loop;
+      Read_Lines : while not (Stop_Requested or else Pass_Failed or else Problem or else Run_Ended) loop
+         declare
+            Failed_Line : File_Line_Count := Gcode_Queues.Line_Number (Reader) + 1;
+            --  The line that could not be read, if one could not, as the G-code queue numbers it.
+            At_End      : Boolean := True;
+         begin
+            begin
+               exit Read_Lines when Gcode_Queues.End_Of_File (Reader);
+               My_Estimating_Motion_Planner.Wait_For_Input_Space;
+               Gcode_Queues.Read_Line (Reader, Text);
+               Failed_Line := Gcode_Queues.Line_Number (Reader);
+               --  The G-code queue looks ahead before it hands a line over, and drops it if the file can not be read
+               --  past it.
+               At_End := Gcode_Queues.End_Of_File (Reader);
+            exception
+               when E : Gcode_Queues.Line_Read_Error =>
+                  --  The G-code processor ends the file at the same line.
+                  Store.Report_Problem
+                    (Failed_Line,
+                     "This line could not be read, which ends the file: "
+                     & Conversions.To_Virtual_String (Ada.Exceptions.Exception_Message (E)));
+                  Problem := True;
+                  exit Read_Lines;
+            end;
+            Reading_Line := Gcode_Queues.Line_Number (Reader);
+            Corner_Lines.Start_Line (Reading_Line);
+            Planner.Source :=
+              (Kind => File_Source, File_Name => Item.File_Name, Line_Number => Reading_Line, Run => 0);
+            Dispatch_Line (Instances, Text, Planner, Problem);
+            Record_Corners (Reading_Line);
+            Store.Set_Bytes_Read (Gcode_Queues.Bytes_Read (Reader));
+            exit Read_Lines when At_End;
+         end;
+      end loop Read_Lines;
 
       if not (Stop_Requested or else Pass_Failed) then
          --  End the last block as the G-code processor does at the end of a file, or after a line that ends it.
@@ -1463,6 +1561,7 @@ package body Estimates is
           Move_Limits   => My_Motion_Planner.Get_Move_Limits,
           Homed         => Primary_Planner_State.Get_Homed_Axes,
           Motor_Map     => Transforms.Transform_Linear_Map (Current_Kinematic_Transform),
+          Transform     => Current_Kinematic_Transform,
           States        => Module_State_Maps.Empty_Map,
           Module_Config => Config_Holder.Get);
 
@@ -1502,25 +1601,34 @@ package body Estimates is
             & Conversions.To_Virtual_String (Ada.Exceptions.Exception_Information (E)));
    end Submit;
 
-   procedure Start_For_File (File_Name : Virtual_String; Live_Instances : Module_Instance_Maps.Map) is
-      Reader     : Gcode_Queues.Line_Reader;
-      Generation : Tracking_Generation;
+   procedure Start_For_File
+     (File_Name : Virtual_String; Live_Instances : Module_Instance_Maps.Map; Run : out File_Run_ID)
+   is
+      Reader : Gcode_Queues.Line_Reader;
    begin
       --  The file's progress is tracked even if it can not be estimated, as it is what status reports show.
-      Tracker.Start (My_Motion_Planner.Get_Last_Assigned_Corner_ID, File_Name, Generation);
+      Tracker.Start (My_Motion_Planner.Get_Last_Assigned_Corner_ID, File_Name, Run);
       My_Gcode_Queue.Take_Estimate_Reader (Reader);
       --  Submit either takes Reader, leaving it closed, or drops the estimate, so Reader is not read again.
       pragma Warnings (Off, "*modified by call, but value might not be referenced");
-      Submit (File_Name, Reader, Generation, Live_Instances);
+      Submit (File_Name, Reader, Run, Live_Instances);
       pragma Warnings (On, "*modified by call, but value might not be referenced");
    end Start_For_File;
 
    procedure Start_For_Idle_File (File_Name : Virtual_String; Live_Instances : Module_Instance_Maps.Map) is
       Reader     : Gcode_Queues.Line_Reader;
       Generation : Tracking_Generation;
+      Detached   : Boolean;
    begin
-      Tracker.Detach (Generation);
       My_Gcode_Queue.Take_Pending_Estimate (Reader);
+      Tracker.Detach (Generation, Detached);
+      if not Detached then
+         --  The request came as a file's last line left the queue, before the file was tracked, so the queue did not
+         --  see the file and the controller did not see it run. Keep the file's estimate and progress, and close
+         --  Reader, which drops the request.
+         My_Logger.Log ("Did not estimate " & File_Name & ", as a file is running.");
+         return;
+      end if;
       --  Submit either takes Reader, leaving it closed, or drops the estimate, so Reader is not read again.
       pragma Warnings (Off, "*modified by call, but value might not be referenced");
       Submit (File_Name, Reader, Generation, Live_Instances);
@@ -1542,10 +1650,20 @@ package body Estimates is
       Tracker.Record_Line (Line, My_Motion_Planner.Get_Last_Assigned_Corner_ID, File_Ended);
    end Track_Line;
 
-   procedure Note_Block_End (File_Name : Virtual_String; Line : File_Line_Count; After_Command : Command_Index) is
+   procedure Note_Block_End (Run : File_Run_ID; Line : File_Line_Count; After_Command : Command_Index) is
    begin
-      Tracker.Note_Block_End (File_Name, Line, After_Command);
+      Tracker.Note_Block_End (Run, Line, After_Command);
    end Note_Block_End;
+
+   procedure Note_Estimate_Flush (Data : Extra_Block_Resetting_Data'Class) is
+   begin
+      if Data.Describe_Block_End.Ends_Run then
+         Run_Ended := True;
+      end if;
+   end Note_Estimate_Flush;
+
+   function Kinematic_Transform return Transforms.Kinematic_Transform
+   is (Estimate_Transform);
 
    procedure Stop is
       Dropped : Request_Pointers.Ref;
@@ -1581,6 +1699,22 @@ package body Estimates is
 
    function Summary return Virtual_String
    is (Print_Time_Estimates.Summary (Status));
+
+   procedure Forget_File (File_Name : Virtual_String) is
+      Live    : Live_Report;
+      Keep    : Tracking_Generation := 0;
+      Dropped : Request_Pointers.Ref;
+      --  Released, closing its file, on return.
+   begin
+      My_Gcode_Queue.Drop_Estimate (File_Name);
+      Tracker.Locate (Live);
+      if Live.State /= Not_Tracking and then not Live.Finished then
+         --  It runs from the file that was there, which its estimate describes.
+         Keep := Live.Generation;
+      end if;
+      Requests.Drop_File (File_Name, Keep, Dropped);
+      Store.Forget_File (File_Name, Keep);
+   end Forget_File;
 
    procedure Running_File (File_Name : out Virtual_String; Line : out File_Line_Count; Running : out Boolean) is
       Live : Live_Report;

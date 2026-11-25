@@ -166,6 +166,10 @@ package body Prunt.Integration_Test_Catalog is
        To_Unbounded_String ("integration_scenarios/estimate_motion_file.json")),
       (To_Unbounded_String ("integration.estimate_rejected_line"),
        To_Unbounded_String ("integration_scenarios/estimate_rejected_line.json")),
+      (To_Unbounded_String ("integration.file_invalid_utf8_line"),
+       To_Unbounded_String ("integration_scenarios/file_invalid_utf8_line.json")),
+      (To_Unbounded_String ("integration.file_refused_while_running"),
+       To_Unbounded_String ("integration_scenarios/file_refused_while_running.json")),
       (To_Unbounded_String ("integration.estimate_heater_wait"),
        To_Unbounded_String ("integration_scenarios/estimate_heater_wait.json")),
       (To_Unbounded_String ("integration.estimate_progress_refined"),
@@ -175,6 +179,11 @@ package body Prunt.Integration_Test_Catalog is
       (To_Unbounded_String ("integration.estimate_machine_name"),
        To_Unbounded_String ("integration_scenarios/estimate_machine_name.json")),
       (To_Unbounded_String ("integration.estimate_empty_file"),
+       To_Unbounded_String ("integration_scenarios/estimate_empty_file.json")),
+      (To_Unbounded_String ("integration.estimate_smart_plug_off"),
+       To_Unbounded_String ("integration_scenarios/estimate_smart_plug_off.json")),
+      (To_Unbounded_String ("integration.estimate_upload_replaced"),
+       To_Unbounded_String ("integration_scenarios/estimate_upload_replaced.json"))];
 
    procedure Check_Scenario_Files is
       use Ada.Directories;

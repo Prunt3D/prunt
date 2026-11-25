@@ -35,28 +35,40 @@ package Prunt.Gcode_Queues is
    --  shared, so this opens with shared=no, which also keeps the readers' positions apart. Raises the Text_IO
    --  exceptions of a failed open.
 
+   procedure Open_Again (Reader : in out Line_Reader; Source : Line_Reader)
+   with Pre => not Is_Open (Reader) and then Is_Open (Source);
+   --  Open Reader as a second reader of the file that Source has open, before its first line and with its own
+   --  position. It reads the file that Source opened, with the same size, even if the file's name has since been
+   --  given to another file, as an upload that replaces it does. Raises the Text_IO exceptions of a failed open.
+
    procedure Close (Reader : in out Line_Reader);
    --  Close the file, if one is open, and go back to line 0.
 
    function Is_Open (Reader : Line_Reader) return Boolean;
    --  Return whether a file is open.
 
+   Line_Read_Error : exception;
+   --  Raised when the file can not be read or a line is not valid UTF-8. The message says which, in lower case and
+   --  without a full stop, so that it can follow other text.
+
    function End_Of_File (Reader : Line_Reader) return Boolean
    with Pre => Is_Open (Reader);
-   --  Return whether every line has been read.
+   --  Return whether every line has been read. Raises Line_Read_Error if the file can not be read.
 
    procedure Read_Line (Reader : in out Line_Reader; Line : out Virtual_String)
    with Pre => Is_Open (Reader) and then not End_Of_File (Reader);
-   --  Read the next line, without its terminator.
+   --  Read the next line, without its terminator. Raises Line_Read_Error if the file can not be read or the line is
+   --  not valid UTF-8, after counting the line in Line_Number.
 
    function Line_Number (Reader : Line_Reader) return File_Line_Count;
-   --  Return the number of the last line read, or 0 before the first.
+   --  Return the number of the last line read, including one that Read_Line could not read, or 0 before the first.
 
    function Bytes_Read (Reader : Line_Reader) return Long_Long_Integer;
-   --  Return the bytes read so far, counting one for each line terminator.
+   --  Return the bytes read so far, counting one for each line terminator, which the last line may lack, but no more
+   --  than File_Size unless that is 0.
 
    function File_Size (Reader : Line_Reader) return Long_Long_Integer;
-   --  Return the size of the file when it was opened, or 0 if it could not be found.
+   --  Return the size of the file that was opened, when it was opened, or 0 if it could not be found.
 
    procedure Rewind (Reader : in out Line_Reader)
    with Pre => Is_Open (Reader);
@@ -85,9 +97,12 @@ package Prunt.Gcode_Queues is
             Command_ID : Gcode_Command_ID := 0;
 
          when File_Item | Estimate_Item =>
-            File_Name   : Virtual_String;
-            Line_Number : File_Line_Count := 0;
+            File_Name    : Virtual_String;
+            Line_Number  : File_Line_Count := 0;
             --  Always 0 for an Estimate_Item, and for the File_Item of a file with no lines.
+            Read_Failure : Virtual_String;
+            --  For a File_Item, why the line could not be read, as the message of Line_Read_Error, or empty if it was
+            --  read. Always empty for an Estimate_Item.
 
          when Control_Item =>
             Request_ID  : Gcode_Command_ID := 0;
@@ -102,11 +117,11 @@ package Prunt.Gcode_Queues is
    protected type Queue is
       procedure Try_Claim (Reason : Virtual_String; Succeeded : out Boolean);
       --  Reserve the queue for a producer other than the G-code consumer, such as a setup wizard. Succeeded is False
-      --  if the queue is already claimed, a file, command, control request or estimate is queued or running, or the
-      --  consumer has not called Finish_Item for the last item that Get_Next_Line returned. While the queue is
-      --  claimed, Try_Set_File, Try_Set_Command and Try_Set_Estimate fail, Try_Set_Control returns
-      --  Machine_Control.Queue_Claimed, and Claim_Reason returns Reason. A successful claim therefore leaves the
-      --  consumer with nothing to process until Release_Claim.
+      --  if the queue is already claimed, a file, command, control request or estimate is queued or running, a file
+      --  is starting (see Try_Set_File), or the consumer has not called Finish_Item for the last item that
+      --  Get_Next_Line returned. While the queue is claimed, Try_Set_File, Try_Set_Command and Try_Set_Estimate fail,
+      --  Try_Set_Control returns Machine_Control.Queue_Claimed, and Claim_Reason returns Reason. A successful claim
+      --  therefore leaves the consumer with nothing to process until Release_Claim.
 
       procedure Release_Claim;
       --  End the claim made by Try_Claim. Cancel_All does not end it.
@@ -114,21 +129,31 @@ package Prunt.Gcode_Queues is
       function Claim_Reason return Virtual_String;
       --  Return the reason given to Try_Claim while the queue is claimed, or an empty string.
 
-      procedure Try_Set_File (File_Name : Virtual_String; Succeeded : out Boolean);
-      --  Set the next file to run as soon as possible. Succeeded is set to False if a file is already enqueued or
-      --  running, if the queue is claimed, or if opening the file raises Name_Error, Use_Error, or Device_Error. Other
-      --  exceptions propagate.
-      --  The file is also opened a second time for Take_Estimate_Reader, in the same protected action, so that both
-      --  readers see the same file even if an upload replaces it later. A failure of that second open only means that
-      --  there is no estimate reader.
+      procedure Try_Set_File
+        (File_Name : Virtual_String; File_Running : not null access function return Boolean; Succeeded : out Boolean);
+      --  Set the next file to run as soon as possible. Succeeded is set to False if a file is already queued, being
+      --  read or starting, if File_Running returns True, if the queue is claimed, or if opening the file raises
+      --  Name_Error, Use_Error, or Device_Error. Other exceptions propagate.
+      --
+      --  A file is starting from when Get_Next_Line returns its first line, which closes a file of one line, until the
+      --  consumer takes its estimate reader with Take_Estimate_Reader, which it does once it tracks the file. A
+      --  consumer that tracks files until their motion has run can therefore make File_Running say whether one still
+      --  runs, and no file is accepted until then: File_Running is called in the same protected action as the checks
+      --  above, so no file can start between them. It must not wait or call this queue.
+      --  The file is also opened a second time for Take_Estimate_Reader, from the open file rather than by name (see
+      --  Open_Again), so that both readers read the same file even if an upload replaces it at any time. A failure of
+      --  that second open only means that there is no estimate reader.
 
       procedure Try_Set_Estimate (File_Name : Virtual_String; Succeeded : out Boolean);
       --  Queue a print-time estimate of File_Name and open a reader of it. Succeeded is set to False if a file is
-      --  queued or being read, if a command, control request or estimate is queued, if the queue is claimed, or if
-      --  opening the file fails as in Try_Set_File. The queue only holds a command until Get_Next_Line returns it, and
-      --  an estimate until Take_Pending_Estimate takes its reader, so a caller that must also refuse while either is
-      --  running checks that itself.
+      --  queued, being read or starting (see Try_Set_File), if a command, control request or estimate is queued, if
+      --  the queue is claimed, or if opening the file fails as in Try_Set_File. The queue only holds a command until
+      --  Get_Next_Line returns it, and an estimate until Take_Pending_Estimate takes its reader, so a caller that must
+      --  also refuse while either is running checks that itself.
       --  Get_Next_Line then returns an Estimate_Item before any file or command queued later.
+
+      procedure Drop_Estimate (File_Name : Virtual_String);
+      --  Close the reader of a queued estimate of File_Name, if there is one, so that it does not run.
 
       procedure Take_Pending_Estimate (Reader : in out Line_Reader);
       --  Move the reader of the estimate that Get_Next_Line last returned an Estimate_Item for into Reader, see Move.
@@ -138,6 +163,7 @@ package Prunt.Gcode_Queues is
       --  Move the second reader of the file whose first line Get_Next_Line last returned into Reader, see Move. Reader
       --  is left closed if there is none or it has already been taken. The reader is kept after its file ends, as that
       --  line may be the last, until it is taken, the first line of another file is returned, or Cancel_File runs.
+      --  This also ends the start of the file, see Try_Set_File.
 
       procedure Stop_Waiting;
       --  Wake any task blocked in Get_Next_Line and have its next call return with Stopped = True.
@@ -167,9 +193,9 @@ package Prunt.Gcode_Queues is
          Result     : out Machine_Control.Submission_Result);
       --  Set a machine control request, a Machine_Control.Idle_Request_Kind, to run as soon as possible. Result is
       --  Queue_Claimed if the queue is claimed, Control_Busy if a control request or a command is queued, Gcode_Busy
-      --  if a file is queued or running, and Accepted otherwise. Request_ID is returned in the source snapshot when
-      --  the request is removed. A file set after the request but before it is removed comes after it, and the
-      --  request is then removed with Beside_File set.
+      --  if a file is queued, being read or starting (see Try_Set_File), and Accepted otherwise. Request_ID is
+      --  returned in the source snapshot when the request is removed. A file set after the request but before it is
+      --  removed comes after it, and the request is then removed with Beside_File set.
 
       procedure Cancel_All;
       --  Cancel all queued or running G-code, including a queued control request, and forget the current file. Every
@@ -198,6 +224,11 @@ package Prunt.Gcode_Queues is
       --  lines is returned as one empty line numbered 0 with End_Of_Item set. An Estimate_Item or a Control_Item comes
       --  with an empty line and End_Of_Item set.
       --
+      --  If the next line of the current file can not be read, the file is closed as if it had ended there, and the
+      --  line comes empty, with End_Of_Item set and Source.Read_Failure saying why. Its Line_Number is the line that
+      --  could not be read. If a line was read but the file could not be read past it, that line is dropped and its
+      --  number is used, as it can not be known to be the last.
+      --
       --  Items are returned in this order: an estimate that Get_Next_Line has not returned yet, a control request, the
       --  next line of the current file, and then a command. A control request therefore comes before a file that was
       --  set after it was accepted.
@@ -213,6 +244,8 @@ package Prunt.Gcode_Queues is
       --  The second reader of the current file, until Get_Next_Line returns its first line.
       Started_Reader     : Line_Reader;
       --  The second reader of the file whose first line Get_Next_Line last returned, until Take_Estimate_Reader.
+      File_Starting      : Boolean := False;
+      --  Get_Next_Line has returned the first line of a file and Take_Estimate_Reader has not run since.
       Current_File_Name  : Virtual_String := "";
       Current_Command    : Virtual_String := "";
       Current_Command_ID : Gcode_Command_ID := 0;
@@ -243,7 +276,8 @@ private
    --  The file of an open reader and the reader's position in it.
 
    procedure Close_File (State : in out Reader_State);
-   --  Close State.File if it is open, when the last reference to State goes.
+   --  Close State.File if it is open, when the last reference to State goes. A failure to close it is ignored, as
+   --  nothing was written to it.
 
    package Reader_State_Pointers is new Limited_Shared_Pointers (Reader_State, Release => Close_File);
 

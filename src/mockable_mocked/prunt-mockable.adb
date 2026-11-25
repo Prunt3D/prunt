@@ -169,6 +169,11 @@ package body Prunt.Mockable is
          return Natural (Store (Name).Length);
       end Line_Count;
 
+      function Contents (Name : String) return File_Content_Vectors.Vector is
+      begin
+         return Store (Name);
+      end Contents;
+
       function Exists (Name : String) return Boolean is
       begin
          return Store.Contains (Name);

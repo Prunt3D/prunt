@@ -1,0 +1,38 @@
+{
+  "description": "Estimate a file without running it, then replace it as an upload does: the estimate describes the old file, so it is dropped. Then run a file and replace it while it runs: the running file goes on reading the file that it opened, whose estimate is kept.",
+  "config": {},
+  "actions": [
+    { "kind": "submit_gcode", "command": "G28" },
+    { "kind": "wait_idle", "timeout_s": 5.0 },
+    {
+      "kind": "estimate_gcode_file",
+      "path": "integration_traces/replaced_estimate.gcode",
+      "commands": ["G1 X10 Y10 F3000", "G4 P1000"]
+    },
+    {
+      "kind": "replace_gcode_file",
+      "path": "integration_traces/replaced_estimate.gcode",
+      "commands": ["G1 X20 Y20 F3000"],
+      "expect_estimate_kept": false
+    },
+    {
+      "kind": "submit_gcode_file",
+      "path": "integration_traces/replaced_running.gcode",
+      "commands": ["G1 X50 F300", "G1 Y30 F3000"]
+    },
+    { "kind": "wait_for_motion", "timeout_s": 10.0 },
+    { "kind": "record_estimate_progress" },
+    {
+      "kind": "replace_gcode_file",
+      "path": "integration_traces/replaced_running.gcode",
+      "commands": ["G1 X5 Y5 F3000"],
+      "expect_estimate_kept": true
+    },
+    { "kind": "wait_idle", "timeout_s": 30.0 }
+  ],
+  "expect": {
+    "final_position": { "X": 50.0, "Y": 30.0, "Z": 0.0, "E": 0.0 },
+    "position_tolerance": 0.05,
+    "estimate": { "unknown_waits": 0, "problem_line": 0, "finished": true }
+  }
+}

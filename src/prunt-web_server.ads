@@ -20,6 +20,7 @@
 pragma Extensions_Allowed (On);
 
 with Ada.Containers.Doubly_Linked_Lists;
+with Ada.Containers.Ordered_Maps;
 with Ada.Containers.Ordered_Sets;
 with Ada.Directories;
 with Ada.Exceptions;                                    use Ada.Exceptions;
@@ -29,6 +30,7 @@ with Ada.Streams.Stream_IO;                             use Ada.Streams.Stream_I
 with Ada.Strings.Bounded;
 with Ada.Strings.Unbounded;
 with Ada.Task_Termination;
+with GNAT.OS_Lib;
 with GNAT.Sockets;                                      use GNAT.Sockets;
 with GNAT.Sockets.Connection_State_Machine.HTTP_Server; use GNAT.Sockets.Connection_State_Machine.HTTP_Server;
 with GNAT.Sockets.Server;                               use GNAT.Sockets.Server;
@@ -60,6 +62,8 @@ generic
         Command_ID : out Gcode_Command_ID;
         Message    : out Virtual_String);
    with procedure Submit_Print_Time_Estimate (Path : Virtual_String; Succeeded : out Boolean);
+   with procedure Forget_Replaced_File (Path : Virtual_String);
+   --  Called once an upload has been moved to Path, replacing any file there.
    with procedure Pause_Stepgen;
    with procedure Resume_Stepgen;
    with procedure Cancel_Gcode (Succeeded : out Boolean);
@@ -210,8 +214,14 @@ private
       Unhandled_Exception_Kind);
 
    Incomplete_Uploads_Directory : constant String := "uploads/.incomplete";
-   --  Uploads are written here until their whole body has arrived. Files inside it can not be named by any request,
-   --  and the uploads listing only shows regular files, so an incomplete upload can never be listed, fetched or run.
+   --  Uploads are written here until their whole body has arrived and been written to storage. Files inside it can
+   --  not be named by any request, and the uploads listing only shows regular files, so an incomplete upload can never
+   --  be listed, fetched or run.
+
+   type Upload_Finish_ID is mod 2**64;
+   --  Names an upload handed to Upload_Finisher.
+
+   No_Upload_Finish : constant Upload_Finish_ID := 0;
 
    type Directory_Content_Step is (Starting, First_Entry, Continuing_Entries, Finished);
 
@@ -246,6 +256,9 @@ private
       --  The file in Incomplete_Uploads_Directory that File is writing the request body to, or empty when no upload
       --  is in progress. It replaces Upload_Destination_Path only once the whole body has been received.
       Upload_Destination_Path   : Ada.Strings.Unbounded.Unbounded_String;
+      Upload_Finish             : Upload_Finish_ID := No_Upload_Finish;
+      --  The received upload that Upload_Finisher is writing to storage and moving into place, which the reply to this
+      --  request waits for, or No_Upload_Finish.
       --  GET /uploads requests:
       Uploads_Directory_Content : aliased Directory_Content;
    end record;
@@ -340,6 +353,80 @@ private
       --  Used by client to force a reload if the server has been restarted.
    end WebSocket_Receivers;
 
+   type Upload_Finish_Job is record
+      ID               : Upload_Finish_ID;
+      Descriptor       : GNAT.OS_Lib.File_Descriptor;
+      --  A duplicate of the descriptor that wrote the upload, so that syncing it reports any error in those writes.
+      Temporary_Path   : Ada.Strings.Unbounded.Unbounded_String;
+      Destination_Path : Ada.Strings.Unbounded.Unbounded_String;
+   end record;
+
+   type Upload_Finish_Result is record
+      Client : Prunt_Client_Access;
+      --  The client waiting for the job, or null once it has stopped waiting.
+      Done   : Boolean := False;
+      Error  : Ada.Strings.Unbounded.Unbounded_String;
+      --  Why the upload failed, or empty when it is in place and written to storage.
+   end record;
+
+   package Upload_Finish_Job_Lists is new Ada.Containers.Doubly_Linked_Lists (Upload_Finish_Job);
+
+   package Upload_Finish_Result_Maps is new Ada.Containers.Ordered_Maps (Upload_Finish_ID, Upload_Finish_Result);
+
+   protected Upload_Finishes is
+      --  The socket server's worker task hands each received upload to Upload_Finisher here, as syncing a large file
+      --  to storage can take long enough to stall every connection. Like WebSocket_Receivers, the worker must never
+      --  wait for Upload_Finisher: everything here except Stop_Waiting returns at once, and Stop_Waiting only waits
+      --  while Upload_Finisher is waking the client that stops waiting, which takes no longer than a WebSocket send.
+
+      procedure Submit
+        (Client           : Prunt_Client_Access;
+         Descriptor       : GNAT.OS_Lib.File_Descriptor;
+         Temporary_Path   : String;
+         Destination_Path : String;
+         ID               : out Upload_Finish_ID);
+      --  Queue syncing Descriptor, which now belongs to Upload_Finisher, and then moving Temporary_Path to
+      --  Destination_Path. Client is woken once the result can be taken.
+
+      entry Next (Job : out Upload_Finish_Job);
+      --  Wait for the next queued job, oldest first.
+
+      procedure Complete (ID : Upload_Finish_ID; Error : String; Wake : out Prunt_Client_Access);
+      --  Record the result of job ID, with an empty Error on success, and return the client to wake, or null when no
+      --  client is waiting. A returned client counts as being woken until End_Wake is called.
+
+      procedure End_Wake;
+      --  Record that Upload_Finisher is not waking any client.
+
+      procedure Take_Result
+        (ID : Upload_Finish_ID; Done : out Boolean; Error : out Ada.Strings.Unbounded.Unbounded_String);
+      --  Set Done when job ID has finished, and if so return and forget its result.
+
+      entry Stop_Waiting (ID : Upload_Finish_ID; Client : Prunt_Client_Access);
+      --  Forget the result of job ID, which still runs if it has not finished, and return once Upload_Finisher is not
+      --  waking Client. ID may be No_Upload_Finish, so that a client can be released after taking its result.
+   private
+      entry Wait_For_Wake_End;
+
+      Jobs      : Upload_Finish_Job_Lists.List;
+      Results   : Upload_Finish_Result_Maps.Map;
+      Last_ID   : Upload_Finish_ID := No_Upload_Finish;
+      Waking    : Prunt_Client_Access := null;
+      Releasing : Prunt_Client_Access := null;
+   end Upload_Finishes;
+
+   task Upload_Finisher;
+   --  Sync each upload handed to Upload_Finishes to storage, move it into place and sync the uploads directory, then
+   --  wake the client waiting to reply.
+
+   function Sync_Directory (Directory : String) return String;
+   --  Write the entries of Directory to storage and return why that failed, or an empty string on success.
+
+   function Finish_Upload (Job : Upload_Finish_Job) return String;
+   --  Do the work of Upload_Finisher for Job and return why it failed, or an empty string on success. Closes
+   --  Job.Descriptor. On failure before the upload is moved into place its temporary file is deleted and the
+   --  destination is left as it was. Never raises.
+
    task Server;
 
    overriding
@@ -368,6 +455,14 @@ private
    --  False after recording a fatal error if this fails. The Server task calls this before it starts its socket
    --  server, so no upload can be in progress yet.
 
+   procedure Delete_Incomplete_Upload (Temporary_Path : String);
+   --  Delete Temporary_Path if it is not empty and exists. Never raises; a file that can not be deleted is logged and
+   --  left for the next Prepare_Uploads_Directory.
+
+   procedure Stop_Waiting_For_Upload (Client : in out Prunt_Client);
+   --  Stop waiting for the upload that Upload_Finisher is finishing for Client, if any, and return once
+   --  Upload_Finisher is not waking Client.
+
    procedure Discard_Incomplete_Upload (Client : in out Prunt_Client);
    --  Close Client.Content.File if it is open and delete the incomplete upload it was writing, if any, leaving the
    --  upload's destination as it was. Never raises; a file that can not be deleted is logged and left for the next
@@ -375,8 +470,9 @@ private
 
    overriding
    procedure Body_Received (Client : in out Prunt_Client; Stream : in out Root_Stream_Type'Class);
-   --  Close the upload file after its whole request body has been received and atomically replace the upload's
-   --  destination with it. On failure the destination is left as it was and the failure is recorded on Client.
+   --  Close the upload file after its whole request body has been received and hand it to Upload_Finisher, which
+   --  syncs it to storage and atomically replaces the upload's destination with it. On failure the destination is
+   --  left as it was and the failure is recorded on Client.
 
    overriding
    procedure Body_Error
@@ -412,7 +508,8 @@ private
 
    overriding
    procedure Do_Put (Client : in out Prunt_Client);
-   --  Reply to an upload PUT according to the validation or transfer result recorded while receiving its body.
+   --  Reply to an upload PUT according to the validation or transfer result recorded while receiving its body, or
+   --  raise Content_Not_Ready so that the HTTP server calls this again while Upload_Finisher is still finishing it.
 
    overriding
    procedure Do_Body (Client : in out Prunt_Client);
@@ -424,7 +521,8 @@ private
 
    overriding
    procedure Finalize (Client : in out Prunt_Client);
-   --  Release open files, buffered content, extra content, directory searches, and inherited HTTP client state.
+   --  Release open files, buffered content, extra content, directory searches, and inherited HTTP client state, and
+   --  stop waiting for any upload that Upload_Finisher is finishing, which still goes into place.
 
    overriding
    procedure Connected (Client : in out Prunt_Client);

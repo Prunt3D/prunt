@@ -530,15 +530,20 @@ package body Prunt.Controller is
       --  the G-code processor and the step generator take locks that they hold briefly, so under full load those may
       --  wait for one of them to run again. One estimate runs at a time, and starting another cancels it.
 
-      procedure Start_For_File (File_Name : Virtual_String; Live_Instances : Module_Instance_Maps.Map);
-      --  Estimate File_Name before the G-code processor dispatches its first line, and track its progress. Must be
-      --  called on the processor's task, between lines, with the live module instances. Takes the queue's estimate
-      --  reader. Does not wait.
+      procedure Start_For_File
+        (File_Name : Virtual_String; Live_Instances : Module_Instance_Maps.Map; Run : out File_Run_ID);
+      --  Estimate File_Name before the G-code processor dispatches its first line, and track its progress. Run numbers
+      --  this run of the file for the sources of its lines, see Note_Block_End. Must be called on the processor's
+      --  task, with the live module instances, once the first line has started (Gcode_Cancellation_Barrier.Start_Line)
+      --  and is not stale, so that a cancellation either drops the line or waits for this and stops the estimate after
+      --  it. Takes the queue's estimate reader. Does not wait.
 
       procedure Start_For_Idle_File (File_Name : Virtual_String; Live_Instances : Module_Instance_Maps.Map);
-      --  Estimate File_Name as if it started now, without running it. Must be called on the processor's task, between
-      --  lines, when Get_Next_Line has returned an Estimate_Item, with the live module instances. Takes the queue's
-      --  pending estimate reader. Does not wait.
+      --  Estimate File_Name as if it started now, without running it. Must be called on the processor's task, with
+      --  the live module instances, when Get_Next_Line has returned an Estimate_Item, once it has started as a line
+      --  does (see Start_For_File) and is not stale. Takes the queue's pending estimate reader. Drops the request
+      --  instead if the hardware has not executed all of the motion of the file that started last, which a request
+      --  made just as that file's last line left the queue can miss. Does not wait.
 
       procedure Refresh_Module_Config;
       --  Take a snapshot of the stored configuration, which the live modules have just been initialized from, to
@@ -549,9 +554,19 @@ package body Prunt.Controller is
       --  line of it follows. Must be called on the processor's task after each line of a file, including one that is
       --  rejected.
 
-      procedure Note_Block_End (File_Name : Virtual_String; Line : File_Line_Count; After_Command : Command_Index);
-      --  Record that the step generator has reached the block end of a file line, which starts once the hardware has
-      --  executed After_Command. Must be called before the block end's handlers run.
+      procedure Note_Block_End (Run : File_Run_ID; Line : File_Line_Count; After_Command : Command_Index);
+      --  Record that the step generator has reached the block end of Line of the run of a file that Start_For_File
+      --  numbered Run, which starts once the hardware has executed After_Command. Must be called before the block
+      --  end's handlers run.
+
+      procedure Note_Estimate_Flush (Data : Extra_Block_Resetting_Data'Class);
+      --  Record that an estimation instance has ended a block of My_Estimating_Motion_Planner with Data. A block end
+      --  that ends the controller's run (Block_End_Description.Ends_Run) ends the estimate's file at its line, as
+      --  nothing after it would run.
+
+      function Kinematic_Transform return Transforms.Kinematic_Transform;
+      --  Return the kinematic transform of the estimate in progress, captured when its file started, which a reload
+      --  does not change. Only for the estimation instances, on the estimate's task.
 
       procedure Stop;
       --  Cancel the estimate in progress, if any, and stop tracking its file's progress. Does not wait.
@@ -574,6 +589,10 @@ package body Prunt.Controller is
 
       function Status return Print_Time_Estimate;
       --  Return the latest estimate and its file's progress.
+
+      procedure Forget_File (File_Name : Virtual_String);
+      --  Drop every estimate of File_Name, done, being made, handed over or queued, unless it is the estimate of the
+      --  file that is running, see Running_File. Does not wait.
 
       procedure Running_File (File_Name : out Virtual_String; Line : out File_Line_Count; Running : out Boolean);
       --  Return the file that started last and the line whose motion or block end the machine has most recently
@@ -845,6 +864,11 @@ package body Prunt.Controller is
       end case;
    end Process_After_Block;
 
+   function Transform_Of (This : Planner_Wrapper) return Transforms.Kinematic_Transform
+   is (if This.Target = Estimate_Planner_Target then Estimates.Kinematic_Transform else Current_Kinematic_Transform);
+   --  Return the kinematic transform that This plans with. An estimate keeps the one that its file started with, as a
+   --  reload only asks the estimate to stop before it replaces Current_Kinematic_Transform.
+
    overriding
    procedure Validate_Extrusion (This : Planner_Wrapper; E_Delta : Length) is
       Handlers : Module_Instance_Vectors.Vector;
@@ -852,11 +876,13 @@ package body Prunt.Controller is
       if E_Delta = 0.0 * mm or else This.Target = Pause_Planner_Target then
          return;
       end if;
-      if not (for some Motor in Motor_Name =>
-                Transforms.Motor_Affects_Axis (Current_Kinematic_Transform, Motor, E_Axis))
-      then
-         return;
-      end if;
+      declare
+         Transform : constant Transforms.Kinematic_Transform := Transform_Of (This);
+      begin
+         if not (for some Motor in Motor_Name => Transforms.Motor_Affects_Axis (Transform, Motor, E_Axis)) then
+            return;
+         end if;
+      end;
 
       if This.Target = Estimate_Planner_Target then
          Estimates.Extrusion_Validators (Handlers);
@@ -873,10 +899,11 @@ package body Prunt.Controller is
    --  step generator's task, which builds the plans, uses this.
 
    procedure Prepare_Motors_For_Motion (This : Planner_Wrapper; Moving_Axes : Moving_Axis_Array) is
+      Transform     : constant Transforms.Kinematic_Transform := Transform_Of (This);
       Moving_Motors : constant My_Modules.Motor_Selection :=
         [for Motor in Motor_Name =>
            (for some Axis in Moving_Axes'Range =>
-              Moving_Axes (Axis) and then Transforms.Motor_Affects_Axis (Current_Kinematic_Transform, Motor, Axis))];
+              Moving_Axes (Axis) and then Transforms.Motor_Affects_Axis (Transform, Motor, Axis))];
       Handlers      : Module_Instance_Vectors.Vector;
    begin
       if not (for some Motor in Motor_Name => Moving_Motors (Motor)) then
@@ -1032,6 +1059,10 @@ package body Prunt.Controller is
       Final       : Boolean := False;
       Live_Scales : Boolean := True) return Extra_Block_Resetting_Data_Holders.Holder is
    begin
+      if This.Target = Estimate_Planner_Target then
+         Estimates.Note_Estimate_Flush (Extra_Data);
+      end if;
+
       if This.Source.Kind = Internal_Source then
          return Extra_Block_Resetting_Data_Holders.To_Holder (Extra_Data);
       end if;
@@ -1138,7 +1169,7 @@ package body Prunt.Controller is
    begin
       if This.Target = Pause_Planner_Target then
          raise Constraint_Error with "Motor-space loop moves are not allowed in pause plans.";
-      elsif not Transforms.Motor_Is_In_Selective_Move_Group (Current_Kinematic_Transform, Motor, Motor) then
+      elsif not Transforms.Motor_Is_In_Selective_Move_Group (Transform_Of (This), Motor, Motor) then
          raise Constraint_Error
            with
              "The selected motor does not belong to a motor-selective motion group. Coupled linear kinematics "
@@ -1180,7 +1211,7 @@ package body Prunt.Controller is
    begin
       if This.Target = Pause_Planner_Target then
          raise Constraint_Error with "Motor-space moves are not allowed in pause plans.";
-      elsif not Transforms.Motor_Is_In_Selective_Move_Group (Current_Kinematic_Transform, Motor, Motor) then
+      elsif not Transforms.Motor_Is_In_Selective_Move_Group (Transform_Of (This), Motor, Motor) then
          raise Constraint_Error
            with
              "The selected motor does not belong to a motor-selective motion group. Coupled linear kinematics "
@@ -1243,7 +1274,7 @@ package body Prunt.Controller is
       Extra_Data : Extra_Block_Resetting_Data'Class := Extra_Block_Resetting_Data'(null record))
    is
       Limited_Params : constant Motion_Planner.Kinematic_Parameters :=
-        Apply_Global_Delta_Velocity_Limit (Params, Current_Kinematic_Transform);
+        Apply_Global_Delta_Velocity_Limit (Params, Transform_Of (This));
    begin
       case This.Target is
          when Primary_Planner_Target  =>
@@ -2363,9 +2394,12 @@ package body Prunt.Controller is
            (Request : Machine_Control.Request; Beside_File : Boolean; Planner : Planner_Wrapper);
          --  Run a queued machine control request, a Machine_Control.Idle_Request_Kind, on the module that does it, as
          --  Process_Gcode_Line runs a line on the module that handles it. Beside_File is True when a file was queued
-         --  after the request, which then fails.
+         --  after the request, or still runs, which the request missed as it came, and the request then fails.
 
          procedure Process_Next_Gcode_Item (Stopped : out Boolean);
+
+         File_Run : File_Run_ID := 0;
+         --  The run of the file that started last, see Estimates.Start_For_File.
 
          procedure Dispatch_Gcode_Command (Args : in out Gcode_Arguments.Arguments; Planner : Planner_Wrapper) is
             Command_Identifier : constant Gcode_Command_Identifier := Extract_Command_Identifier (Args);
@@ -2417,8 +2451,8 @@ package body Prunt.Controller is
             package Motor_Drivers renames My_Default_Modules_Children.Motor_Drivers;
          begin
             --  The request was accepted while the machine was idle, but a file was queued before the request could
-            --  start. Moving or switching motors now would happen as the file starts, which the user can not have
-            --  meant, and Submit_Machine_Control would have refused the request had it come a moment later.
+            --  start, or had just started. Moving or switching motors now would happen as the file runs, which the
+            --  user can not have meant, and Submit_Machine_Control would have refused the request at another moment.
             if Beside_File then
                raise Gcode_Bad_Inputs_Error
                  with "A file was started before this request could run, so it did not run.";
@@ -2460,6 +2494,11 @@ package body Prunt.Controller is
             End_Of_Item    : Boolean;
             Queue_Stopped  : Boolean;
             Active_Planner : Planner_Wrapper;
+            Beside_File    : Boolean := False;
+            --  For a control request, whether a file was queued in front of it or is still running, see
+            --  Run_Machine_Control.
+            File_Started   : Boolean := False;
+            --  Whether this line has started the run of its file, see Estimates.Start_For_File.
          begin
             My_Gcode_Queue.Get_Next_Line (Line, Queue_Source, End_Of_Item, Queue_Stopped);
 
@@ -2469,11 +2508,43 @@ package body Prunt.Controller is
             end if;
 
             if Queue_Source.Kind = Gcode_Queues.Estimate_Item then
-               --  Every line queued before it has been dispatched, so the modules hold the state that a file started
-               --  now would see.
-               Estimates.Start_For_Idle_File (Queue_Source.File_Name, Active_Module_Instances);
+               --  As for a line, so that a cancellation either drops the request or stops the estimate it starts.
+               select
+                  Gcode_Cancellation_Barrier.Start_Line;
+               else
+                  Gcode_Cancellation_Barrier.Wait_Until_Not_Cancelling;
+                  Stopped := False;
+                  return;
+               end select;
+
+               begin
+                  if not My_Gcode_Queue.Line_Is_Stale (Queue_Source) then
+                     --  Every line queued before it has been dispatched, so the modules hold the state that a file
+                     --  started now would see.
+                     Estimates.Start_For_Idle_File (Queue_Source.File_Name, Active_Module_Instances);
+                  end if;
+                  Gcode_Cancellation_Barrier.Finish_Line;
+               exception
+                  when others =>
+                     Gcode_Cancellation_Barrier.Finish_Line;
+                     raise;
+               end;
                Stopped := False;
                return;
+            end if;
+
+            if Queue_Source.Kind = Gcode_Queues.Control_Item then
+               --  The queue refuses a request while a file is being read, and Submit_Machine_Control while one runs,
+               --  but a request made as the last line of a file left the queue can pass both before the file is
+               --  tracked. Every line removed before the request has been dispatched by now.
+               declare
+                  Running_Name : Virtual_String;
+                  Running_Line : File_Line_Count;
+                  Running      : Boolean;
+               begin
+                  Estimates.Running_File (Running_Name, Running_Line, Running);
+                  Beside_File := Queue_Source.Beside_File or else Running;
+               end;
             end if;
 
             Active_Planner :=
@@ -2488,14 +2559,9 @@ package body Prunt.Controller is
                     when Gcode_Queues.File_Item | Gcode_Queues.Estimate_Item =>
                       (Kind        => File_Source,
                        File_Name   => Queue_Source.File_Name,
-                       Line_Number => Queue_Source.Line_Number)),
+                       Line_Number => Queue_Source.Line_Number,
+                       Run         => File_Run)),
                Live_Scales  => Queue_Source.Kind /= Gcode_Queues.Control_Item);
-
-            if Queue_Source.Kind = Gcode_Queues.File_Item and then Queue_Source.Line_Number <= 1 then
-               --  No line of the file has been dispatched yet, so the modules hold the state its first line sees. A
-               --  file with no lines comes as line 0 and is tracked too, so that it is shown to finish.
-               Estimates.Start_For_File (Queue_Source.File_Name, Active_Module_Instances);
-            end if;
 
             Retry_Line : loop
                --  Modules such as Motion enqueue planner input from inside their protected operations. The step
@@ -2513,6 +2579,10 @@ package body Prunt.Controller is
                   return;
                end select;
 
+               declare
+                  Corner_ID_Before_Line : constant Planner_Corner_ID := My_Motion_Planner.Get_Last_Assigned_Corner_ID;
+                  --  Accepted planner input gets a corner ID, and nothing is left unflushed when a direct command or
+                  --  request starts, so this shows whether the line queued anything.
                begin
                   --  The line was removed from the queue before Start_Line, so a cancellation may have run to
                   --  completion in between without waiting for it. A completed cancellation has cleared the queue, and
@@ -2523,8 +2593,32 @@ package body Prunt.Controller is
                      return;
                   end if;
 
+                  if Queue_Source.Kind = Gcode_Queues.File_Item
+                    and then Queue_Source.Line_Number <= 1
+                    and then not File_Started
+                  then
+                     --  No line of the file has been dispatched yet, so the modules hold the state its first line
+                     --  sees. A file with no lines comes as line 0 and is tracked too, so that it is shown to finish.
+                     --  This is after the stale check, so that a cancelled file is neither estimated nor shown to run.
+                     Estimates.Start_For_File (Queue_Source.File_Name, Active_Module_Instances, File_Run);
+                     Active_Planner.Source.Run := File_Run;
+                     File_Started := True;
+                  end if;
+
                   if Queue_Source.Kind = Gcode_Queues.Control_Item then
-                     Run_Machine_Control (Queue_Source.Request, Queue_Source.Beside_File, Active_Planner);
+                     Run_Machine_Control (Queue_Source.Request, Beside_File, Active_Planner);
+                  elsif Queue_Source.Kind = Gcode_Queues.File_Item and then not Queue_Source.Read_Failure.Is_Empty then
+                     --  The queue has already ended the file at this line, and the end of the item below ends it here
+                     --  as a rejected line would.
+                     My_Logger.Log
+                       ("["
+                        & Queue_Source.File_Name
+                        & ":"
+                        & Conversions.To_Virtual_String
+                            (Ada.Strings.Fixed.Trim (Queue_Source.Line_Number'Image, Ada.Strings.Both))
+                        & "] Could not read G-code line, so the file was stopped ("
+                        & Queue_Source.Read_Failure
+                        & ")");
                   else
                      Process_Gcode_Line (Line, Active_Planner);
                   end if;
@@ -2582,6 +2676,16 @@ package body Prunt.Controller is
                         My_Gcode_Queue.Cancel_File;
                         Active_Planner.Flush;
                         Estimates.Track_Line (Queue_Source.Line_Number, File_Ended => True);
+                     elsif not (Queue_Source.Kind = Gcode_Queues.Control_Item and then Beside_File)
+                       and then My_Motion_Planner.Get_Last_Assigned_Corner_ID /= Corner_ID_Before_Line
+                     then
+                        --  A module may have queued motion before rejecting the line, such as the first corner of a
+                        --  compound move whose second corner it rejects. Queued motion can not be taken back and the
+                        --  planner's last position already includes it, so end the block here and run it now, as for a
+                        --  file, rather than with the next command. A request beside a file has queued nothing, and
+                        --  must not add a stop in front of the file. A line that queued nothing needs no block either,
+                        --  which would count as machine activity, for example for the M85 inactivity timeout.
+                        Active_Planner.Flush;
                      end if;
                      Gcode_Cancellation_Barrier.Finish_Line;
                      exit Retry_Line;
@@ -3495,7 +3599,23 @@ package body Prunt.Controller is
       end;
    end Submit_Print_Time_Estimate;
 
+   procedure Forget_Replaced_File (Path : Virtual_String) is
+   begin
+      Estimates.Forget_File (Path);
+   end Forget_Replaced_File;
+
    procedure Submit_Gcode_File (Path : Virtual_String; Succeeded : out Boolean) is
+      function File_Running return Boolean;
+      --  Return whether the hardware has not executed all of the motion of the file that started last.
+
+      function File_Running return Boolean is
+         Name    : Virtual_String;
+         Line    : File_Line_Count;
+         Running : Boolean;
+      begin
+         Estimates.Running_File (Name, Line, Running);
+         return Running;
+      end File_Running;
    begin
       if Shutdown_In_Progress then
          Succeeded := False;
@@ -3509,7 +3629,10 @@ package body Prunt.Controller is
       end select;
 
       begin
-         My_Gcode_Queue.Try_Set_File (Path, Succeeded);
+         --  The queue only knows about a file until its last line has been read, but its moves may run for long
+         --  after that, as may a heater wait at its end. Refuse another file until they have, as the status page
+         --  shows the first file running until then.
+         My_Gcode_Queue.Try_Set_File (Path, File_Running'Access, Succeeded);
          Gcode_Cancellation_Barrier.Finish_Submission;
       exception
          when others =>
@@ -3586,6 +3709,9 @@ package body Prunt.Controller is
                delay 0.01;
             end select;
          end loop;
+         --  A line that started before the cancellation may have started an estimate or a file's progress since the
+         --  call above, and no later line can.
+         Estimates.Stop;
          Gcode_Command_Lifecycle.Cancel_All (Cancelled_Command_IDs);
 
          for Command_ID of Cancelled_Command_IDs loop
@@ -3920,7 +4046,7 @@ package body Prunt.Controller is
                   end if;
                elsif Data.Source.Kind = File_Source then
                   --  Show the line while its handlers run, such as a heater wait.
-                  Estimates.Note_Block_End (Data.Source.File_Name, Data.Source.Line_Number, Last_Command_Index);
+                  Estimates.Note_Block_End (Data.Source.Run, Data.Source.Line_Number, Last_Command_Index);
                end if;
 
                if not Data.Nested_Data.Is_Empty then

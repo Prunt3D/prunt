@@ -37,7 +37,9 @@ package Prunt.Mockable.Text_IO is
    --  ignored.
 
    procedure Open (File : in out File_Type; Mode : File_Mode; Name : String; Form : String := "");
-   --  Open an existing mocked text file with the requested mode. Form is accepted for compatibility and ignored.
+   --  Open an existing mocked text file with the requested mode. Form is accepted for compatibility and ignored. A
+   --  file opened for reading reads the lines it had when it was opened, as a real reader keeps reading the file it
+   --  opened when its name is given to another file.
 
    procedure Close (File : in out File_Type);
    --  Close File.
@@ -57,17 +59,28 @@ package Prunt.Mockable.Text_IO is
    procedure Reset (File : in out File_Type);
    --  Return to the start of File, keeping its mode.
 
+   procedure Open_Again (File : in out File_Type; Source : File_Type; Form : String := "");
+   --  Open File for reading as a second, independent reader of the file that Source has open, before its first line,
+   --  even if its name has since been given to another file. Form is accepted for compatibility and ignored.
+
+   function Size (File : File_Type) return Long_Long_Integer;
+   --  Return the size of the open file in bytes, counting one for each line terminator.
+
 private
 
    use Ada.Strings.Unbounded;
 
    package Positive_Shared_Pointers is new GNATCOLL.Refcount.Shared_Pointers (Positive);
 
+   package Content_Pointers is new GNATCOLL.Refcount.Shared_Pointers (File_Content_Vectors.Vector);
+
    type File_Type is limited record
       Name     : Unbounded_String := Null_Unbounded_String;
       Mode     : File_Mode := In_File;
       Is_Open  : Boolean := False;
       Read_Ptr : Positive_Shared_Pointers.Ref := Positive_Shared_Pointers.Null_Ref;
+      Content  : Content_Pointers.Ref := Content_Pointers.Null_Ref;
+      --  For a file opened for reading, its lines when it was opened.
    end record;
 
 end Prunt.Mockable.Text_IO;

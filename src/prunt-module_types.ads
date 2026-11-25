@@ -54,6 +54,10 @@ package Prunt.Module_Types is
      Ada.Containers.Ordered_Maps (Gcode_User_Argument_Index, Gcode_Argument_Definition);
 
    Gcode_Bad_Inputs_Error : exception;
+   --  Raised by a module when a G-code line or machine control request is invalid. Planner work queued before the
+   --  exception can not be withdrawn, so check every input before queuing anything, and a rejected line then leaves
+   --  the machine and the module's state unchanged. On the machine, work that is queued anyway runs with the rejected
+   --  line, as the controller ends the planner block after a rejection wherever it would after the accepted line.
 
    Gcode_Temporarily_Rejected_Error : exception;
    --  Raised by a module when it cannot accept more G-code right now without exceeding a bounded internal queue. The

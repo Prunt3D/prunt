@@ -36,6 +36,7 @@ private
       procedure Write_Line (Name : String; Line : String);
       function Read_Line (Name : String; Index : Positive) return String;
       function Line_Count (Name : String) return Natural;
+      function Contents (Name : String) return File_Content_Vectors.Vector;
       function Exists (Name : String) return Boolean;
       procedure Delete (Name : String);
       procedure Rename (Old_Name, New_Name : String);

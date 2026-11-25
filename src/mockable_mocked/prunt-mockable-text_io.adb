@@ -23,6 +23,12 @@ package body Prunt.Mockable.Text_IO is
 
    use type Ada.Text_IO.File_Mode;
 
+   function Line_Count (File : File_Type) return Natural
+   is (if File.Mode = In_File
+       then Natural (File.Content.Get.Element.Length)
+       else Filesystem.Line_Count (To_String (File.Name)));
+   --  Return the number of lines that File reads.
+
    procedure Create (File : in out File_Type; Mode : File_Mode := Out_File; Name : String := ""; Form : String := "")
    is
       pragma Unreferenced (Form);
@@ -37,6 +43,9 @@ package body Prunt.Mockable.Text_IO is
       File.Mode := Mode;
       File.Is_Open := True;
       File.Read_Ptr.Set (1);
+      if Mode = In_File then
+         File.Content.Set (Filesystem.Contents (Name));
+      end if;
    end Create;
 
    procedure Open (File : in out File_Type; Mode : File_Mode; Name : String; Form : String := "") is
@@ -50,7 +59,43 @@ package body Prunt.Mockable.Text_IO is
       File.Mode := Mode;
       File.Is_Open := True;
       File.Read_Ptr.Set (1);
+      if Mode = In_File then
+         File.Content.Set (Filesystem.Contents (Name));
+      end if;
    end Open;
+
+   procedure Open_Again (File : in out File_Type; Source : File_Type; Form : String := "") is
+      pragma Unreferenced (Form);
+   begin
+      if not Source.Is_Open or else Source.Mode /= In_File then
+         raise Ada.Text_IO.Mode_Error with "Only a file open for reading can be opened again.";
+      end if;
+
+      File.Name := Source.Name;
+      File.Mode := In_File;
+      File.Is_Open := True;
+      File.Read_Ptr.Set (1);
+      File.Content := Source.Content;
+   end Open_Again;
+
+   function Size (File : File_Type) return Long_Long_Integer is
+      Result : Long_Long_Integer := 0;
+   begin
+      if not File.Is_Open then
+         raise Constraint_Error with "File not open.";
+      end if;
+
+      for Index in 1 .. Line_Count (File) loop
+         Result :=
+           @
+           + Long_Long_Integer
+               (if File.Mode = In_File
+                then File.Content.Get.Element.Element (Index)'Length
+                else Filesystem.Read_Line (To_String (File.Name), Index)'Length)
+           + 1;
+      end loop;
+      return Result;
+   end Size;
 
    procedure Close (File : in out File_Type) is
    begin
@@ -59,6 +104,7 @@ package body Prunt.Mockable.Text_IO is
       end if;
 
       File.Is_Open := False;
+      File.Content := Content_Pointers.Null_Ref;
    end Close;
 
    procedure Put_Line (File : File_Type; Item : String) is
@@ -80,7 +126,11 @@ package body Prunt.Mockable.Text_IO is
          raise Ada.Text_IO.Mode_Error;
       end if;
 
-      return Result : constant String := Filesystem.Read_Line (To_String (File.Name), File.Read_Ptr.Get) do
+      if File.Read_Ptr.Get > Line_Count (File) then
+         raise Ada.Text_IO.End_Error;
+      end if;
+
+      return Result : constant String := File.Content.Get.Element.Element (File.Read_Ptr.Get) do
          File.Read_Ptr.Get := File.Read_Ptr.Get + 1;
       end return;
    end Get_Line;
@@ -91,7 +141,7 @@ package body Prunt.Mockable.Text_IO is
          raise Constraint_Error with "File not open.";
       end if;
 
-      return File.Read_Ptr.Get > Filesystem.Line_Count (To_String (File.Name));
+      return File.Read_Ptr.Get > Line_Count (File);
    end End_Of_File;
 
    function Is_Open (File : File_Type) return Boolean is

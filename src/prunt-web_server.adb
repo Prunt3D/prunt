@@ -21,9 +21,11 @@ with Ada.Characters.Handling;
 with Ada.Directories; use Ada.Directories;
 with Ada.Exceptions.Is_Null_Occurrence;
 with Ada.Real_Time;   use Ada.Real_Time;
+with Ada.Streams.Stream_IO.C_Streams;
 with Ada.Strings;
 with Ada.Strings.Fixed;
-with GNAT.OS_Lib;
+with Interfaces.C;
+with Interfaces.C_Streams;
 with Prunt.JSON;
 with Prunt.Web_Server_Resources;
 with System;
@@ -32,6 +34,15 @@ with VSS.Strings.Conversions;
 package body Prunt.Web_Server is
 
    pragma Extensions_Allowed (On);
+
+   use type GNAT.OS_Lib.File_Descriptor;
+   use type Interfaces.C.int;
+
+   function C_Dup (Descriptor : Interfaces.C.int) return Interfaces.C.int
+   with Import, Convention => C, External_Name => "dup";
+
+   function C_Fsync (Descriptor : Interfaces.C.int) return Interfaces.C.int
+   with Import, Convention => C, External_Name => "fsync";
 
    type Upload_Number is mod 2**32;
 
@@ -346,6 +357,16 @@ package body Prunt.Web_Server is
    begin
       if not Exists ("uploads") then
          Create_Directory ("uploads");
+
+         --  Upload_Finisher only syncs the uploads directory, but an upload is not on storage until the new directory
+         --  is as well.
+         declare
+            Message : constant String := Sync_Directory (".");
+         begin
+            if Message /= "" then
+               raise Ada.Directories.Use_Error with "Can not write the new uploads directory to storage: " & Message;
+            end if;
+         end;
       elsif Kind ("uploads") /= Directory then
          raise Constraint_Error
            with """uploads"" is not a directory. Delete or rename the file named uploads and restart Prunt.";
@@ -388,6 +409,18 @@ package body Prunt.Web_Server is
          return False;
    end Prepare_Uploads_Directory;
 
+   procedure Delete_Incomplete_Upload (Temporary_Path : String) is
+   begin
+      if Temporary_Path /= "" and then Exists (Temporary_Path) then
+         Delete_File (Temporary_Path);
+      end if;
+   exception
+      when E : others =>
+         My_Logger.Log
+           (Conversions.To_Virtual_String
+              ("Failed to delete incomplete upload " & Temporary_Path & ": " & Exception_Information (E)));
+   end Delete_Incomplete_Upload;
+
    procedure Discard_Incomplete_Upload (Client : in out Prunt_Client) is
       Temporary_Path : constant String := Ada.Strings.Unbounded.To_String (Client.Content.Upload_Temporary_Path);
    begin
@@ -404,44 +437,264 @@ package body Prunt.Web_Server is
             --  Failing to write out buffered data does not matter when the file is being discarded.
       end;
 
-      if Temporary_Path /= "" and then Exists (Temporary_Path) then
-         Delete_File (Temporary_Path);
-      end if;
-   exception
-      when E : others =>
-         My_Logger.Log
-           (Conversions.To_Virtual_String
-              ("Failed to delete incomplete upload " & Temporary_Path & ": " & Exception_Information (E)));
+      Delete_Incomplete_Upload (Temporary_Path);
    end Discard_Incomplete_Upload;
+
+   procedure Stop_Waiting_For_Upload (Client : in out Prunt_Client) is
+   begin
+      Upload_Finishes.Stop_Waiting (Client.Content.Upload_Finish, Client.Content.Self_Access);
+      Client.Content.Upload_Finish := No_Upload_Finish;
+   end Stop_Waiting_For_Upload;
 
    overriding
    procedure Body_Received (Client : in out Prunt_Client; Stream : in out Root_Stream_Type'Class) is
       Temporary_Path   : constant String := Ada.Strings.Unbounded.To_String (Client.Content.Upload_Temporary_Path);
       Destination_Path : constant String := Ada.Strings.Unbounded.To_String (Client.Content.Upload_Destination_Path);
-      Replaced         : Boolean;
+      Descriptor       : GNAT.OS_Lib.File_Descriptor := GNAT.OS_Lib.Invalid_FD;
    begin
+      if Temporary_Path /= "" then
+         --  Flushing first leaves Close nothing to write, so every write of the upload goes through the descriptor
+         --  that Upload_Finisher syncs, and the sync reports any error in them.
+         Flush (Client.Content.File);
+         Descriptor :=
+           GNAT.OS_Lib.File_Descriptor
+             (C_Dup
+                (Interfaces.C.int
+                   (Interfaces.C_Streams.fileno (Ada.Streams.Stream_IO.C_Streams.C_Stream (Client.Content.File)))));
+         if Descriptor = GNAT.OS_Lib.Invalid_FD then
+            raise Ada.Directories.Use_Error
+              with "Can not keep " & Destination_Path & " open to sync it: " & GNAT.OS_Lib.Errno_Message;
+         end if;
+      end if;
+
       if Is_Open (Client.Content.File) then
          Close (Client.Content.File);
       end if;
 
       if Temporary_Path /= "" then
-         --  rename(2) atomically replaces any existing destination, so a reader sees either the whole old upload or
-         --  the whole new one.
-         GNAT.OS_Lib.Rename_File (Temporary_Path, Destination_Path, Replaced);
-         if not Replaced then
-            raise Ada.Directories.Use_Error
-              with "Can not replace " & Destination_Path & ": " & GNAT.OS_Lib.Errno_Message;
-         end if;
+         --  Syncing can take seconds for a large file, which would stall every connection if done here.
+         Upload_Finishes.Submit
+           (Checked_Self_Access (Client), Descriptor, Temporary_Path, Destination_Path, Client.Content.Upload_Finish);
+         Descriptor := GNAT.OS_Lib.Invalid_FD;
 
+         --  The temporary file belongs to Upload_Finisher now.
          Client.Content.Upload_Temporary_Path := Ada.Strings.Unbounded.Null_Unbounded_String;
          Client.Content.Upload_Destination_Path := Ada.Strings.Unbounded.Null_Unbounded_String;
       end if;
    exception
       when E : others =>
+         if Descriptor /= GNAT.OS_Lib.Invalid_FD then
+            GNAT.OS_Lib.Close (Descriptor);
+         end if;
          Discard_Incomplete_Upload (Client);
          Save_Occurrence (Client, E);
          Client.Content.Put_Fail_Reason := Unhandled_Exception_Kind;
    end Body_Received;
+
+   function Sync_Directory (Directory : String) return String is
+      Descriptor : constant GNAT.OS_Lib.File_Descriptor := GNAT.OS_Lib.Open_Read (Directory, GNAT.OS_Lib.Binary);
+   begin
+      if Descriptor = GNAT.OS_Lib.Invalid_FD then
+         return GNAT.OS_Lib.Errno_Message;
+      elsif C_Fsync (Interfaces.C.int (Descriptor)) /= 0 then
+         declare
+            Message : constant String := GNAT.OS_Lib.Errno_Message;
+         begin
+            GNAT.OS_Lib.Close (Descriptor);
+            return Message;
+         end;
+      else
+         GNAT.OS_Lib.Close (Descriptor);
+         return "";
+      end if;
+   end Sync_Directory;
+
+   function Finish_Upload (Job : Upload_Finish_Job) return String is
+      Temporary_Path   : constant String := Ada.Strings.Unbounded.To_String (Job.Temporary_Path);
+      Destination_Path : constant String := Ada.Strings.Unbounded.To_String (Job.Destination_Path);
+      Descriptor       : GNAT.OS_Lib.File_Descriptor := Job.Descriptor;
+      Replaced         : Boolean;
+   begin
+      --  The new name can reach storage before the data, so without this a power cut shortly after the reply could
+      --  leave an empty or partly written file in place of the upload and of whatever it replaced.
+      if C_Fsync (Interfaces.C.int (Descriptor)) /= 0 then
+         declare
+            Message : constant String := GNAT.OS_Lib.Errno_Message;
+         begin
+            GNAT.OS_Lib.Close (Descriptor);
+            Descriptor := GNAT.OS_Lib.Invalid_FD;
+            Delete_Incomplete_Upload (Temporary_Path);
+            return "Can not write " & Destination_Path & " to storage: " & Message;
+         end;
+      end if;
+
+      GNAT.OS_Lib.Close (Descriptor);
+      Descriptor := GNAT.OS_Lib.Invalid_FD;
+
+      --  rename(2) atomically replaces any existing destination, so a reader sees either the whole old upload or the
+      --  whole new one.
+      GNAT.OS_Lib.Rename_File (Temporary_Path, Destination_Path, Replaced);
+      if not Replaced then
+         declare
+            Message : constant String := GNAT.OS_Lib.Errno_Message;
+         begin
+            Delete_Incomplete_Upload (Temporary_Path);
+            return "Can not replace " & Destination_Path & ": " & Message;
+         end;
+      end if;
+
+      --  A print-time estimate of the file that this replaced describes that file, not this one.
+      Forget_Replaced_File (Conversions.To_Virtual_String (Destination_Path));
+
+      --  The rename only reaches storage once the directory holding the new name has been synced.
+      declare
+         Directory : constant String := Containing_Directory (Destination_Path);
+         Message   : constant String := Sync_Directory (Directory);
+      begin
+         if Message /= "" then
+            return
+              "Replaced "
+              & Destination_Path
+              & ", but can not write "
+              & Directory
+              & " to storage, so a power cut may undo the replacement: "
+              & Message;
+         end if;
+      end;
+
+      return "";
+   exception
+      when E : others =>
+         if Descriptor /= GNAT.OS_Lib.Invalid_FD then
+            GNAT.OS_Lib.Close (Descriptor);
+         end if;
+         Delete_Incomplete_Upload (Temporary_Path);
+         return Exception_Information (E);
+   end Finish_Upload;
+
+   protected body Upload_Finishes is
+      procedure Submit
+        (Client           : Prunt_Client_Access;
+         Descriptor       : GNAT.OS_Lib.File_Descriptor;
+         Temporary_Path   : String;
+         Destination_Path : String;
+         ID               : out Upload_Finish_ID) is
+      begin
+         Last_ID := @ + 1;
+         if Last_ID = No_Upload_Finish then
+            Last_ID := @ + 1;
+         end if;
+
+         Results.Insert (Last_ID, (Client => Client, others => <>));
+         begin
+            Jobs.Append
+              ((ID               => Last_ID,
+                Descriptor       => Descriptor,
+                Temporary_Path   => Ada.Strings.Unbounded.To_Unbounded_String (Temporary_Path),
+                Destination_Path => Ada.Strings.Unbounded.To_Unbounded_String (Destination_Path)));
+         exception
+            when others =>
+               Results.Delete (Last_ID);
+               raise;
+         end;
+
+         ID := Last_ID;
+      end Submit;
+
+      entry Next (Job : out Upload_Finish_Job) when not Jobs.Is_Empty is
+      begin
+         Job := Jobs.First_Element;
+         Jobs.Delete_First;
+      end Next;
+
+      procedure Complete (ID : Upload_Finish_ID; Error : String; Wake : out Prunt_Client_Access) is
+         Position : constant Upload_Finish_Result_Maps.Cursor := Results.Find (ID);
+      begin
+         Wake := null;
+
+         if Upload_Finish_Result_Maps.Has_Element (Position) then
+            if Upload_Finish_Result_Maps.Element (Position).Client = null then
+               Results.Delete (ID);
+            else
+               Results (Position).Done := True;
+               Results (Position).Error := Ada.Strings.Unbounded.To_Unbounded_String (Error);
+               Wake := Results (Position).Client;
+               Waking := Wake;
+            end if;
+         end if;
+      end Complete;
+
+      procedure End_Wake is
+      begin
+         Waking := null;
+      end End_Wake;
+
+      procedure Take_Result
+        (ID : Upload_Finish_ID; Done : out Boolean; Error : out Ada.Strings.Unbounded.Unbounded_String)
+      is
+         Position : constant Upload_Finish_Result_Maps.Cursor := Results.Find (ID);
+      begin
+         if not Upload_Finish_Result_Maps.Has_Element (Position) then
+            Done := True;
+            Error := Ada.Strings.Unbounded.To_Unbounded_String ("The result of the upload was lost.");
+         elsif Upload_Finish_Result_Maps.Element (Position).Done then
+            Done := True;
+            Error := Upload_Finish_Result_Maps.Element (Position).Error;
+            Results.Delete (ID);
+         else
+            Done := False;
+            Error := Ada.Strings.Unbounded.Null_Unbounded_String;
+         end if;
+      end Take_Result;
+
+      entry Stop_Waiting (ID : Upload_Finish_ID; Client : Prunt_Client_Access) when Releasing = null is
+         Position : constant Upload_Finish_Result_Maps.Cursor := Results.Find (ID);
+      begin
+         if Upload_Finish_Result_Maps.Has_Element (Position) then
+            if Upload_Finish_Result_Maps.Element (Position).Done then
+               Results.Delete (ID);
+            else
+               Results (Position).Client := null;
+            end if;
+         end if;
+
+         if Client /= null and then Waking = Client then
+            Releasing := Client;
+            requeue Wait_For_Wake_End;
+         end if;
+      end Stop_Waiting;
+
+      entry Wait_For_Wake_End when Waking /= Releasing is
+      begin
+         Releasing := null;
+      end Wait_For_Wake_End;
+   end Upload_Finishes;
+
+   task body Upload_Finisher is
+   begin
+      loop
+         declare
+            Job  : Upload_Finish_Job;
+            Wake : Prunt_Client_Access;
+         begin
+            Upload_Finishes.Next (Job);
+            Upload_Finishes.Complete (Job.ID, Finish_Upload (Job), Wake);
+
+            if Wake /= null then
+               --  Otherwise the reply would wait until the socket server next polls every blocked connection.
+               Unblock_Send (Wake.all);
+            end if;
+
+            Upload_Finishes.End_Wake;
+         exception
+            when E : others =>
+               Upload_Finishes.End_Wake;
+               My_Logger.Log
+                 (Conversions.To_Virtual_String
+                    ("Unhandled exception in Web_Server.Upload_Finisher: " & Exception_Information (E)));
+         end;
+      end loop;
+   end Upload_Finisher;
 
    overriding
    procedure Body_Error
@@ -1072,9 +1325,29 @@ package body Prunt.Web_Server is
    begin
       case Client.Content.Put_Fail_Reason is
          when No_Failure_Kind           =>
-            --  TODO: Currently we send a 204 when the user attempts to upload an empty file, but the file is not
-            --  actually created or replaced. We should either send a reply that indicated that or write the file.
-            Reply_Text (Client, 204, "No Content", "", True);
+            if Client.Content.Upload_Finish = No_Upload_Finish then
+               --  TODO: Currently we send a 204 when the user attempts to upload an empty file, but the file is not
+               --  actually created or replaced. We should either send a reply that indicated that or write the file.
+               Reply_Text (Client, 204, "No Content", "", True);
+            else
+               declare
+                  Done  : Boolean;
+                  Error : Ada.Strings.Unbounded.Unbounded_String;
+               begin
+                  Upload_Finishes.Take_Result (Client.Content.Upload_Finish, Done, Error);
+                  if not Done then
+                     --  The HTTP server calls this again once Upload_Finisher wakes this client.
+                     raise Content_Not_Ready;
+                  end if;
+
+                  Client.Content.Upload_Finish := No_Upload_Finish;
+                  if Ada.Strings.Unbounded.Length (Error) = 0 then
+                     Reply_Text (Client, 204, "No Content", "", True);
+                  else
+                     Reply_Text (Client, 500, "Internal Server Error", Ada.Strings.Unbounded.To_String (Error), True);
+                  end if;
+               end;
+            end if;
 
          when Uploads_Not_Dir_Kind      =>
             Reply_Text
@@ -1123,6 +1396,8 @@ package body Prunt.Web_Server is
             end;
       end case;
    exception
+      when Content_Not_Ready =>
+         raise;
       when E : others =>
          Reply_Text (Client, 500, "Internal Server Error", Exception_Information (E), True);
          My_Logger.Log
@@ -1160,6 +1435,7 @@ package body Prunt.Web_Server is
                         Client.Content.Put_Fail_Reason := File_Not_Regular_Kind;
                      else
                         Discard_Incomplete_Upload (Client);
+                        Stop_Waiting_For_Upload (Client);
 
                         --  The body goes to a separate file so that an existing upload of the same name stays intact
                         --  and nothing incomplete can be listed or run. Body_Received moves it into place.
@@ -1265,6 +1541,9 @@ package body Prunt.Web_Server is
       --  A connection that closes mid-body never reaches Body_Sent or Body_Received.
       Release_Extra_Content (Client);
       Discard_Incomplete_Upload (Client);
+
+      --  Upload_Finisher may still be waking this client, which must stay allocated until it is done.
+      Stop_Waiting_For_Upload (Client);
 
       Client.Content.Big_String_Content.Content := "";
       Client.Content.Post_Content.Content := Post_Bodies.Null_Bounded_String;

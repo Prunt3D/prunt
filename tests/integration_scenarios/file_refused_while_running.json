@@ -1,0 +1,20 @@
+{
+  "description": "Run a one-line file whose move takes seconds. Its only line has been read once the move starts, so the queue no longer holds the file, but another file is still refused until the move has run, as the status page shows the first file running until then. Once the machine is idle, the next file runs.",
+  "config": {},
+  "actions": [
+    { "kind": "submit_gcode", "command": "G28" },
+    { "kind": "wait_idle", "timeout_s": 5.0 },
+    { "kind": "submit_gcode_file", "commands": ["G1 X50 F300"] },
+    { "kind": "wait_for_motion", "timeout_s": 10.0 },
+    { "kind": "submit_gcode_file", "commands": ["G1 X0 Y20 F3000"], "expect_rejected": true },
+    { "kind": "wait_idle", "timeout_s": 30.0 },
+    { "kind": "submit_gcode_file", "commands": ["G1 X0 Y20 F3000"] },
+    { "kind": "wait_idle", "timeout_s": 30.0 }
+  ],
+  "expect": {
+    "final_position": { "X": 0.0, "Y": 20.0, "Z": 0.0, "E": 0.0 },
+    "position_tolerance": 0.05,
+    "max_position": { "X": 50.05 },
+    "estimate": { "unknown_waits": 0, "problem_line": 0, "finished": true }
+  }
+}

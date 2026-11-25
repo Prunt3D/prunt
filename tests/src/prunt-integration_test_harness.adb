@@ -27,6 +27,7 @@ with Ada.Exceptions;
 with Ada.Streams;
 with Ada.Strings.Fixed;
 with Ada.Strings.Unbounded; use Ada.Strings.Unbounded;
+with Ada.Strings.UTF_Encoding.Strings;
 with Ada.Text_IO;
 with GNAT.OS_Lib;
 with Prunt.Config;
@@ -1086,13 +1087,15 @@ package body Prunt.Integration_Test_Harness is
    end Report_Command_Executed;
 
    procedure Write_Gcode_File (Action : JSON_Value; Path : Virtual_String);
-   --  Write Action's "commands", then its "repeated_commands" "repeat_count" times, to Path, if it has commands.
+   --  Write Action's "commands", then its "repeated_commands" "repeat_count" times, to Path, if it has commands. With
+   --  "latin_1" set, the "commands" are written in Latin-1 rather than UTF-8, for a file that is not valid UTF-8.
 
    procedure Write_Gcode_File (Action : JSON_Value; Path : Virtual_String) is
    begin
       if Action.Has_Field ("commands") then
          declare
-            File : Prunt.Mockable.Text_IO.File_Type;
+            File    : Prunt.Mockable.Text_IO.File_Type;
+            Latin_1 : constant Boolean := Action.Has_Field ("latin_1") and then Boolean'(Action.Get ("latin_1").Get);
          begin
             Prunt.Mockable.Text_IO.Create
               (File, Prunt.Mockable.Text_IO.Out_File, VSS.Strings.Conversions.To_UTF_8_String (Path));
@@ -1102,7 +1105,11 @@ package body Prunt.Integration_Test_Harness is
                     VSS.Strings.Conversions.To_UTF_8_String (Virtual_String'(Command.Get));
                begin
                   Log_Event ("gcode", "write_gcode_file_line", Value => Line);
-                  Prunt.Mockable.Text_IO.Put_Line (File, Line);
+                  if Latin_1 then
+                     Prunt.Mockable.Text_IO.Put_Line (File, Ada.Strings.UTF_Encoding.Strings.Decode (Line));
+                  else
+                     Prunt.Mockable.Text_IO.Put_Line (File, Line);
+                  end if;
                end;
             end loop;
 
@@ -1390,6 +1397,13 @@ package body Prunt.Integration_Test_Harness is
             Write_Gcode_File (Action, Path);
 
             Log_Event ("gcode", "submit_gcode_file", Value => VSS.Strings.Conversions.To_UTF_8_String (Path));
+            if Action.Has_Field ("expect_rejected") and then Boolean'(Action.Get ("expect_rejected").Get) then
+               --  Check once, without advancing the simulated machine, that the controller refuses the file, as it
+               --  does while another file is queued or running.
+               Submit_File (Path, Success);
+               Assert (not Success, "The controller accepted a G-code file while another was queued or running.");
+               return;
+            end if;
             Samples_At_File_Submit := Machine.Sample_Count;
             declare
                Deadline : constant Ada.Calendar.Time := Ada.Calendar."+" (Ada.Calendar.Clock, Submit_Timeout_S);
@@ -1444,6 +1458,28 @@ package body Prunt.Integration_Test_Harness is
                  ("estimate",
                   "manual",
                   Value => VSS.Strings.Conversions.To_UTF_8_String (Controller_Instance.Print_Time_Estimate_Summary));
+            end if;
+         end;
+      elsif Kind = "replace_gcode_file" then
+         --  Write "commands" to the file at "path", as an upload that replaces it does, and tell the controller, as
+         --  the web server does. With "expect_estimate_kept", check whether the latest print-time estimate is still
+         --  of that path: true when a file running from it was estimated, false when the estimate is dropped.
+         declare
+            use all type Prunt.Print_Time_Estimates.Estimate_Phase;
+
+            Path     : constant Virtual_String := Action.Get ("path").Get;
+            Estimate : Controller_Instance.Print_Time_Estimate;
+         begin
+            Write_Gcode_File (Action, Path);
+            Log_Event ("gcode", "replace_gcode_file", Value => VSS.Strings.Conversions.To_UTF_8_String (Path));
+            Controller_Instance.Forget_Replaced_File (Path);
+            if Action.Has_Field ("expect_estimate_kept") then
+               Estimate := Controller_Instance.Get_Print_Time_Estimate;
+               Assert
+                 ((Estimate.Phase /= No_Estimate and then Estimate.File_Name = Path)
+                  = Boolean'(Action.Get ("expect_estimate_kept").Get),
+                  "After the file was replaced, the latest print-time estimate was: "
+                  & VSS.Strings.Conversions.To_UTF_8_String (Controller_Instance.Print_Time_Estimate_Summary));
             end if;
          end;
       elsif Kind = "real_time_delay" then
