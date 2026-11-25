@@ -36,4 +36,13 @@ package body Prunt.Mockable.Directories is
       Filesystem.Rename (Old_Name, New_Name);
    end Rename;
 
+   function Size (Name : String) return Long_Long_Integer is
+      Result : Long_Long_Integer := 0;
+   begin
+      for Index in 1 .. Filesystem.Line_Count (Name) loop
+         Result := @ + Long_Long_Integer (Filesystem.Read_Line (Name, Index)'Length) + 1;
+      end loop;
+      return Result;
+   end Size;
+
 end Prunt.Mockable.Directories;

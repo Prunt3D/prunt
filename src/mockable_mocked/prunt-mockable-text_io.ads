@@ -54,6 +54,9 @@ package Prunt.Mockable.Text_IO is
    function Is_Open (File : File_Type) return Boolean;
    --  Return True when File is currently open.
 
+   procedure Reset (File : in out File_Type);
+   --  Return to the start of File, keeping its mode.
+
 private
 
    use Ada.Strings.Unbounded;

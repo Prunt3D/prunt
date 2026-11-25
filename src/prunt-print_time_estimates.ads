@@ -42,6 +42,18 @@ package Prunt.Print_Time_Estimates is
    --
    --  This is a plain data structure; callers that share it between tasks must lock it.
 
+   type Estimator_Settings is record
+      Memory          : Long_Long_Integer := 50_000_000;
+      --  Storage for the line-to-time curve of an estimate. About 780,000 points fit in the default, which keeps every
+      --  line of most files. It is allocated once, but its pages are only touched as points are used.
+      Refine_Error    : Time := 1.0 * s;
+      --  While a file runs, its estimate is repeated from the start of the file once merged lines could make the time
+      --  left anywhere in the next Near_Term_Horizon of it off by more than this.
+      Refine_Interval : Duration := 60.0;
+      --  The least real time between the end of one pass over a running file and the start of the next.
+   end record;
+   --  How a controller estimates print times. Only tests should need anything but the defaults.
+
    Near_Term_Horizon : constant Time := 600.0 * s;
    --  A point this much estimated time after the start of its pass weighs half as much when choosing what to merge,
    --  and one twice as far a third as much.
@@ -143,7 +155,18 @@ package Prunt.Print_Time_Estimates is
    end record;
 
    function Remaining (This : Timeline; Completed_Line : File_Line_Count) return Remaining_Estimate;
-   --  Estimate what remains once every line up to Completed_Line has run.
+   --  Estimate what remains once every line up to Completed_Line has run. Completed_Line must not be before the last
+   --  line passed to Discard_Before or to Start_Pass as Kept_From.
+
+   function Total (This : Timeline) return Remaining_Estimate;
+   --  Estimate the whole file, from the published pass or, before one is published, from the pass being built, as
+   --  Remaining after line 0 would before any point was released. Its Error_Bound is zero: merging points never
+   --  changes the time at the end of the last one.
+
+   function Error_Ahead (This : Timeline; Completed_Line : File_Line_Count; Window : Time) return Time;
+   --  Return the largest Error_Bound of the published pass's estimates after the lines from Completed_Line up to
+   --  Window of estimated time later, or zero if no pass is published. A new pass with Completed_Line as Kept_From
+   --  spends every point on the lines after it, so it would bound them more tightly.
 
    function Reason_Count (This : Timeline) return Reason_Index'Base;
    --  Return how many reasons have been seen since Clear.
@@ -172,7 +195,46 @@ package Prunt.Print_Time_Estimates is
    --  Call Process for each span of lines after Completed_Line that holds unknown waits, in line order, from the pass
    --  being built up to the line it has reached and from the published pass after that.
 
+   Easing_Time : constant Time := 5.0 * s;
+   --  How quickly a Countdown takes in a jump in the remaining time. An update Easing_Time after the last one takes in
+   --  half of what is left of it, and frequent updates take it in like exponential decay with this time constant.
+
+   type Countdown is private;
+   --  Turns the remaining time at the position the machine has reached into a remaining time for the user, which
+   --  counts down between positions and does not jump when the estimate does.
+
+   procedure Reset (This : out Countdown);
+   --  Forget every earlier position, so that the next Update shows its remaining time unchanged.
+
+   procedure Update
+     (This        : in out Countdown;
+      Clock       : Time;
+      Position    : Planner_Corner_ID;
+      At_Position : Time;
+      At_Next     : Time;
+      Shown       : out Time)
+   with Pre => At_Position >= 0.0 * s and then At_Next >= 0.0 * s, Post => Shown >= 0.0 * s;
+   --  Return the remaining time to show at Clock, which is on any clock and must not decrease between calls. Position
+   --  identifies how far the machine has got: when it changes, the machine has just reached it and At_Position
+   --  remains. Until it changes again, the remaining time counts down with Clock, but not below At_Next, which remains
+   --  once the machine reaches the next position, so it holds while the machine waits. When the remaining time differs
+   --  from what the previous call's arguments predicted, because the machine reached a position early or late or the
+   --  estimate changed, the difference is taken in over about Easing_Time instead of at once.
+
 private
+
+   type Countdown is record
+      Started     : Boolean := False;
+      Position    : Planner_Corner_ID := 0;
+      Reached_At  : Time := 0.0 * s;
+      --  When the machine reached Position.
+      At_Position : Time := 0.0 * s;
+      At_Next     : Time := 0.0 * s;
+      --  The arguments of the last call.
+      Last_Clock  : Time := 0.0 * s;
+      Offset      : Time := 0.0 * s;
+      --  What the shown remaining time still differs by from the estimate, as of Last_Clock.
+   end record;
 
    subtype Knot_Index is Knot_Count;
    No_Knot : constant Knot_Index := 0;

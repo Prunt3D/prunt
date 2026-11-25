@@ -602,6 +602,50 @@ package body Prunt.Print_Time_Estimates is
       return Result;
    end Remaining;
 
+   function Total (This : Timeline) return Remaining_Estimate is
+      Slot   : constant Curve_Slot := (if This.Published_Exists then This.Published else This.Building);
+      C      : Curve renames This.Curves (Slot);
+      Result : Remaining_Estimate;
+   begin
+      if not This.Published_Exists and then not (This.Building_Active and then C.Head /= No_Knot) then
+         return Result;
+      end if;
+
+      --  Times are cumulative from the start of the file, and Summaries count the stops of every line, including those
+      --  before Kept_From and those of released points.
+      Result.Known_Time := This.Times (C.Tail);
+      for Index in 1 .. This.Reasons_Seen loop
+         Result.Unknown_Waits := @ + C.Summaries (Index).Unknown_Stops;
+      end loop;
+      Result.Complete := This.Published_Exists;
+      Result.Last_Line := This.Lines (C.Tail);
+      return Result;
+   end Total;
+
+   function Error_Ahead (This : Timeline; Completed_Line : File_Line_Count; Window : Time) return Time is
+      C       : Curve renames This.Curves (This.Published);
+      Point   : Knot_Index;
+      After   : Knot_Index;
+      Horizon : Time;
+      Largest : Time := 0.0 * s;
+   begin
+      if not This.Published_Exists then
+         return Largest;
+      end if;
+
+      Horizon := Value_At (This, This.Published, Completed_Line).At_Time + Window;
+      Point := C.Head;
+      loop
+         After := This.Next (Point);
+         exit when After = No_Knot or else This.Times (Point) > Horizon;
+         if This.Lines (After) > Completed_Line then
+            Largest := Time'Max (Largest, This.Errors (After));
+         end if;
+         Point := After;
+      end loop;
+      return Largest;
+   end Error_Ahead;
+
    function Reason_Count (This : Timeline) return Reason_Index'Base
    is (This.Reasons_Seen);
 
@@ -671,5 +715,55 @@ package body Prunt.Print_Time_Estimates is
          Walk (This.Published, File_Line_Count'Max (Completed_Line, Progress), File_Line_Count'Last);
       end if;
    end Iterate_Unknown_Waits;
+
+   procedure Reset (This : out Countdown) is
+   begin
+      This := (others => <>);
+   end Reset;
+
+   procedure Update
+     (This        : in out Countdown;
+      Clock       : Time;
+      Position    : Planner_Corner_ID;
+      At_Position : Time;
+      At_Next     : Time;
+      Shown       : out Time)
+   is
+      function Left_Since_Reached return Time
+      is (Time'Max (This.At_Position - (Clock - This.Reached_At), This.At_Next));
+      --  The remaining time that This's position and arguments give at Clock.
+
+      Predicted : Time := 0.0 * s;
+      Left      : Time;
+   begin
+      if This.Started then
+         Predicted := Left_Since_Reached;
+         declare
+            Step : constant Time := Time'Max (0.0 * s, Clock - This.Last_Clock);
+         begin
+            --  Keep Easing_Time / (Step + Easing_Time) of the offset, which composes almost like exponential decay
+            --  without calling into the math library.
+            This.Offset := @ * (Easing_Time / (Step + Easing_Time));
+         end;
+      end if;
+
+      if not This.Started or else Position /= This.Position then
+         This.Position := Position;
+         This.Reached_At := Clock;
+      end if;
+      This.At_Position := At_Position;
+      This.At_Next := At_Next;
+      Left := Left_Since_Reached;
+
+      if This.Started then
+         --  Show the same remaining time as the previous arguments would have, and ease out the difference.
+         This.Offset := @ + Predicted - Left;
+      else
+         This.Offset := 0.0 * s;
+         This.Started := True;
+      end if;
+      This.Last_Clock := Clock;
+      Shown := Time'Max (0.0 * s, Left + This.Offset);
+   end Update;
 
 end Prunt.Print_Time_Estimates;

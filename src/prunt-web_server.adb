@@ -662,7 +662,9 @@ package body Prunt.Web_Server is
                         if Is_Open (Client.Content.File) then
                            Close (Client.Content.File);
                         end if;
-                        Open (Client.Content.File, In_File, File_Path);
+                        --  GNAT refuses a second open of a file unless every open says how it is shared, and the
+                        --  G-code queue and the print-time estimator may be reading it with shared=no.
+                        Open (Client.Content.File, In_File, File_Path, Form => "shared=no");
                         Send_Status_Line (Client, 200, "OK");
                         Send_Date (Client);
                         Send_Server (Client);

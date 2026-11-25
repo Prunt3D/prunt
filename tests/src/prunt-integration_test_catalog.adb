@@ -139,6 +139,14 @@ package body Prunt.Integration_Test_Catalog is
       (To_Unbounded_String ("integration.motor_drivers"),
        To_Unbounded_String ("integration_scenarios/motor_drivers.json")),
       (To_Unbounded_String ("integration.power_control"),
+       To_Unbounded_String ("integration_scenarios/power_control.json")),
+      (To_Unbounded_String ("integration.estimate_motion_file"),
+       To_Unbounded_String ("integration_scenarios/estimate_motion_file.json")),
+      (To_Unbounded_String ("integration.estimate_rejected_line"),
+       To_Unbounded_String ("integration_scenarios/estimate_rejected_line.json")),
+      (To_Unbounded_String ("integration.estimate_heater_wait"),
+       To_Unbounded_String ("integration_scenarios/estimate_heater_wait.json")),
+      (To_Unbounded_String ("integration.estimate_progress_refined"),
 
    procedure Check_Scenario_Files is
       use Ada.Directories;

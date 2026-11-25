@@ -27,6 +27,7 @@ with Prunt.Config;
 with Prunt.Controller_Generic_Types;
 with Prunt.Exception_Occurrence_Holders;
 with Prunt.Motion_Planner;
+with Prunt.Print_Time_Estimates;
 with System.Multiprocessors;
 
 private with Ada.Containers.Indefinite_Holders;
@@ -61,6 +62,7 @@ private with Prunt.Indefinite_Ordered_Maps_With_Insertion_Order;
 private with Prunt.Kinematic_Transforms;
 private with Prunt.Logger;
 private with Prunt.Module_Types;
+private with Prunt.Idle_Scheduling;
 private with Prunt.Motion_Planner.Planner;
 private with Prunt.Status_Manager;
 private with Prunt.Smart_Plugs;
@@ -163,6 +165,9 @@ generic
    --  Maximum number of corners in a planner block for this controller. Defaults to the value from
    --  Prunt.Command_Line_Arguments.
 
+   Print_Time_Estimate_Settings : Print_Time_Estimates.Estimator_Settings := (others => <>);
+   --  How this controller estimates print times. See Get_Print_Time_Estimate.
+
    Disable_Default_Modules : Boolean := False;
 
    Extra_Modules : Module_Maps.Map := [];
@@ -232,6 +237,51 @@ package Prunt.Controller is
 
    function Ready_For_Gcode return Boolean;
    --  Return True once the G-code processor task is running and ready to consume queued commands/files.
+
+   type Print_Time_Estimate_Phase is (No_Estimate, Estimating, Estimated, Estimate_Cancelled);
+
+   type Print_Progress is (Not_Running, Running, Finished);
+   --  Whether the estimated file is running on the machine. Running lasts until the motion of its last line has been
+   --  sent to the hardware, or until it is cancelled, which makes it Not_Running.
+
+   type Print_Time_Estimate is record
+      Phase         : Print_Time_Estimate_Phase := No_Estimate;
+      Known_Time    : Time := 0.0 * s;
+      --  Estimated time of the file's motion and of the waits whose length is known: the whole file once Estimated,
+      --  and the lines estimated so far while Estimating.
+      Error_Bound   : Time := 0.0 * s;
+      --  While the file runs, how far the estimate that Remaining_Time counts down from can be from what the planner
+      --  computed, because lines were merged to bound memory. Known_Time is exact.
+      Unknown_Waits : Long_Long_Integer := 0;
+      --  Stops whose length can not be known in advance, such as waiting for a heater or homing.
+      Problem_Line  : File_Line_Count := 0;
+      --  The line at which the file would be rejected or stop the machine, or 0 if it would run to its end.
+
+      Progress                : Print_Progress := Not_Running;
+      Executed_Line           : File_Line_Count := 0;
+      --  While the file runs, the last line that has run as far as the motion sent to the hardware shows.
+      Remaining_Time          : Time := 0.0 * s;
+      --  While the file runs, the estimated time left of its motion and known waits. It counts down between the
+      --  positions that the machine reports and holds while the machine waits, and changes in the estimate are eased
+      --  in over a few seconds, so a finish time computed from it does not jump. It covers the lines estimated so far
+      --  while Estimating.
+      Unsmoothed_Remaining    : Time := 0.0 * s;
+      --  While the file runs, the estimated time left from the last position that the machine reported, without
+      --  counting down from it or easing in changes.
+      Remaining_Unknown_Waits : Long_Long_Integer := 0;
+      --  While the file runs, the stops of unknown length still ahead.
+      Passes                  : Natural := 0;
+      --  How many times the whole file has been estimated. Passes after the first refine the lines that have not run.
+   end record;
+
+   function Get_Print_Time_Estimate return Print_Time_Estimate;
+   --  Return the estimate of the file that started last and, while it runs, its progress. Estimates run in the
+   --  background at idle priority as each file starts, and assume that motion planning keeps up with execution. While
+   --  the file runs, estimates are repeated from its start whenever merged lines make the estimate of the next few
+   --  minutes inexact, and only the lines that have not run are kept in detail.
+
+   function Print_Time_Estimate_Summary return Virtual_String;
+   --  Describe the estimate of the file that started last and its progress for the user.
 
    procedure Apply_Untrusted_Config_Patch
      (Patch    : Virtual_String;
@@ -709,6 +759,31 @@ private
         Max_Corners                       => 100,
         Allow_Blended_Entry               => Block_Allows_Blended_Entry);
 
+   type Estimate_Corner_Data is null record;
+   --  Stands in for each item of corner data on the estimating planner, which never processes it. The per-corner and
+   --  per-block counts of corner data still end blocks where they end on the machine. The storage limit is never
+   --  reached on the estimating planner, but the count limits are reached long before it on the machine too.
+
+   package My_Estimating_Motion_Planner is new
+     Motion_Planner.Planner
+       (Motor_Name                        => Motor_Name,
+        Motor_Position_Map                => Transforms.Motor_Position_Map,
+        Motor_Delta_Limits                => Motor_Position,
+        Maximum_Deltas_Per_Command        => Hardware_Maximum_Deltas_Per_Command,
+        Flush_Resetting_Data_Type         => Extra_Block_Resetting_Data_Holders.Holder,
+        Flush_Resetting_Data_Type_Default => Extra_Block_Resetting_Data_Holders.Empty_Holder,
+        Corner_Extra_Data_Type            => Estimate_Corner_Data,
+        Home_Move_Minimum_Coast_Time      => 5.0 * Interpolation_Time,
+        Home_Move_Maximum_Tail_Time       => Dimensionless (Maximum_Loop_Move_Tail_Length) * 0.99 * Interpolation_Time,
+        Interpolation_Time                => Interpolation_Time,
+        Max_Corners                       => Max_Planner_Block_Corners,
+        Allow_Blended_Entry               => Block_Allows_Blended_Entry,
+        Input_Queue_Wait_Threshold        => Gcode_Line_Planner_Input_Reserve,
+        Estimation_Mode                   => True,
+        Prepare_Planner_Task              => Idle_Scheduling.Use_Idle_Scheduling);
+   --  Plans print-time estimates with the primary planner's limits, so that its blocks end where the machine's do. Its
+   --  tasks float on any CPU at idle priority, so that only idle time is spent on estimates.
+
    procedure Start_Planner_Block
      (Resetting_Data : Extra_Block_Resetting_Data_Holders.Holder; Last_Command_Index : Command_Index);
    --  Receive notification that step generation has started a planner block.
@@ -1044,11 +1119,14 @@ private
       Homing_Updates_Processed  : Homing_Update_Processed_Array := [others => True];
    end Planner_State_Type;
 
-   Primary_Planner_State : Planner_State_Type;
-   Pause_Planner_State   : Planner_State_Type;
-   Pause_Default_State   : Planner_State_Type;
+   Primary_Planner_State  : Planner_State_Type;
+   Pause_Planner_State    : Planner_State_Type;
+   Pause_Default_State    : Planner_State_Type;
+   Estimate_Planner_State : Planner_State_Type;
 
-   type Planner_Target_Kind is (Primary_Planner_Target, Pause_Planner_Target);
+   type Planner_Target_Kind is (Primary_Planner_Target, Pause_Planner_Target, Estimate_Planner_Target);
+   --  Estimate_Planner_Target plans a print-time estimate on My_Estimating_Motion_Planner, for estimation instances of
+   --  the modules. Nothing it plans is executed.
 
    type Planner_Wrapper is new Generic_Types.Planner_Interface with record
       Startup_Mode : Boolean := False;
@@ -1141,9 +1219,8 @@ private
    --  Report whether cancellation is currently interrupting primary G-code processing.
 
    overriding
-   function Is_Estimate (This : Planner_Wrapper with Unreferenced) return Boolean
-   is (False);
-   --  This planner drives the machine.
+   function Is_Estimate (This : Planner_Wrapper) return Boolean
+   is (This.Target = Estimate_Planner_Target);
 
    overriding
    function Get_Last_Command_Index (This : Planner_Block_End_Context) return Command_Index;

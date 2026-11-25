@@ -426,6 +426,114 @@ package body Prunt.Controller is
       end Homing_Update_Completed;
    end Planner_State_Type;
 
+   function Line_Is_Empty (Args : Gcode_Arguments.Arguments) return Boolean;
+   --  Return whether a parsed line has no arguments, such as a blank or comment-only line.
+
+   function Extract_Command_Identifier (Args : in out Gcode_Arguments.Arguments) return Gcode_Command_Identifier;
+   --  Consume and return the line's single G or M command identifier.
+
+   function Line_Is_Empty (Args : Gcode_Arguments.Arguments) return Boolean is
+      use type Gcode_Arguments.Argument_Kind;
+   begin
+      for Index in Gcode_Arguments.Arguments_Index loop
+         if Gcode_Arguments.Kind (Args, Index) /= Gcode_Arguments.Non_Existent_Kind then
+            return False;
+         end if;
+      end loop;
+
+      return True;
+   end Line_Is_Empty;
+
+   function Extract_Command_Identifier (Args : in out Gcode_Arguments.Arguments) return Gcode_Command_Identifier is
+      use type Gcode_Arguments.Argument_Kind;
+
+      G_Present : constant Boolean := Gcode_Arguments.Kind (Args, 'G') /= Gcode_Arguments.Non_Existent_Kind;
+      M_Present : constant Boolean := Gcode_Arguments.Kind (Args, 'M') /= Gcode_Arguments.Non_Existent_Kind;
+
+      function Extract_Integer_Command_Identifier
+        (Argument : Gcode_Identifier_Argument_Index) return Gcode_Command_Identifier;
+
+      function Extract_Integer_Command_Identifier
+        (Argument : Gcode_Identifier_Argument_Index) return Gcode_Command_Identifier is
+      begin
+         if Gcode_Arguments.Kind (Args, Argument) /= Gcode_Arguments.Integer_Kind then
+            if Argument = 'G' then
+               raise Gcode_Arguments.Parse_Error with "G-code G identifier must be an integer.";
+            end if;
+
+            raise Gcode_Arguments.Parse_Error with "G-code M identifier must be an integer.";
+         end if;
+
+         return (Argument => Argument, Number => Gcode_Arguments.Consume_Integer (Args, Argument));
+      end Extract_Integer_Command_Identifier;
+   begin
+      if G_Present = M_Present then
+         raise Gcode_Arguments.Parse_Error with "Each G-code line must contain exactly one G or M command identifier.";
+      end if;
+
+      if G_Present then
+         return Extract_Integer_Command_Identifier ('G');
+      end if;
+
+      return Extract_Integer_Command_Identifier ('M');
+   end Extract_Command_Identifier;
+
+   package Estimates is
+
+      --  Print-time estimates. When a file starts, the G-code processor captures the planned state of the live modules
+      --  and of the primary planner, which the file's first line sees, and hands it here with a second reader of the
+      --  file. Producer runs the file through estimation instances of the modules, initialized from the configuration
+      --  the live ones were built from and restored from the captured state, which plan on Estimate_Planner_Target.
+      --  Consumer times every block that My_Estimating_Motion_Planner plans and records it by file line. Both tasks
+      --  run at idle priority and nothing waits for their work, so starving them only delays the estimate, although
+      --  the G-code processor takes locks that they hold briefly, so under full load it may wait for one of them to
+      --  run again. One estimate runs at a time, and starting another cancels it.
+
+      procedure Start_For_File (File_Name : Virtual_String; Live_Instances : Module_Instance_Maps.Map);
+      --  Estimate File_Name before the G-code processor dispatches its first line. Must be called on the processor's
+      --  task, between lines, with the live module instances. Takes the queue's estimate reader. Does not wait.
+
+      procedure Refresh_Module_Config;
+      --  Take a snapshot of the stored configuration, which the live modules have just been initialized from, to
+      --  initialize the estimation instances of later estimates.
+
+      procedure Track_Line (Line : File_Line_Count; File_Ended : Boolean);
+      --  Record that the G-code processor has finished dispatching Line of the file that started last, and whether no
+      --  line of it follows. Must be called on the processor's task after each line of a file, including one that is
+      --  rejected.
+
+      procedure Stop;
+      --  Cancel the estimate in progress, if any, and stop tracking its file's progress. Does not wait.
+
+      function Stopping return Boolean;
+      --  Return whether the estimate in progress is being cancelled.
+
+      function Executed_Corner_ID return Planner_Corner_ID;
+      --  Return the last corner of My_Estimating_Motion_Planner that the estimate has timed. Estimation instances
+      --  treat it as executed.
+
+      procedure Motion_Preparers (Handlers : out Module_Instance_Vectors.Vector);
+      --  Return the estimation instances that prepare motion.
+
+      procedure Extrusion_Validators (Handlers : out Module_Instance_Vectors.Vector);
+      --  Return the estimation instances that validate extrusion.
+
+      function Summary return Virtual_String;
+      --  Describe the latest estimate and its file's progress for the user.
+
+      function Status return Print_Time_Estimate;
+      --  Return the latest estimate and its file's progress.
+
+   end Estimates;
+
+   package body Estimates is separate;
+
+   function Get_Print_Time_Estimate return Print_Time_Estimate
+   is (Estimates.Status);
+
+   function Print_Time_Estimate_Summary return Virtual_String
+   is (Estimates.Summary);
+
    function Primary_Axis_Is_Homed (Axis : Axis_Name) return Boolean is
    begin
       return Primary_Planner_State.Axis_Is_Homed (Axis);
@@ -435,11 +543,14 @@ package body Prunt.Controller is
    function Get_Last_Position (This : Planner_Wrapper) return Position is
    begin
       case This.Target is
-         when Primary_Planner_Target =>
+         when Primary_Planner_Target  =>
             return Primary_Planner_State.Get_Last_Position;
 
-         when Pause_Planner_Target   =>
+         when Pause_Planner_Target    =>
             return Pause_Planner_State.Get_Last_Position;
+
+         when Estimate_Planner_Target =>
+            return Estimate_Planner_State.Get_Last_Position;
       end case;
    end Get_Last_Position;
 
@@ -447,11 +558,14 @@ package body Prunt.Controller is
    function Next_Move_Starts_From_Stop (This : Planner_Wrapper) return Boolean is
    begin
       case This.Target is
-         when Primary_Planner_Target =>
+         when Primary_Planner_Target  =>
             return Primary_Planner_State.Next_Move_Starts_From_Stop;
 
-         when Pause_Planner_Target   =>
+         when Pause_Planner_Target    =>
             return False;
+
+         when Estimate_Planner_Target =>
+            return Estimate_Planner_State.Next_Move_Starts_From_Stop;
       end case;
    end Next_Move_Starts_From_Stop;
 
@@ -459,11 +573,14 @@ package body Prunt.Controller is
    function Get_Last_Kinematic_Parameters (This : Planner_Wrapper) return Motion_Planner.Kinematic_Parameters is
    begin
       case This.Target is
-         when Primary_Planner_Target =>
+         when Primary_Planner_Target  =>
             return Primary_Planner_State.Get_Last_Kinematic_Parameters;
 
-         when Pause_Planner_Target   =>
+         when Pause_Planner_Target    =>
             return Pause_Planner_State.Get_Last_Kinematic_Parameters;
+
+         when Estimate_Planner_Target =>
+            return Estimate_Planner_State.Get_Last_Kinematic_Parameters;
       end case;
    end Get_Last_Kinematic_Parameters;
 
@@ -471,18 +588,23 @@ package body Prunt.Controller is
    function Get_State_Anchor_Corner_ID (This : Planner_Wrapper) return Planner_Corner_ID is
    begin
       case This.Target is
-         when Primary_Planner_Target =>
-            return My_Motion_Planner.Get_Last_Assigned_Corner_ID;
+         when Primary_Planner_Target  =>
+            return My_Motion_Planner.Get_State_Anchor_Corner_ID;
 
-         when Pause_Planner_Target   =>
+         when Pause_Planner_Target    =>
             return My_Step_Generator.Get_Last_Executed_Primary_Corner_ID;
+
+         when Estimate_Planner_Target =>
+            return My_Estimating_Motion_Planner.Get_Last_Assigned_Corner_ID;
       end case;
    end Get_State_Anchor_Corner_ID;
 
    overriding
    function Get_Last_Executed_Corner_ID (This : Planner_Wrapper) return Planner_Corner_ID is
-      pragma Unreferenced (This);
    begin
+      if This.Target = Estimate_Planner_Target then
+         return Estimates.Executed_Corner_ID;
+      end if;
       return My_Step_Generator.Get_Last_Executed_Primary_Corner_ID;
    end Get_Last_Executed_Corner_ID;
 
@@ -491,7 +613,7 @@ package body Prunt.Controller is
       Generation : Homing_Update_Generation;
    begin
       case This.Target is
-         when Primary_Planner_Target =>
+         when Primary_Planner_Target  =>
             Primary_Planner_State.Start_Homing_Update (Axis, Generation);
             This.Flush
               (Axis_Homing_Update_Event'
@@ -508,8 +630,16 @@ package body Prunt.Controller is
                delay 0.01;
             end loop;
 
-         when Pause_Planner_Target   =>
+         when Pause_Planner_Target    =>
             Pause_Planner_State.Mark_Axis_Homed (Axis);
+
+         when Estimate_Planner_Target =>
+            --  The machine waits here until the flush executes. An estimate takes the new state at once but keeps the
+            --  stop, so that its blocks end where the machine's do.
+            Estimate_Planner_State.Mark_Axis_Homed (Axis);
+            This.Flush
+              (Axis_Homing_Update_Event'
+                 (Target => Estimate_Planner_Target, Axis => Axis, Homed => True, Generation => 0));
       end case;
    end Mark_Axis_Homed;
 
@@ -585,7 +715,7 @@ package body Prunt.Controller is
       Generation : Homing_Update_Generation;
    begin
       case This.Target is
-         when Primary_Planner_Target =>
+         when Primary_Planner_Target  =>
             Primary_Planner_State.Start_Homing_Update (Axis, Generation);
             This.Flush
               (Axis_Homing_Update_Event'
@@ -600,8 +730,15 @@ package body Prunt.Controller is
                delay 0.01;
             end loop;
 
-         when Pause_Planner_Target   =>
+         when Pause_Planner_Target    =>
             Pause_Planner_State.Mark_Axis_Unhomed (Axis);
+
+         when Estimate_Planner_Target =>
+            --  As for Mark_Axis_Homed.
+            Estimate_Planner_State.Mark_Axis_Unhomed (Axis);
+            This.Flush
+              (Axis_Homing_Update_Event'
+                 (Target => Estimate_Planner_Target, Axis => Axis, Homed => False, Generation => 0));
       end case;
    end Mark_Axis_Unhomed;
 
@@ -609,18 +746,30 @@ package body Prunt.Controller is
    function Axis_Is_Homed (This : Planner_Wrapper; Axis : Axis_Name) return Boolean is
    begin
       case This.Target is
-         when Primary_Planner_Target =>
+         when Primary_Planner_Target  =>
             return Primary_Planner_State.Axis_Is_Homed (Axis);
 
-         when Pause_Planner_Target   =>
+         when Pause_Planner_Target    =>
             return Pause_Planner_State.Axis_Is_Homed (Axis);
+
+         when Estimate_Planner_Target =>
+            return Estimate_Planner_State.Axis_Is_Homed (Axis);
       end case;
    end Axis_Is_Homed;
 
    overriding
    function Cancellation_Is_Active (This : Planner_Wrapper) return Boolean is
    begin
-      return This.Target = Primary_Planner_Target and then Gcode_Cancellation_Barrier.Is_Cancellation_Active;
+      case This.Target is
+         when Primary_Planner_Target  =>
+            return Gcode_Cancellation_Barrier.Is_Cancellation_Active;
+
+         when Pause_Planner_Target    =>
+            return False;
+
+         when Estimate_Planner_Target =>
+            return Estimates.Stopping;
+      end case;
    end Cancellation_Is_Active;
 
    overriding
@@ -629,11 +778,15 @@ package body Prunt.Controller is
       Context.Wait_For_Idle;
 
       case This.Target is
-         when Primary_Planner_Target =>
+         when Primary_Planner_Target  =>
             Primary_Planner_State.Apply_Homing_Update (This.Axis, This.Homed, This.Generation);
 
-         when Pause_Planner_Target   =>
+         when Pause_Planner_Target    =>
             Pause_Planner_State.Apply_Homing_Update (This.Axis, This.Homed, This.Generation);
+
+         when Estimate_Planner_Target =>
+            --  Estimates never run block-end handlers.
+            null;
       end case;
    end Process_After_Block;
 
@@ -641,7 +794,7 @@ package body Prunt.Controller is
    procedure Validate_Extrusion (This : Planner_Wrapper; E_Delta : Length) is
       Handlers : Module_Instance_Vectors.Vector;
    begin
-      if E_Delta = 0.0 * mm or else This.Target /= Primary_Planner_Target then
+      if E_Delta = 0.0 * mm or else This.Target = Pause_Planner_Target then
          return;
       end if;
       if not (for some Motor in Motor_Name =>
@@ -650,7 +803,11 @@ package body Prunt.Controller is
          return;
       end if;
 
-      Extrusion_Validator_Instances.Snapshot (Handlers);
+      if This.Target = Estimate_Planner_Target then
+         Estimates.Extrusion_Validators (Handlers);
+      else
+         Extrusion_Validator_Instances.Snapshot (Handlers);
+      end if;
       for Instance of Handlers loop
          Extrusion_Setpoint_Validator'Class (Instance.Get.Element.all).Validate_Extrusion_Setpoints;
       end loop;
@@ -667,7 +824,11 @@ package body Prunt.Controller is
          return;
       end if;
 
-      Motion_Preparer_Instances.Snapshot (Handlers);
+      if This.Target = Estimate_Planner_Target then
+         Estimates.Motion_Preparers (Handlers);
+      else
+         Motion_Preparer_Instances.Snapshot (Handlers);
+      end if;
       for Instance of Handlers loop
          My_Modules.Motion_Preparer'Class (Instance.Get.Element.all).Prepare_For_Motion
            (Self_Ref      => Instance,
@@ -710,16 +871,22 @@ package body Prunt.Controller is
       This.Prepare_Motors_For_Motion ([for Axis in Axis_Name => Pos (Axis) /= Last_Position (Axis)]);
 
       case This.Target is
-         when Primary_Planner_Target =>
+         when Primary_Planner_Target  =>
             My_Motion_Planner.Enqueue_Move
               (Pos => Pos, Feedrate => Feedrate, Dwell_After => Dwell_After, Ignore_Bounds => Ignore_Bounds);
             Primary_Planner_State.Set_Last_Position (Pos);
             Primary_Planner_State.Set_Next_Move_Starts_From_Stop (False);
 
-         when Pause_Planner_Target   =>
+         when Pause_Planner_Target    =>
             My_Pause_Motion_Planner.Enqueue_Move
               (Pos => Pos, Feedrate => Feedrate, Dwell_After => Dwell_After, Ignore_Bounds => Ignore_Bounds);
             Pause_Planner_State.Set_Last_Position (Pos);
+
+         when Estimate_Planner_Target =>
+            My_Estimating_Motion_Planner.Enqueue_Move
+              (Pos => Pos, Feedrate => Feedrate, Dwell_After => Dwell_After, Ignore_Bounds => Ignore_Bounds);
+            Estimate_Planner_State.Set_Last_Position (Pos);
+            Estimate_Planner_State.Set_Next_Move_Starts_From_Stop (False);
       end case;
    end Add_Corner;
 
@@ -754,16 +921,22 @@ package body Prunt.Controller is
         ([for Axis in Axis_Name => Axis in X_Axis | Y_Axis or else Pos (Axis) /= Last_Position (Axis)]);
 
       case This.Target is
-         when Primary_Planner_Target =>
+         when Primary_Planner_Target  =>
             My_Motion_Planner.Enqueue_Helix
               (Pos => Pos, Center => Center, Clockwise => Clockwise, Feedrate => Feedrate, Dwell_After => Dwell_After);
             Primary_Planner_State.Set_Last_Position (Pos);
             Primary_Planner_State.Set_Next_Move_Starts_From_Stop (False);
 
-         when Pause_Planner_Target   =>
+         when Pause_Planner_Target    =>
             My_Pause_Motion_Planner.Enqueue_Helix
               (Pos => Pos, Center => Center, Clockwise => Clockwise, Feedrate => Feedrate, Dwell_After => Dwell_After);
             Pause_Planner_State.Set_Last_Position (Pos);
+
+         when Estimate_Planner_Target =>
+            My_Estimating_Motion_Planner.Enqueue_Helix
+              (Pos => Pos, Center => Center, Clockwise => Clockwise, Feedrate => Feedrate, Dwell_After => Dwell_After);
+            Estimate_Planner_State.Set_Last_Position (Pos);
+            Estimate_Planner_State.Set_Next_Move_Starts_From_Stop (False);
       end case;
    end Add_Helix;
 
@@ -772,11 +945,14 @@ package body Prunt.Controller is
    begin
       if Corner_Data not in Extra_Corner_Data then
          case This.Target is
-            when Primary_Planner_Target =>
+            when Primary_Planner_Target  =>
                My_Motion_Planner.Enqueue_Corner_Extra_Data (Corner_Data);
 
-            when Pause_Planner_Target   =>
+            when Pause_Planner_Target    =>
                My_Pause_Motion_Planner.Enqueue_Corner_Extra_Data (Corner_Data);
+
+            when Estimate_Planner_Target =>
+               My_Estimating_Motion_Planner.Enqueue_Corner_Extra_Data (Estimate_Corner_Data'(null record));
          end case;
       end if;
    end Add_Corner_Data;
@@ -827,13 +1003,17 @@ package body Prunt.Controller is
       Extra_Data : Extra_Block_Resetting_Data'Class := Extra_Block_Resetting_Data'(null record)) is
    begin
       case This.Target is
-         when Primary_Planner_Target =>
+         when Primary_Planner_Target  =>
             --  Data from this wrapper is never the default, so the block always ends stopped.
             My_Motion_Planner.Enqueue_Flush (Build_Block_End_Data (This, Extra_Data));
             Primary_Planner_State.Set_Next_Move_Starts_From_Stop (True);
 
-         when Pause_Planner_Target   =>
+         when Pause_Planner_Target    =>
             My_Pause_Motion_Planner.Enqueue_Flush (Build_Block_End_Data (This, Extra_Data));
+
+         when Estimate_Planner_Target =>
+            My_Estimating_Motion_Planner.Enqueue_Flush (Build_Block_End_Data (This, Extra_Data));
+            Estimate_Planner_State.Set_Next_Move_Starts_From_Stop (True);
       end case;
    end Flush;
 
@@ -845,7 +1025,7 @@ package body Prunt.Controller is
       Extra_Data         : Extra_Block_Resetting_Data'Class := Extra_Block_Resetting_Data'(null record))
       return Position_Offset is
    begin
-      if This.Target /= Primary_Planner_Target then
+      if This.Target = Pause_Planner_Target then
          raise Constraint_Error with "Loop moves are not allowed in pause plans.";
       end if;
 
@@ -854,6 +1034,14 @@ package body Prunt.Controller is
            (Nested_Data => Extra_Block_Resetting_Data_Holders.To_Holder (Extra_Data),
             Setup       => (Stop_Conditions => Stop_Conditions, Maximum_Loop_Count => Maximum_Loop_Count));
       begin
+         if This.Target = Estimate_Planner_Target then
+            return
+               Offset : constant Position_Offset :=
+                 My_Estimating_Motion_Planner.Enqueue_Homing_Flush (Build_Block_End_Data (This, Loop_Data))
+            do
+               Estimate_Planner_State.Set_Next_Move_Starts_From_Stop (True);
+            end return;
+         end if;
          return
             Offset : constant Position_Offset :=
               My_Motion_Planner.Enqueue_Homing_Flush (Build_Block_End_Data (This, Loop_Data))
@@ -872,7 +1060,7 @@ package body Prunt.Controller is
       Extra_Data         : Extra_Block_Resetting_Data'Class := Extra_Block_Resetting_Data'(null record))
       return Position_Offset is
    begin
-      if This.Target /= Primary_Planner_Target then
+      if This.Target = Pause_Planner_Target then
          raise Constraint_Error with "Motor-space loop moves are not allowed in pause plans.";
       elsif not Transforms.Motor_Is_In_Selective_Move_Group (Current_Kinematic_Transform, Motor, Motor) then
          raise Constraint_Error
@@ -890,6 +1078,14 @@ package body Prunt.Controller is
                Maximum_Loop_Count => Maximum_Loop_Count),
             Motor       => Motor);
       begin
+         if This.Target = Estimate_Planner_Target then
+            return
+               Offset : constant Position_Offset :=
+                 My_Estimating_Motion_Planner.Enqueue_Homing_Flush (Build_Block_End_Data (This, Loop_Data))
+            do
+               Estimate_Planner_State.Set_Next_Move_Starts_From_Stop (True);
+            end return;
+         end if;
          return
             Offset : constant Position_Offset :=
               My_Motion_Planner.Enqueue_Homing_Flush (Build_Block_End_Data (This, Loop_Data))
@@ -905,7 +1101,7 @@ package body Prunt.Controller is
       Motor      : Motor_Name;
       Extra_Data : Extra_Block_Resetting_Data'Class := Extra_Block_Resetting_Data'(null record)) is
    begin
-      if This.Target /= Primary_Planner_Target then
+      if This.Target = Pause_Planner_Target then
          raise Constraint_Error with "Motor-space moves are not allowed in pause plans.";
       elsif not Transforms.Motor_Is_In_Selective_Move_Group (Current_Kinematic_Transform, Motor, Motor) then
          raise Constraint_Error
@@ -914,24 +1110,41 @@ package body Prunt.Controller is
              & "such as CoreXY do not support motor-selective moves.";
       end if;
 
-      My_Motion_Planner.Enqueue_Flush
-        (Build_Block_End_Data
-           (This,
-            Motor_Move_Block_End_Data'
-              (Nested_Data => Extra_Block_Resetting_Data_Holders.To_Holder (Extra_Data), Motor => Motor)));
-      Primary_Planner_State.Set_Next_Move_Starts_From_Stop (True);
+      declare
+         Data : constant Extra_Block_Resetting_Data_Holders.Holder :=
+           Build_Block_End_Data
+             (This,
+              Motor_Move_Block_End_Data'
+                (Nested_Data => Extra_Block_Resetting_Data_Holders.To_Holder (Extra_Data), Motor => Motor));
+      begin
+         if This.Target = Estimate_Planner_Target then
+            My_Estimating_Motion_Planner.Enqueue_Flush (Data);
+            Estimate_Planner_State.Set_Next_Move_Starts_From_Stop (True);
+         else
+            My_Motion_Planner.Enqueue_Flush (Data);
+            Primary_Planner_State.Set_Next_Move_Starts_From_Stop (True);
+         end if;
+      end;
    end Flush_Motor_Move;
 
    overriding
    procedure Resolve_Homing_Move (This : Planner_Wrapper; Stopped_Position : Position) is
    begin
-      if This.Target /= Primary_Planner_Target then
-         raise Constraint_Error with "Homing moves are not allowed in pause plans.";
-      end if;
+      case This.Target is
+         when Primary_Planner_Target  =>
+            My_Motion_Planner.Resolve_Homing_Position (Stopped_Position);
+            Primary_Planner_State.Set_Last_Position (Stopped_Position);
 
-      My_Motion_Planner.Resolve_Homing_Position (Stopped_Position);
-      Primary_Planner_State.Set_Last_Position (Stopped_Position);
-      Primary_Planner_State.Set_Next_Move_Starts_From_Stop (True);
+            Primary_Planner_State.Set_Next_Move_Starts_From_Stop (True);
+
+         when Pause_Planner_Target    =>
+            raise Constraint_Error with "Homing moves are not allowed in pause plans.";
+
+         when Estimate_Planner_Target =>
+            My_Estimating_Motion_Planner.Resolve_Homing_Position (Stopped_Position);
+            Estimate_Planner_State.Set_Last_Position (Stopped_Position);
+            Estimate_Planner_State.Set_Next_Move_Starts_From_Stop (True);
+      end case;
    end Resolve_Homing_Move;
 
    procedure Flush_Final_Interactive_Command (This : Planner_Wrapper) is
@@ -955,16 +1168,22 @@ package body Prunt.Controller is
         Apply_Global_Delta_Velocity_Limit (Params, Current_Kinematic_Transform);
    begin
       case This.Target is
-         when Primary_Planner_Target =>
+         when Primary_Planner_Target  =>
             My_Motion_Planner.Enqueue_Flush_And_Change_Kinematic_Parameters
               (Build_Block_End_Data (This, Extra_Data), Limited_Params);
             Primary_Planner_State.Set_Last_Kinematic_Parameters (Limited_Params);
             Primary_Planner_State.Set_Next_Move_Starts_From_Stop (True);
 
-         when Pause_Planner_Target   =>
+         when Pause_Planner_Target    =>
             My_Pause_Motion_Planner.Enqueue_Flush_And_Change_Kinematic_Parameters
               (Build_Block_End_Data (This, Extra_Data), Limited_Params);
             Pause_Planner_State.Set_Last_Kinematic_Parameters (Limited_Params);
+
+         when Estimate_Planner_Target =>
+            My_Estimating_Motion_Planner.Enqueue_Flush_And_Change_Kinematic_Parameters
+              (Build_Block_End_Data (This, Extra_Data), Limited_Params);
+            Estimate_Planner_State.Set_Last_Kinematic_Parameters (Limited_Params);
+            Estimate_Planner_State.Set_Next_Move_Starts_From_Stop (True);
       end case;
    end Flush_And_Change_Kinematic_Parameters;
 
@@ -979,19 +1198,23 @@ package body Prunt.Controller is
 
       --  Caps only lower parameters that Apply_Global_Delta_Velocity_Limit already limited, so they need no transform.
       case This.Target is
-         when Primary_Planner_Target =>
+         when Primary_Planner_Target  =>
             My_Motion_Planner.Enqueue_Change_Move_Limits (Limits);
 
-         when Pause_Planner_Target   =>
+         when Pause_Planner_Target    =>
             My_Pause_Motion_Planner.Enqueue_Change_Move_Limits (Limits);
+
+         when Estimate_Planner_Target =>
+            My_Estimating_Motion_Planner.Enqueue_Change_Move_Limits (Limits);
       end case;
    end Change_Move_Limits;
 
    overriding
    function Get_Move_Limits (This : Planner_Wrapper) return Motion_Planner.Motion_Limits
    is (case This.Target is
-         when Primary_Planner_Target => My_Motion_Planner.Get_Move_Limits,
-         when Pause_Planner_Target   => My_Pause_Motion_Planner.Get_Move_Limits);
+         when Primary_Planner_Target  => My_Motion_Planner.Get_Move_Limits,
+         when Pause_Planner_Target    => My_Pause_Motion_Planner.Get_Move_Limits,
+         when Estimate_Planner_Target => My_Estimating_Motion_Planner.Get_Move_Limits);
 
    overriding
    procedure Flush_And_Reset_Position
@@ -1001,16 +1224,22 @@ package body Prunt.Controller is
       Ignore_Bounds : Boolean := False) is
    begin
       case This.Target is
-         when Primary_Planner_Target =>
+         when Primary_Planner_Target  =>
             My_Motion_Planner.Enqueue_Flush_And_Reset_Position
               (Data => Build_Block_End_Data (This, Extra_Data), Pos => New_Position, Ignore_Bounds => Ignore_Bounds);
             Primary_Planner_State.Set_Last_Position (New_Position);
             Primary_Planner_State.Set_Next_Move_Starts_From_Stop (True);
 
-         when Pause_Planner_Target   =>
+         when Pause_Planner_Target    =>
             My_Pause_Motion_Planner.Enqueue_Flush_And_Reset_Position
               (Data => Build_Block_End_Data (This, Extra_Data), Pos => New_Position, Ignore_Bounds => Ignore_Bounds);
             Pause_Planner_State.Set_Last_Position (New_Position);
+
+         when Estimate_Planner_Target =>
+            My_Estimating_Motion_Planner.Enqueue_Flush_And_Reset_Position
+              (Data => Build_Block_End_Data (This, Extra_Data), Pos => New_Position, Ignore_Bounds => Ignore_Bounds);
+            Estimate_Planner_State.Set_Last_Position (New_Position);
+            Estimate_Planner_State.Set_Next_Move_Starts_From_Stop (True);
       end case;
    end Flush_And_Reset_Position;
 
@@ -1282,6 +1511,7 @@ package body Prunt.Controller is
             Started := False;
          else
             Setup_Runtime_Pipeline;
+            Estimates.Refresh_Module_Config;
             Extrusion_Validator_Instances.Load
               (Module_Instance_Vectors.Vector'
                  [for Instance of
@@ -1357,6 +1587,7 @@ package body Prunt.Controller is
       procedure Clear_Active_Modules is
          Failed : Boolean := False;
       begin
+         Estimates.Stop;
          Extrusion_Validator_Instances.Clear;
          Motion_Preparer_Instances.Clear;
          Pause_Handler_Instances.Clear;
@@ -1388,66 +1619,13 @@ package body Prunt.Controller is
       end Clear_Active_Modules;
 
       procedure Process_Gcode_Queue is
-         use type Gcode_Arguments.Argument_Kind;
-
          Gcode_Rejection_Retry_Delay : constant Duration := 0.1;
-
-         function Line_Is_Empty (Args : Gcode_Arguments.Arguments) return Boolean;
-
-         function Extract_Integer_Command_Identifier
-           (Args : in out Gcode_Arguments.Arguments; Argument : Gcode_Identifier_Argument_Index)
-            return Gcode_Command_Identifier;
-
-         function Extract_Command_Identifier (Args : in out Gcode_Arguments.Arguments) return Gcode_Command_Identifier;
 
          procedure Dispatch_Gcode_Command (Args : in out Gcode_Arguments.Arguments; Planner : Planner_Wrapper);
 
          procedure Process_Gcode_Line (Line : Virtual_String; Planner : Planner_Wrapper);
 
          procedure Process_Next_Gcode_Item (Stopped : out Boolean);
-
-         function Line_Is_Empty (Args : Gcode_Arguments.Arguments) return Boolean is
-         begin
-            for Index in Gcode_Arguments.Arguments_Index loop
-               if Gcode_Arguments.Kind (Args, Index) /= Gcode_Arguments.Non_Existent_Kind then
-                  return False;
-               end if;
-            end loop;
-
-            return True;
-         end Line_Is_Empty;
-
-         function Extract_Integer_Command_Identifier
-           (Args : in out Gcode_Arguments.Arguments; Argument : Gcode_Identifier_Argument_Index)
-            return Gcode_Command_Identifier is
-         begin
-            if Gcode_Arguments.Kind (Args, Argument) /= Gcode_Arguments.Integer_Kind then
-               if Argument = 'G' then
-                  raise Gcode_Arguments.Parse_Error with "G-code G identifier must be an integer.";
-               end if;
-
-               raise Gcode_Arguments.Parse_Error with "G-code M identifier must be an integer.";
-            end if;
-
-            return (Argument => Argument, Number => Gcode_Arguments.Consume_Integer (Args, Argument));
-         end Extract_Integer_Command_Identifier;
-
-         function Extract_Command_Identifier (Args : in out Gcode_Arguments.Arguments) return Gcode_Command_Identifier
-         is
-            G_Present : constant Boolean := Gcode_Arguments.Kind (Args, 'G') /= Gcode_Arguments.Non_Existent_Kind;
-            M_Present : constant Boolean := Gcode_Arguments.Kind (Args, 'M') /= Gcode_Arguments.Non_Existent_Kind;
-         begin
-            if G_Present = M_Present then
-               raise Gcode_Arguments.Parse_Error
-                 with "Each G-code line must contain exactly one G or M command identifier.";
-            end if;
-
-            if G_Present then
-               return Extract_Integer_Command_Identifier (Args, 'G');
-            end if;
-
-            return Extract_Integer_Command_Identifier (Args, 'M');
-         end Extract_Command_Identifier;
 
          procedure Dispatch_Gcode_Command (Args : in out Gcode_Arguments.Arguments; Planner : Planner_Wrapper) is
             Command_Identifier : constant Gcode_Command_Identifier := Extract_Command_Identifier (Args);
@@ -1505,6 +1683,11 @@ package body Prunt.Controller is
                        File_Name   => Queue_Source.File_Name,
                        Line_Number => Queue_Source.Line_Number)));
 
+            if Queue_Source.Kind = Gcode_Queues.File_Item and then Queue_Source.Line_Number = 1 then
+               --  No line of the file has been dispatched yet, so the modules hold the state its first line sees.
+               Estimates.Start_For_File (Queue_Source.File_Name, Active_Module_Instances);
+            end if;
+
             Retry_Line : loop
                --  Modules such as Motion enqueue planner input from inside their protected operations. The step
                --  generator takes those modules' locks before it releases its current block, to run pause handlers and
@@ -1539,6 +1722,10 @@ package body Prunt.Controller is
                      else
                         Active_Planner.Flush;
                      end if;
+                  end if;
+
+                  if Queue_Source.Kind = Gcode_Queues.File_Item then
+                     Estimates.Track_Line (Queue_Source.Line_Number, File_Ended => End_Of_Item);
                   end if;
 
                   Gcode_Cancellation_Barrier.Finish_Line;
@@ -1579,6 +1766,7 @@ package body Prunt.Controller is
                      if Queue_Source.Kind = Gcode_Queues.File_Item then
                         My_Gcode_Queue.Cancel_File;
                         Active_Planner.Flush;
+                        Estimates.Track_Line (Queue_Source.Line_Number, File_Ended => True);
                      end if;
                      Gcode_Cancellation_Barrier.Finish_Line;
                      exit Retry_Line;
@@ -2330,6 +2518,9 @@ package body Prunt.Controller is
          Succeeded := False;
          return;
       end if;
+
+      --  The estimate of a cancelled file is no longer needed.
+      Estimates.Stop;
 
       select
          Gcode_Cancellation_Barrier.Start_Cancellation;

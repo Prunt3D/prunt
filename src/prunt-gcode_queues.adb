@@ -18,28 +18,129 @@
 --------------------------------------------------
 
 with Ada.IO_Exceptions;
+with Ada.Strings.Unbounded;
+with Prunt.Mockable.Directories;
 with Prunt.Mockable.Text_IO.Unbounded_IO;
 with VSS.Strings.Conversions;
 
 package body Prunt.Gcode_Queues is
 
+   use type Reader_State_Pointers.Ref;
+
+   procedure Close_File (State : in out Reader_State) is
+   begin
+      if Mockable.Text_IO.Is_Open (State.File) then
+         Mockable.Text_IO.Close (State.File);
+      end if;
+   end Close_File;
+
+   procedure Open (Reader : in out Line_Reader; Name : Virtual_String) is
+      UTF_8_Name : constant String := Conversions.To_UTF_8_String (Name);
+
+      function New_State return Reader_State
+      is (others => <>);
+
+      State : Reader_State_Pointers.Ref;
+   begin
+      --  Reader only takes the state once the file is open, so a failed open leaves it closed.
+      State.Set (New_State'Access);
+      Mockable.Text_IO.Open (State.Get.File, Mockable.Text_IO.In_File, UTF_8_Name, Form => "shared=no");
+      begin
+         State.Get.Total_Size := Mockable.Directories.Size (UTF_8_Name);
+      exception
+         when Ada.IO_Exceptions.Name_Error | Ada.IO_Exceptions.Use_Error | Ada.IO_Exceptions.Device_Error =>
+            State.Get.Total_Size := 0;
+      end;
+      Reader.State := State;
+   end Open;
+
+   procedure Close (Reader : in out Line_Reader) is
+   begin
+      Reader.State := Reader_State_Pointers.Null_Ref;
+   end Close;
+
+   function Is_Open (Reader : Line_Reader) return Boolean
+   is (not Reader.State.Is_Null);
+
+   function End_Of_File (Reader : Line_Reader) return Boolean
+   is (Mockable.Text_IO.End_Of_File (Reader.State.Get.File));
+
+   procedure Read_Line (Reader : in out Line_Reader; Line : out Virtual_String) is
+      State : constant Reader_State_Pointers.Reference_Type := Reader.State.Get;
+      Text  : constant Ada.Strings.Unbounded.Unbounded_String := Mockable.Text_IO.Unbounded_IO.Get_Line (State.File);
+   begin
+      State.Line := @ + 1;
+      State.Bytes := @ + Long_Long_Integer (Ada.Strings.Unbounded.Length (Text)) + 1;
+      Line := Conversions.To_Virtual_String (Text);
+   end Read_Line;
+
+   function Line_Number (Reader : Line_Reader) return File_Line_Count
+   is (if Reader.State.Is_Null then 0 else Reader.State.Get.Line);
+
+   function Bytes_Read (Reader : Line_Reader) return Long_Long_Integer
+   is (if Reader.State.Is_Null then 0 else Reader.State.Get.Bytes);
+
+   function File_Size (Reader : Line_Reader) return Long_Long_Integer
+   is (if Reader.State.Is_Null then 0 else Reader.State.Get.Total_Size);
+
+   procedure Rewind (Reader : in out Line_Reader) is
+      State : constant Reader_State_Pointers.Reference_Type := Reader.State.Get;
+   begin
+      Mockable.Text_IO.Reset (State.File);
+      State.Line := 0;
+      State.Bytes := 0;
+   end Rewind;
+
+   procedure Move (Source : in out Line_Reader; Target : in out Line_Reader) is
+   begin
+      --  Only a reader refers to its own state, or two closed readers to none, so this skips the case where clearing
+      --  Source would close Target too.
+      if Target.State /= Source.State then
+         Target.State := Source.State;
+         Source.State := Reader_State_Pointers.Null_Ref;
+      end if;
+   end Move;
+
    protected body Queue is
       procedure Try_Set_File (File_Name : Virtual_String; Succeeded : out Boolean) is
       begin
-         if Current_File.Is_Open then
+         if Is_Open (Current_File) then
             Succeeded := False;
          else
             begin
                Current_File_Name := File_Name;
-               Current_File.Open (Mode => Mockable.Text_IO.In_File, Name => Conversions.To_UTF_8_String (File_Name));
+               Open (Current_File, File_Name);
                Succeeded := True;
             exception
                --  Expected filesystem failures are ordinary failed opens. Let unexpected exceptions propagate.
                when Ada.IO_Exceptions.Name_Error | Ada.IO_Exceptions.Use_Error | Ada.IO_Exceptions.Device_Error =>
                   Succeeded := False;
             end;
+
+            if Succeeded then
+               Close (Estimate_Reader);
+               begin
+                  Open (Estimate_Reader, File_Name);
+               exception
+                  when Ada.IO_Exceptions.Name_Error | Ada.IO_Exceptions.Use_Error | Ada.IO_Exceptions.Device_Error =>
+                     --  The reader stays closed, so there is no estimate reader.
+                     null;
+               end;
+            end if;
          end if;
       end Try_Set_File;
+
+      procedure Take_Estimate_Reader (Reader : in out Line_Reader) is
+      begin
+         Move (Source => Estimate_Reader, Target => Reader);
+      end Take_Estimate_Reader;
+
+      procedure Close_Current_File is
+      begin
+         Close (Current_File);
+         Current_File_Name := "";
+         Close (Estimate_Reader);
+      end Close_Current_File;
 
       procedure Stop_Waiting is
       begin
@@ -53,16 +154,12 @@ package body Prunt.Gcode_Queues is
 
       procedure Cancel_File is
       begin
-         if Current_File.Is_Open then
-            Current_File.Close;
-         end if;
-         Current_File_Name := "";
-         Current_Line_Number := 0;
+         Close_Current_File;
       end Cancel_File;
 
       procedure Try_Set_Command (Command : Virtual_String; Command_ID : Gcode_Command_ID; Succeeded : out Boolean) is
       begin
-         if Current_File.Is_Open or else Current_Command /= "" then
+         if Is_Open (Current_File) or else Current_Command /= "" then
             Succeeded := False;
          else
             Current_Command := Command;
@@ -96,7 +193,7 @@ package body Prunt.Gcode_Queues is
 
       function Get_Current_Line_Number return File_Line_Count is
       begin
-         return Current_Line_Number;
+         return Line_Number (Current_File);
       end Get_Current_Line_Number;
 
       function Get_Current_Command return Virtual_String is
@@ -106,7 +203,7 @@ package body Prunt.Gcode_Queues is
 
       entry Get_Next_Line
         (Line : out Virtual_String; Source : out Queue_Item_Source; End_Of_Item : out Boolean; Stopped : out Boolean)
-        when Stop_Requested or else Current_File.Is_Open or else Current_Command /= ""
+        when Stop_Requested or else Is_Open (Current_File) or else Current_Command /= ""
       is
       begin
          if Stop_Requested then
@@ -115,29 +212,24 @@ package body Prunt.Gcode_Queues is
             End_Of_Item := False;
             Stopped := True;
             Stop_Requested := False;
-         elsif Current_File.Is_Open then
-            if Current_File.End_Of_File then
+         elsif Is_Open (Current_File) then
+            if End_Of_File (Current_File) then
                --  The file could be empty so we need to check this before returning a line.
-               Current_File.Close;
-               Current_File_Name := "";
-               Current_Line_Number := 0;
+               Close_Current_File;
                requeue Get_Next_Line with abort;
             end if;
 
-            Line := Conversions.To_Virtual_String (Mockable.Text_IO.Unbounded_IO.Get_Line (Current_File));
-            Current_Line_Number := @ + 1;
+            Read_Line (Current_File, Line);
             Source :=
               (Kind        => File_Item,
                Generation  => Cancellation_Count,
                File_Name   => Current_File_Name,
-               Line_Number => Current_Line_Number);
-            End_Of_Item := Current_File.End_Of_File;
+               Line_Number => Line_Number (Current_File));
+            End_Of_Item := End_Of_File (Current_File);
             Stopped := False;
 
             if End_Of_Item then
-               Current_File.Close;
-               Current_File_Name := "";
-               Current_Line_Number := 0;
+               Close_Current_File;
             end if;
          else
             Line := Current_Command;

@@ -36,6 +36,7 @@ with Prunt.Integration_Config_Overlays;
 with Prunt.Integration_Test_Catalog;
 with Prunt.JSON;            use Prunt.JSON;
 with Prunt.Mockable.Text_IO;
+with Prunt.Print_Time_Estimates;
 with Prunt.Thermistors;
 with VSS.Strings.Conversions;
 
@@ -1049,12 +1050,27 @@ package body Prunt.Integration_Test_Harness is
         Config_Overrides                        => Build_Config_Overrides,
         Get_Extra_HTTP_Content                  => Get_Extra_HTTP_Content,
         Get_Board_Specific_Documentation        => Get_Board_Specific_Documentation,
-        Executed_Command_Position_Ring_Capacity => 65_536);
+        Executed_Command_Position_Ring_Capacity => 65_536,
+        Print_Time_Estimate_Settings            =>
+          (Memory => 20 * Prunt.Print_Time_Estimates.Bytes_Per_Knot, Refine_Error => 0.001 * s, Refine_Interval => 0.2));
+   --  The print-time estimate keeps 20 points, so that a file of a few hundred lines merges lines and is estimated
+   --  again while it runs.
 
    procedure Report_Command_Executed (Index : Command_Index) is
    begin
       Controller_Instance.Report_Last_Command_Executed (Index);
    end Report_Command_Executed;
+
+   Samples_At_File_Submit : Natural := 0;
+   --  The trace length when the last G-code file was submitted, from which the "estimate" expectation measures the
+   --  file's executed time.
+
+   Progress_Recorded  : Boolean := False;
+   Progress_Samples   : Natural := 0;
+   Progress_Remaining : Time := 0.0 * s;
+   Progress_Error     : Time := 0.0 * s;
+   --  What the "record_estimate_progress" action read: the trace length, and the estimated time left of the running
+   --  file and how far it may be from the planner's.
 
    procedure Wait_For_Gcode_Ready is
       Deadline : constant Ada.Calendar.Time := Ada.Calendar."+" (Ada.Calendar.Clock, Duration (20.0));
@@ -1263,6 +1279,7 @@ package body Prunt.Integration_Test_Harness is
             end if;
 
             Log_Event ("gcode", "submit_gcode_file", Value => VSS.Strings.Conversions.To_UTF_8_String (Path));
+            Samples_At_File_Submit := Machine.Sample_Count;
             declare
                Deadline : constant Ada.Calendar.Time := Ada.Calendar."+" (Ada.Calendar.Clock, Submit_Timeout_S);
             begin
@@ -1401,6 +1418,58 @@ package body Prunt.Integration_Test_Harness is
                Log_Event ("pause", "resumed");
             end if;
          end;
+      elsif Kind = "record_estimate_progress" then
+         --  Without advancing the simulated machine, wait until the running file's estimate is complete and has made at
+         --  least "min_passes" passes (default 1), then record the time it gives as left for the "estimate"
+         --  expectation's "progress_matches_samples_within_s". The hardware queue fills, so the step generator stops
+         --  within a queue's length of the trace.
+         declare
+            use type Controller_Instance.Print_Time_Estimate_Phase;
+            use type Controller_Instance.Print_Progress;
+
+            Min_Passes : Natural := 1;
+            Timeout    : Long_Float := 60.0;
+            Deadline   : Ada.Calendar.Time;
+            Estimate   : Controller_Instance.Print_Time_Estimate;
+         begin
+            if Action.Has_Field ("min_passes") then
+               Min_Passes := Natural'(Action.Get ("min_passes").Get);
+            end if;
+            if Action.Has_Field ("timeout_s") then
+               Timeout := Action.Get ("timeout_s").Get;
+            end if;
+            Deadline := Ada.Calendar."+" (Ada.Calendar.Clock, Duration (Timeout));
+            loop
+               Estimate := Controller_Instance.Get_Print_Time_Estimate;
+               exit when
+                 Estimate.Phase = Controller_Instance.Estimated
+                 and then Estimate.Passes >= Min_Passes
+                 and then Estimate.Progress = Controller_Instance.Running;
+               Assert
+                 (Ada.Calendar.Clock < Deadline,
+                  "Timed out waiting for the running file's estimate: "
+                  & VSS.Strings.Conversions.To_UTF_8_String (Controller_Instance.Print_Time_Estimate_Summary));
+               delay 0.02;
+            end loop;
+            Progress_Recorded := True;
+            Progress_Samples := Machine.Sample_Count;
+            Progress_Remaining := Estimate.Unsmoothed_Remaining;
+            Progress_Error := Estimate.Error_Bound;
+            Log_Event
+              ("estimate",
+               "progress",
+               Value =>
+                 "unsmoothed_remaining_s="
+                 & Image (Long_Float (Progress_Remaining / s))
+                 & " error_bound_s="
+                 & Image (Long_Float (Progress_Error / s))
+                 & " passes="
+                 & Estimate.Passes'Image
+                 & " executed_line="
+                 & Estimate.Executed_Line'Image
+                 & " "
+                 & VSS.Strings.Conversions.To_UTF_8_String (Controller_Instance.Print_Time_Estimate_Summary));
+         end;
       elsif Kind = "wait_idle" then
          declare
             Timeout : Long_Float := 10.0;
@@ -1418,6 +1487,96 @@ package body Prunt.Integration_Test_Harness is
    procedure Run_Expectations (Expect : JSON_Value) is
       Pos : constant Axis_Position := Machine.Current_Position;
    begin
+      if Expect.Has_Field ("estimate") then
+         --  Fields: "timeout_s" (real time to wait for the estimate, default 120), "time_matches_samples_within" (the
+         --  largest allowed difference between the estimated time and the time the file's commands took since it was
+         --  submitted, as a fraction of the latter), "unknown_waits", "problem_line", "progress_matches_samples_within_s"
+         --  (the largest allowed difference, beyond the estimate's own error bound, between the time left that
+         --  "record_estimate_progress" recorded and the time the trace grew by after it), and "finished" (whether the
+         --  file's progress must show that all of it has been sent to the hardware).
+         declare
+            use type Controller_Instance.Print_Time_Estimate_Phase;
+
+            Estimate_Expect : constant JSON_Value := Expect.Get ("estimate");
+            Timeout         : Long_Float := 120.0;
+            Deadline        : Ada.Calendar.Time;
+            Estimate        : Controller_Instance.Print_Time_Estimate;
+         begin
+            if Estimate_Expect.Has_Field ("timeout_s") then
+               Timeout := Estimate_Expect.Get ("timeout_s").Get;
+            end if;
+            Deadline := Ada.Calendar."+" (Ada.Calendar.Clock, Duration (Timeout));
+            loop
+               Estimate := Controller_Instance.Get_Print_Time_Estimate;
+               exit when Estimate.Phase in Controller_Instance.Estimated | Controller_Instance.Estimate_Cancelled;
+               Assert (Ada.Calendar.Clock < Deadline, "Timed out waiting for the print-time estimate.");
+               delay 0.05;
+            end loop;
+            Assert
+              (Estimate.Phase = Controller_Instance.Estimated,
+               "The print-time estimate was cancelled: "
+               & VSS.Strings.Conversions.To_UTF_8_String (Controller_Instance.Print_Time_Estimate_Summary));
+
+            if Estimate_Expect.Has_Field ("time_matches_samples_within") then
+               declare
+                  Fraction  : constant Long_Float := Estimate_Expect.Get ("time_matches_samples_within").Get;
+                  Executed  : constant Long_Float :=
+                    Long_Float (Machine.Sample_Count - Samples_At_File_Submit) * Sample_Period_S;
+                  Estimated : constant Long_Float := Long_Float (Estimate.Known_Time / s);
+               begin
+                  Assert
+                    (abs (Estimated - Executed) <= Fraction * Executed,
+                     "The print-time estimate was"
+                     & Estimated'Image
+                     & " s, but the file's commands took"
+                     & Executed'Image
+                     & " s.");
+               end;
+            end if;
+
+            if Estimate_Expect.Has_Field ("unknown_waits") then
+               Assert
+                 (Estimate.Unknown_Waits = Long_Long_Integer (Integer'(Estimate_Expect.Get ("unknown_waits").Get)),
+                  "The print-time estimate counted" & Estimate.Unknown_Waits'Image & " unknown waits.");
+            end if;
+
+            if Estimate_Expect.Has_Field ("problem_line") then
+               Assert
+                 (Estimate.Problem_Line = File_Line_Count (Integer'(Estimate_Expect.Get ("problem_line").Get)),
+                  "The print-time estimate predicted a problem at line" & Estimate.Problem_Line'Image & ".");
+            end if;
+
+            if Estimate_Expect.Has_Field ("progress_matches_samples_within_s") then
+               Assert (Progress_Recorded, "No record_estimate_progress action recorded the estimate's progress.");
+               declare
+                  Tolerance : constant Long_Float :=
+                    Estimate_Expect.Get ("progress_matches_samples_within_s").Get + Long_Float (Progress_Error / s);
+                  Actual    : constant Long_Float :=
+                    Long_Float (Machine.Sample_Count - Progress_Samples) * Sample_Period_S;
+                  Estimated : constant Long_Float := Long_Float (Progress_Remaining / s);
+               begin
+                  Assert
+                    (abs (Estimated - Actual) <= Tolerance,
+                     "The running file's estimate left"
+                     & Estimated'Image
+                     & " s, but its commands took"
+                     & Actual'Image
+                     & " s more.");
+               end;
+            end if;
+
+            if Estimate_Expect.Has_Field ("finished") then
+               declare
+                  use type Controller_Instance.Print_Progress;
+               begin
+                  Assert
+                    ((Estimate.Progress = Controller_Instance.Finished) = Boolean'(Estimate_Expect.Get ("finished").Get),
+                     "The estimated file's progress was " & Estimate.Progress'Image & ".");
+               end;
+            end if;
+         end;
+      end if;
+
       if Expect.Has_Field ("final_position") then
          declare
             Tolerance : Long_Float := 0.01;

@@ -99,4 +99,13 @@ package body Prunt.Mockable.Text_IO is
       return File.Is_Open;
    end Is_Open;
 
+   procedure Reset (File : in out File_Type) is
+   begin
+      if not File.Is_Open then
+         raise Constraint_Error with "File not open.";
+      end if;
+
+      File.Read_Ptr.Set (1);
+   end Reset;
+
 end Prunt.Mockable.Text_IO;

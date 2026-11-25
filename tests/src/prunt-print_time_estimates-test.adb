@@ -318,6 +318,124 @@ package body Prunt.Print_Time_Estimates.Test is
       Free (Estimate);
    end Test_Passes_Replace_Each_Other;
 
+   procedure Test_Total_Survives_Released_Points (T : in out Trendy_Test.Operation'Class) is
+      Estimate : Timeline_Access := new Timeline (16);
+      Result   : Remaining_Estimate;
+   begin
+      T.Register;
+      Start_Pass (Estimate.all, 0);
+      for Line in File_Line_Count range 1 .. 1_000 loop
+         Add_Time (Estimate.all, Line, (if Line mod 10 = 0 then 3.0 else 1.0) * s);
+         if Line mod 100 = 0 then
+            Add_Stop (Estimate.all, Line, "Waiting for heater", Unknown_Duration => True, Known_Duration => 0.0 * s);
+         end if;
+      end loop;
+      Add_Time (Estimate.all, 1_001, 1.0 * s);
+      Result := Total (Estimate.all);
+      T.Assert
+        (not Result.Complete and then Result.Last_Line = 1_000 and then Near (Result.Known_Time, 1_200.0 * s),
+         "Before a pass is published, the total covers the lines the pass has closed");
+      Finish_Pass (Estimate.all);
+
+      Discard_Before (Estimate.all, 600);
+      Result := Total (Estimate.all);
+      T.Assert
+        (Result.Complete
+         and then Result.Last_Line = 1_001
+         and then Near (Result.Known_Time, 1_201.0 * s)
+         and then Result.Unknown_Waits = 10
+         and then Result.Error_Bound = 0.0 * s,
+         "The total of the file does not change as points are released");
+
+      Start_Pass (Estimate.all, 600);
+      for Line in File_Line_Count range 1 .. 1_001 loop
+         Add_Time (Estimate.all, Line, (if Line mod 10 = 0 then 3.0 else 1.0) * s);
+         if Line mod 100 = 0 then
+            Add_Stop (Estimate.all, Line, "Waiting for heater", Unknown_Duration => True, Known_Duration => 0.0 * s);
+         end if;
+      end loop;
+      Finish_Pass (Estimate.all);
+      Result := Total (Estimate.all);
+      T.Assert
+        (Near (Result.Known_Time, 1_201.0 * s) and then Result.Unknown_Waits = 10,
+         "A pass that keeps only the totals of the lines that have run has the same total");
+      Free (Estimate);
+   end Test_Total_Survives_Released_Points;
+
+   procedure Test_Refining_Passes_Shrink_Errors_Ahead (T : in out Trendy_Test.Operation'Class) is
+      Lines    : constant File_Line_Count := 20_000;
+      Estimate : Timeline_Access := new Timeline (64);
+
+      function Duration_Of (Line : File_Line_Count) return Time
+      is ((1.0 + 0.7 * Dimensionless (Line mod 13) + (if Line mod 500 = 0 then 60.0 else 0.0)) * s);
+
+      procedure Run_Pass (Kept_From : File_Line_Count) is
+      begin
+         Start_Pass (Estimate.all, Kept_From);
+         for Line in 1 .. Lines loop
+            Add_Time (Estimate.all, Line, Duration_Of (Line));
+         end loop;
+         Finish_Pass (Estimate.all);
+      end Run_Pass;
+
+      Before, After : Time;
+   begin
+      T.Register;
+      Run_Pass (0);
+      T.Assert
+        (Error_Ahead (Estimate.all, 0, 600.0 * s) <= Error_Ahead (Estimate.all, 15_000, 600.0 * s),
+         "The first pass is more accurate near the start of the file");
+      Before := Error_Ahead (Estimate.all, 15_000, 600.0 * s);
+      T.Assert (Before > 0.0 * s, "Merging leaves errors far from the start");
+
+      Discard_Before (Estimate.all, 15_000);
+      Run_Pass (15_000);
+      After := Error_Ahead (Estimate.all, 15_000, 600.0 * s);
+      T.Assert (After < Before, "A pass kept from the line that has run is more accurate after it");
+      T.Assert
+        (Error_Ahead (Estimate.all, Lines, 600.0 * s) = 0.0 * s, "Nothing is ahead of the last line to be inexact");
+      Free (Estimate);
+   end Test_Refining_Passes_Shrink_Errors_Ahead;
+
+   procedure Test_Countdown (T : in out Trendy_Test.Operation'Class) is
+      Display : Countdown;
+      Shown   : Time;
+   begin
+      T.Register;
+      Reset (Display);
+      Update (Display, 100.0 * s, 1, At_Position => 60.0 * s, At_Next => 50.0 * s, Shown => Shown);
+      T.Assert (Near (Shown, 60.0 * s), "The first update shows the remaining time unchanged");
+
+      Update (Display, 104.0 * s, 1, At_Position => 60.0 * s, At_Next => 50.0 * s, Shown => Shown);
+      T.Assert (Near (Shown, 56.0 * s), "The remaining time counts down while the machine moves to the next position");
+      Update (Display, 120.0 * s, 1, At_Position => 60.0 * s, At_Next => 50.0 * s, Shown => Shown);
+      T.Assert (Near (Shown, 50.0 * s), "It does not count down past the next position");
+      for Second in 121 .. 300 loop
+         Update (Display, Dimensionless (Second) * s, 1, At_Position => 60.0 * s, At_Next => 50.0 * s, Shown => Shown);
+      end loop;
+      T.Assert (Near (Shown, 50.0 * s), "A machine that waits keeps the remaining time of the next position");
+
+      Update (Display, 301.0 * s, 2, At_Position => 50.0 * s, At_Next => 40.0 * s, Shown => Shown);
+      T.Assert (Near (Shown, 50.0 * s), "Reaching a position with the remaining time shown changes nothing");
+
+      Update (Display, 302.0 * s, 3, At_Position => 100.0 * s, At_Next => 90.0 * s, Shown => Shown);
+      T.Assert (Near (Shown, 49.0 * s), "A jump in the estimate does not show at once");
+      Update (Display, 307.0 * s, 3, At_Position => 100.0 * s, At_Next => 90.0 * s, Shown => Shown);
+      T.Assert (Shown > 65.0 * s and then Shown < 75.0 * s, "It is taken in over Easing_Time");
+      for Second in 308 .. 420 loop
+         Update (Display, Dimensionless (Second) * s, 3, At_Position => 100.0 * s, At_Next => 0.0 * s, Shown => Shown);
+      end loop;
+      T.Assert (Shown < 0.01 * s, "The remaining time reaches zero but not below");
+
+      Reset (Display);
+      for Second in 500 .. 505 loop
+         Update (Display, Dimensionless (Second) * s, 3, At_Position => 30.0 * s, At_Next => 20.0 * s, Shown => Shown);
+         T.Assert
+           (Near (Shown, Dimensionless (530 - Second) * s),
+            "After Reset, the remaining time counts down from the next position unchanged");
+      end loop;
+   end Test_Countdown;
+
    function All_Tests return Trendy_Test.Test_Group
    is ([Test_Exact_Without_Merging'Access,
         Test_Lines_Without_Time'Access,
@@ -327,6 +445,9 @@ package body Prunt.Print_Time_Estimates.Test is
         Test_Runs_Of_Unknown_Waits'Access,
         Test_Waits_Interspersed_With_Motion'Access,
         Test_Reasons'Access,
-        Test_Passes_Replace_Each_Other'Access]);
+        Test_Passes_Replace_Each_Other'Access,
+        Test_Total_Survives_Released_Points'Access,
+        Test_Refining_Passes_Shrink_Errors_Ahead'Access,
+        Test_Countdown'Access]);
 
 end Prunt.Print_Time_Estimates.Test;

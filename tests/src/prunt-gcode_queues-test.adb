@@ -420,6 +420,115 @@ package body Prunt.Gcode_Queues.Test is
       end select;
    end Test_Stop_Waiting;
 
+   procedure Test_Line_Reader (T : in out Trendy_Test.Operation'Class) is
+   begin
+      T.Register;
+
+      Filename : constant String := Prunt.Next_Test_Filename;
+      File     : Mockable.Text_IO.File_Type;
+      Reader   : Line_Reader;
+      Line     : Virtual_String;
+
+      Mockable.Text_IO.Create (File, Mockable.Text_IO.Out_File, Filename);
+      File.Put_Line ("G1 X1");
+      File.Put_Line ("");
+      File.Put_Line ("M104 S200");
+      File.Close;
+
+      Open (Reader, +Filename);
+      T.Assert (Line_Number (Reader) = 0 and then Bytes_Read (Reader) = 0, "A new reader is before the first line");
+      T.Assert (File_Size (Reader) = 17, "The size counts one byte for each line terminator");
+      Read_Line (Reader, Line);
+      T.Assert (Line = "G1 X1" and then Line_Number (Reader) = 1, "Lines are numbered from 1");
+      Read_Line (Reader, Line);
+      T.Assert (Line = "" and then Line_Number (Reader) = 2, "Empty lines are read and counted");
+      Read_Line (Reader, Line);
+      T.Assert
+        (Line = "M104 S200" and then Line_Number (Reader) = 3 and then Bytes_Read (Reader) = 17
+         and then End_Of_File (Reader),
+         "The last line ends the file");
+
+      Rewind (Reader);
+      T.Assert (Line_Number (Reader) = 0 and then Bytes_Read (Reader) = 0, "Rewinding goes back before line 1");
+      Read_Line (Reader, Line);
+      T.Assert (Line = "G1 X1" and then Line_Number (Reader) = 1, "A rewound reader reads the file again");
+
+      declare
+         Target : Line_Reader;
+      begin
+         Move (Source => Reader, Target => Target);
+         T.Assert (not Is_Open (Reader) and then Line_Number (Reader) = 0, "Moving a reader leaves the source closed");
+         T.Assert (Is_Open (Target) and then Line_Number (Target) = 1, "Moving a reader keeps its position");
+         Read_Line (Target, Line);
+         T.Assert (Line = "" and then Line_Number (Target) = 2, "A moved reader reads on from its position");
+
+         Open (Reader, +Filename);
+         Move (Source => Reader, Target => Target);
+         T.Assert
+           (Is_Open (Target) and then Line_Number (Target) = 0 and then not Is_Open (Reader),
+            "Moving onto an open reader replaces its file");
+         Move (Source => Target, Target => Target);
+         T.Assert (Is_Open (Target), "Moving a reader onto itself keeps it open");
+         Move (Source => Target, Target => Reader);
+         T.Assert (Is_Open (Reader) and then not Is_Open (Target), "A reader can be moved back");
+      end;
+
+      Close (Reader);
+      T.Assert (not Is_Open (Reader) and then Line_Number (Reader) = 0, "Closing goes back to line 0");
+      Close (Reader);
+      T.Assert (not Is_Open (Reader), "Closing a closed reader does nothing");
+   end Test_Line_Reader;
+
+   procedure Test_Estimate_Reader (T : in out Trendy_Test.Operation'Class) is
+   begin
+      T.Register;
+
+      Q           : Queue;
+      Filename    : constant String := Prunt.Next_Test_Filename;
+      File        : Mockable.Text_IO.File_Type;
+      Succeeded   : Boolean;
+      Line        : Virtual_String;
+      Source      : Queue_Item_Source;
+      End_Of_Item : Boolean;
+      Stopped     : Boolean;
+      Reader      : Line_Reader;
+      Second      : Line_Reader;
+
+      Mockable.Text_IO.Create (File, Mockable.Text_IO.Out_File, Filename);
+      File.Put_Line ("G1 X10");
+      File.Put_Line ("G1 Y10");
+      File.Put_Line ("G1 Z10");
+      File.Close;
+
+      Q.Try_Set_File (+Filename, Succeeded);
+      T.Assert (Succeeded, "Failed to queue file");
+      Q.Get_Next_Line (Line, Source, End_Of_Item, Stopped);
+      Q.Take_Estimate_Reader (Reader);
+      T.Assert (Is_Open (Reader), "The file is opened a second time for estimates");
+      Q.Take_Estimate_Reader (Second);
+      T.Assert (not Is_Open (Second), "The estimate reader is handed over once");
+
+      Read_Line (Reader, Line);
+      T.Assert (Line = "G1 X10", "The estimate reader starts at the first line");
+      Read_Line (Reader, Line);
+      T.Assert (Line = "G1 Y10", "The estimate reader reads the second line");
+      Read_Line (Reader, Line);
+      T.Assert (Line = "G1 Z10" and then Line_Number (Reader) = 3, "The estimate reader reads on its own");
+      Q.Get_Next_Line (Line, Source, End_Of_Item, Stopped);
+      T.Assert
+        (Line = "G1 Y10" and then Source.Line_Number = 2,
+         "The queue's position is independent of the estimate reader");
+      Close (Reader);
+      T.Assert (not Is_Open (Reader), "Closing releases the reader");
+
+      Q.Cancel_File;
+      Q.Try_Set_File (+Filename, Succeeded);
+      T.Assert (Succeeded, "Failed to queue file again");
+      Q.Cancel_File;
+      Q.Take_Estimate_Reader (Reader);
+      T.Assert (not Is_Open (Reader), "Cancelling a file frees an estimate reader that was not taken");
+   end Test_Estimate_Reader;
+
    function All_Tests return Trendy_Test.Test_Group is
    begin
       return
@@ -436,6 +545,8 @@ package body Prunt.Gcode_Queues.Test is
          Test_Execution_Order'Unrestricted_Access,
          Test_File_Queue_Success'Unrestricted_Access,
          Test_File_Item_Boundary_With_Trailing_Comments'Unrestricted_Access,
+         Test_Line_Reader'Unrestricted_Access,
+         Test_Estimate_Reader'Unrestricted_Access,
          Test_Stop_Waiting'Unrestricted_Access];
    end All_Tests;
 

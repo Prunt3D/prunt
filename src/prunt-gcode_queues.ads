@@ -17,9 +17,52 @@
 --  SOFTWARE.
 --------------------------------------------------
 
-with Prunt.Mockable.Text_IO;
+private with Prunt.Limited_Shared_Pointers;
+private with Prunt.Mockable.Text_IO;
 
 package Prunt.Gcode_Queues is
+
+   type Line_Reader is limited private;
+   --  Reads a G-code file line by line, numbering lines from 1. The queue and the print-time estimator read the same
+   --  file through separate readers, so that line N means the same line to both. A reader starts closed, and closes
+   --  its file when it is finalized. Readers can not be copied, but Move hands one's file to another.
+
+   procedure Open (Reader : in out Line_Reader; Name : Virtual_String)
+   with Pre => not Is_Open (Reader);
+   --  Open Name before its first line. GNAT only lets a file be open more than once if every open of it says how it is
+   --  shared, so this opens with shared=no, which also keeps the readers' positions apart. Raises the Text_IO
+   --  exceptions of a failed open.
+
+   procedure Close (Reader : in out Line_Reader);
+   --  Close the file, if one is open, and go back to line 0.
+
+   function Is_Open (Reader : Line_Reader) return Boolean;
+   --  Return whether a file is open.
+
+   function End_Of_File (Reader : Line_Reader) return Boolean
+   with Pre => Is_Open (Reader);
+   --  Return whether every line has been read.
+
+   procedure Read_Line (Reader : in out Line_Reader; Line : out Virtual_String)
+   with Pre => Is_Open (Reader) and then not End_Of_File (Reader);
+   --  Read the next line, without its terminator.
+
+   function Line_Number (Reader : Line_Reader) return File_Line_Count;
+   --  Return the number of the last line read, or 0 before the first.
+
+   function Bytes_Read (Reader : Line_Reader) return Long_Long_Integer;
+   --  Return the bytes read so far, counting one for each line terminator.
+
+   function File_Size (Reader : Line_Reader) return Long_Long_Integer;
+   --  Return the size of the file when it was opened, or 0 if it could not be found.
+
+   procedure Rewind (Reader : in out Line_Reader)
+   with Pre => Is_Open (Reader);
+   --  Go back to before the first line.
+
+   procedure Move (Source : in out Line_Reader; Target : in out Line_Reader);
+   --  Close Target, give it the file and position of Source, and leave Source closed. Does nothing if Source and
+   --  Target are the same reader.
 
    type Queue_Item_Kind is (Command_Item, File_Item);
 
@@ -45,6 +88,13 @@ package Prunt.Gcode_Queues is
       procedure Try_Set_File (File_Name : Virtual_String; Succeeded : out Boolean);
       --  Set the next file to run as soon as possible. Succeeded is set to False if a file is already enqueued or
       --  running, or if opening the file raises Name_Error, Use_Error, or Device_Error. Other exceptions propagate.
+      --  The file is also opened a second time for Take_Estimate_Reader, in the same protected action, so that both
+      --  readers see the same file even if an upload replaces it later. A failure of that second open only means that
+      --  there is no estimate reader.
+
+      procedure Take_Estimate_Reader (Reader : in out Line_Reader);
+      --  Move the second reader of the current file into Reader, see Move. Reader is left closed if there is none or
+      --  it has already been taken. An untaken reader is closed when its file finishes or is cancelled.
 
       procedure Stop_Waiting;
       --  Wake any task blocked in Get_Next_Line and have its next call return with Stopped = True.
@@ -89,13 +139,37 @@ package Prunt.Gcode_Queues is
       --
       --  Stopped is set to True when Stop_Waiting has been requested and no line should be processed.
    private
-      Current_File        : Mockable.Text_IO.File_Type;
-      Current_File_Name   : Virtual_String := "";
-      Current_Command     : Virtual_String := "";
-      Current_Command_ID  : Gcode_Command_ID := 0;
-      Current_Line_Number : File_Line_Count := 0;
-      Stop_Requested      : Boolean := False;
-      Cancellation_Count  : Cancellation_Generation := 0;
+      procedure Close_Current_File;
+      --  Close the current file and its estimate reader if it was not taken.
+
+      Current_File       : Line_Reader;
+      Estimate_Reader    : Line_Reader;
+      Current_File_Name  : Virtual_String := "";
+      Current_Command    : Virtual_String := "";
+      Current_Command_ID : Gcode_Command_ID := 0;
+      Stop_Requested     : Boolean := False;
+      Cancellation_Count : Cancellation_Generation := 0;
    end Queue;
+
+private
+
+   type Reader_State is limited record
+      File       : Mockable.Text_IO.File_Type;
+      Line       : File_Line_Count := 0;
+      Bytes      : Long_Long_Integer := 0;
+      Total_Size : Long_Long_Integer := 0;
+   end record;
+   --  The file of an open reader and the reader's position in it.
+
+   procedure Close_File (State : in out Reader_State);
+   --  Close State.File if it is open, when the last reference to State goes.
+
+   package Reader_State_Pointers is new Limited_Shared_Pointers (Reader_State, Release => Close_File);
+
+   type Line_Reader is limited record
+      State : Reader_State_Pointers.Ref;
+      --  Null while the reader is closed. Line_Reader is limited and Move clears the source's reference, so only one
+      --  reader ever refers to a state.
+   end record;
 
 end Prunt.Gcode_Queues;

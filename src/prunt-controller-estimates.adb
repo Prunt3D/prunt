@@ -1,0 +1,1394 @@
+--  Part of the Prunt Motion Controller
+--
+--  Copyright (C) 2026 Liam Powell (liam@prunt3d.com)
+--
+--  Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated
+--  documentation files (the "Software"), to deal in the Software without restriction, including without limitation the
+--  rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to
+--  permit persons to whom the Software is furnished to do so, subject to the following conditions:
+--
+--  The above copyright notice and this permission notice (including the next paragraph) shall be included in all
+--  copies or substantial portions of the Software.
+--
+--  THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO
+--  THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+--  AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
+--  TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+--  SOFTWARE.
+--------------------------------------------------
+
+pragma Extensions_Allowed (On);
+
+with Ada.Containers.Indefinite_Ordered_Maps;
+with Ada.Real_Time;
+with Prunt.Limited_Shared_Pointers;
+with Prunt.Print_Time_Estimates;
+
+separate (Prunt.Controller)
+package body Estimates is
+
+   use type Ada.Real_Time.Time_Span;
+   use type Print_Time_Estimates.Event_Count;
+
+   Rejection_Wait_Limit : constant Duration := 10.0;
+   --  How long a line may stay rejected with Gcode_Temporarily_Rejected_Error while the estimate makes no progress
+   --  before the estimate reports that the file would wait there indefinitely.
+
+   Refine_Window : constant Time := Print_Time_Estimates.Near_Term_Horizon;
+   --  While the file runs, another pass is made once merged lines could make the remaining time anywhere in the next
+   --  Refine_Window of the estimate off by more than Print_Time_Estimate_Settings.Refine_Error, but not sooner than
+   --  Print_Time_Estimate_Settings.Refine_Interval after the last. Small files never merge lines, so they are
+   --  estimated once.
+
+   Status_Poll_Interval : constant Duration := Duration'Min (1.0, Print_Time_Estimate_Settings.Refine_Interval);
+   --  How often Producer checks whether another pass is wanted.
+
+   Clock_Epoch : constant Ada.Real_Time.Time := Ada.Real_Time.Clock;
+   --  The origin of the clock that the remaining time counts down with.
+
+   function Seconds_Since_Epoch return Time
+   is (Dimensionless (Ada.Real_Time.To_Duration (Ada.Real_Time."-" (Ada.Real_Time.Clock, Clock_Epoch))) * s);
+
+   type Tracking_Generation is range 0 .. 2**62;
+   --  Numbers the files whose progress is tracked, so that an estimate is only given the progress of its own file. It
+   --  can not run out.
+
+   type Tracking_State is (Not_Tracking, Running, Ended);
+   --  Ended: the G-code processor has dispatched the last line of the file, which may not have run yet.
+
+   type Line_Position is record
+      Before, After : File_Line_Count := 0;
+      Fraction      : Dimensionless := 0.0;
+   end record;
+   --  A position in the file. The time left there is that after line Before, less Fraction of the time of the lines
+   --  after Before up to After.
+
+   type Live_Report is record
+      Generation : Tracking_Generation := 0;
+      State      : Tracking_State := Not_Tracking;
+      Finished   : Boolean := False;
+      --  Ended, and the last corner of the file has been sent to the hardware.
+      Reached    : Planner_Corner_ID := 0;
+      --  The last primary planner corner sent to the hardware.
+      Current    : Line_Position;
+      --  The position of Reached in the file.
+      Next       : Line_Position;
+      --  The position of the corner after Reached.
+   end record;
+
+   package Module_State_Maps is new Ada.Containers.Indefinite_Ordered_Maps (Virtual_String, Estimation_State'Class);
+
+   package Config_Pointers is new Limited_Shared_Pointers (Config.Config_File);
+
+   type Request is limited record
+      Generation    : Tracking_Generation := 0;
+      --  The file's number in Tracker.
+      File_Name     : Virtual_String;
+      Reader        : Gcode_Queues.Line_Reader;
+      Start         : Position;
+      Params        : Motion_Planner.Kinematic_Parameters;
+      Move_Limits   : Motion_Planner.Motion_Limits;
+      Homed         : Homed_Axis_Array;
+      Motor_Map     : Transforms.Motor_Position_Map;
+      States        : Module_State_Maps.Map;
+      Module_Config : Config_Pointers.Ref;
+   end record;
+   --  Everything an estimate needs from the moment its file starts. Its estimation instances refer to Module_Config,
+   --  so they must be released first. Finalizing its reader closes the file.
+
+   package Request_Pointers is new Limited_Shared_Pointers (Request);
+   --  Requests pass from the G-code processor's task to Producer through Requests, which hands back every request it
+   --  lets go of, so that no file is closed inside its protected actions.
+
+   type End_Of_Estimate is new Extra_Block_Resetting_Data with null record;
+   --  Ends the last block of a pass, so that Consumer knows when it has timed everything.
+
+   Stop_Requested : Boolean := False
+   with Atomic;
+   Executed       : Planner_Corner_ID := 0
+   with Atomic;
+   Reading_Line   : File_Line_Count := 0
+   with Atomic;
+   --  The line Producer is dispatching, for corners it has queued but not yet recorded.
+   Pass_Failed    : Boolean := False
+   with Atomic;
+   --  Consumer stopped timing the pass because planning failed or it raised.
+
+   protected Config_Holder is
+      procedure Set (Item : Config_Pointers.Ref);
+      function Get return Config_Pointers.Ref;
+   private
+      Value : Config_Pointers.Ref := Config_Pointers.Null_Ref;
+   end Config_Holder;
+   --  The stored configuration that the live modules were initialized from. Each request keeps its own reference, so
+   --  an estimate in progress keeps its configuration across a reload.
+
+   protected body Config_Holder is
+      procedure Set (Item : Config_Pointers.Ref) is
+      begin
+         Value := Item;
+      end Set;
+
+      function Get return Config_Pointers.Ref
+      is (Value);
+   end Config_Holder;
+
+   protected Requests is
+      procedure Replace (Item : in out Request_Pointers.Ref);
+      --  Make Item the pending request, or drop the pending one if Item is null, and cancel the estimate in progress.
+      --  Item is left with the request it replaced, if any, for the caller to release.
+
+      entry Next (Item : out Request_Pointers.Ref);
+      --  Wait for a request and start it. Producer calls this between estimates, with Item null.
+
+      procedure Set_Planner_Active (Active : Boolean);
+      --  Record whether My_Estimating_Motion_Planner is set up, so that it may be told to discard input.
+
+      procedure Release_Producer;
+      --  Make My_Estimating_Motion_Planner discard input, if it is set up, so that a Producer waiting for it returns.
+
+      entry Wait_For_Stop;
+      --  Wait until the estimate in progress is cancelled. Producer calls this between passes.
+   private
+      Pending        : Request_Pointers.Ref;
+      Planner_Active : Boolean := False;
+      Stopping       : Boolean := False;
+      --  The same as Stop_Requested, which a barrier can not see.
+   end Requests;
+
+   protected body Requests is
+      procedure Replace (Item : in out Request_Pointers.Ref) is
+         Replaced : constant Request_Pointers.Ref := Pending;
+      begin
+         Pending := Item;
+         Item := Replaced;
+         Stop_Requested := True;
+         Stopping := True;
+         Release_Producer;
+      end Replace;
+
+      entry Next (Item : out Request_Pointers.Ref) when not Pending.Is_Null is
+      begin
+         Item := Pending;
+         Pending := Request_Pointers.Null_Ref;
+         Stop_Requested := False;
+         Stopping := False;
+      end Next;
+
+      procedure Set_Planner_Active (Active : Boolean) is
+      begin
+         Planner_Active := Active;
+         if Active and then Stop_Requested then
+            Release_Producer;
+         end if;
+      end Set_Planner_Active;
+
+      procedure Release_Producer is
+      begin
+         if Planner_Active then
+            My_Estimating_Motion_Planner.Discard_Input;
+         end if;
+      end Release_Producer;
+
+      entry Wait_For_Stop when Stopping is
+      begin
+         null;
+      end Wait_For_Stop;
+   end Requests;
+
+   protected Registry is
+      procedure Load (Instances : Module_Instance_Maps.Map);
+      procedure Clear;
+      procedure Get_Motion_Preparers (Handlers : out Module_Instance_Vectors.Vector);
+      procedure Get_Extrusion_Validators (Handlers : out Module_Instance_Vectors.Vector);
+   private
+      Preparers  : Module_Instance_Vectors.Vector;
+      Validators : Module_Instance_Vectors.Vector;
+   end Registry;
+
+   protected body Registry is
+      procedure Load (Instances : Module_Instance_Maps.Map) is
+      begin
+         Preparers.Clear;
+         Validators.Clear;
+         for Instance of Instances loop
+            if Instance.Get.Element.all in My_Modules.Motion_Preparer'Class then
+               Preparers.Append (Instance);
+            end if;
+            if Instance.Get.Element.all in Extrusion_Setpoint_Validator'Class then
+               Validators.Append (Instance);
+            end if;
+         end loop;
+      end Load;
+
+      procedure Clear is
+      begin
+         Preparers.Clear;
+         Validators.Clear;
+      end Clear;
+
+      procedure Get_Motion_Preparers (Handlers : out Module_Instance_Vectors.Vector) is
+      begin
+         Handlers := Preparers;
+      end Get_Motion_Preparers;
+
+      procedure Get_Extrusion_Validators (Handlers : out Module_Instance_Vectors.Vector) is
+      begin
+         Handlers := Validators;
+      end Get_Extrusion_Validators;
+   end Registry;
+
+   package Line_Rings is
+
+      type Corner_Line is record
+         Corner : Planner_Corner_ID := 0;
+         Line   : File_Line_Count := 0;
+      end record;
+      --  The corners after the previous entry's, up to Corner, come from Line.
+
+      type Ring (Capacity : Positive) is private;
+      --  Entries in increasing order of corner, oldest first, above a floor entry: the newest entry dropped, or the
+      --  one given to Clear.
+
+      procedure Clear (This : in out Ring; Floor : Corner_Line := (Corner => 0, Line => 0));
+      --  Forget every entry and make Floor the floor.
+
+      function Length (This : Ring) return Natural;
+
+      function Element (This : Ring; Index : Positive) return Corner_Line
+      with Pre => Index <= Length (This);
+      --  Return the entry at Index, counting from the oldest.
+
+      function Floor (This : Ring) return Corner_Line;
+
+      function Last_Corner (This : Ring) return Planner_Corner_ID;
+      --  Return the corner of the newest entry, or of the floor if there is none.
+
+      procedure Append (This : in out Ring; Item : Corner_Line)
+      with Pre => Item.Corner > Last_Corner (This);
+      --  Add Item after the newest entry. If the ring is full, Item replaces the newest entry instead, so that the
+      --  corners of the newest entry are taken to come from Item's line.
+
+      procedure Drop_Before (This : in out Ring; Corner : Planner_Corner_ID);
+      --  Forget the entries whose corners are below Corner. The newest of them becomes the floor.
+
+   private
+
+      type Corner_Line_Array is array (Positive range <>) of Corner_Line;
+
+      type Ring (Capacity : Positive) is record
+         Entries : Corner_Line_Array (1 .. Capacity);
+         First   : Positive := 1;
+         Count   : Natural := 0;
+         Lowest  : Corner_Line;
+      end record;
+
+   end Line_Rings;
+   --  Maps the corners of a planner to the file lines they come from.
+
+   package body Line_Rings is
+
+      procedure Clear (This : in out Ring; Floor : Corner_Line := (Corner => 0, Line => 0)) is
+      begin
+         This.First := 1;
+         This.Count := 0;
+         This.Lowest := Floor;
+      end Clear;
+
+      function Length (This : Ring) return Natural
+      is (This.Count);
+
+      function Element (This : Ring; Index : Positive) return Corner_Line
+      is (This.Entries ((This.First - 1 + Index - 1) mod This.Capacity + 1));
+
+      function Floor (This : Ring) return Corner_Line
+      is (This.Lowest);
+
+      function Last_Corner (This : Ring) return Planner_Corner_ID
+      is (if This.Count = 0 then This.Lowest.Corner else Element (This, This.Count).Corner);
+
+      procedure Append (This : in out Ring; Item : Corner_Line) is
+      begin
+         if This.Count < This.Capacity then
+            This.Count := @ + 1;
+         end if;
+         This.Entries ((This.First - 1 + This.Count - 1) mod This.Capacity + 1) := Item;
+      end Append;
+
+      procedure Drop_Before (This : in out Ring; Corner : Planner_Corner_ID) is
+      begin
+         while This.Count > 0 and then This.Entries (This.First).Corner < Corner loop
+            This.Lowest := This.Entries (This.First);
+            This.First := This.First mod This.Capacity + 1;
+            This.Count := @ - 1;
+         end loop;
+      end Drop_Before;
+
+   end Line_Rings;
+
+   Corner_Line_Capacity : constant Positive :=
+     My_Estimating_Motion_Planner.Block_Capacity * Positive (Max_Planner_Block_Corners) + 2_000;
+   --  More than the corners that can be queued but not yet timed: those of every block in the ring and of the
+   --  planner's input queue, so it does not fill. If it did, a line's time would be counted under a later line.
+
+   protected Corner_Lines is
+      procedure Record_Line (Corner : Planner_Corner_ID; Line : File_Line_Count);
+      --  Record that the corners queued since the last call, up to Corner, come from Line.
+
+      procedure Line_Of (Corner : Planner_Corner_ID; Line : out File_Line_Count; Found : out Boolean);
+      --  Return the line of Corner and forget the entries before it. Corners must not decrease between calls.
+
+      procedure Clear;
+   private
+      Entries : Line_Rings.Ring (Corner_Line_Capacity);
+   end Corner_Lines;
+   --  The lines of the corners of My_Estimating_Motion_Planner that Consumer has not timed.
+
+   protected body Corner_Lines is
+      procedure Record_Line (Corner : Planner_Corner_ID; Line : File_Line_Count) is
+      begin
+         Line_Rings.Append (Entries, (Corner => Corner, Line => Line));
+      end Record_Line;
+
+      procedure Line_Of (Corner : Planner_Corner_ID; Line : out File_Line_Count; Found : out Boolean) is
+      begin
+         Line_Rings.Drop_Before (Entries, Corner);
+         Found := Line_Rings.Length (Entries) > 0;
+         Line := (if Found then Line_Rings.Element (Entries, 1).Line else 0);
+      end Line_Of;
+
+      procedure Clear is
+      begin
+         Line_Rings.Clear (Entries);
+      end Clear;
+   end Corner_Lines;
+
+   Line_Mark_Capacity : constant Positive :=
+     My_Motion_Planner.Block_Capacity * Positive (Max_Planner_Block_Corners) + 4_000;
+   --  More than the lines with corners that can be dispatched but not yet sent to the hardware: at most one for each
+   --  corner of the primary planner's blocks and input queue. If it ever fills, the newest mark takes in the next
+   --  line's corners.
+
+   protected Tracker is
+      procedure Start (Base : Planner_Corner_ID; Generation : out Tracking_Generation);
+      --  Track the progress of a new file, whose corners come after Base on the primary planner.
+
+      procedure Record_Line (Line : File_Line_Count; Last_Corner : Planner_Corner_ID; File_Ended : Boolean);
+      --  Record that the corners queued since the last call, up to Last_Corner, come from Line, and whether the file
+      --  has ended.
+
+      procedure Stop;
+      --  Stop tracking the file.
+
+      procedure Locate (Report : out Live_Report);
+      --  Return how far the file has got.
+   private
+      procedure Release;
+      --  Catch up with the step generator and forget the marks of the corners before the last one it has sent.
+
+      function Position_Of (Corner : Planner_Corner_ID) return Line_Position;
+      --  Return the position in the file of a corner that has not been released.
+
+      Marks      : Line_Rings.Ring (Line_Mark_Capacity);
+      --  The lines of the primary planner's corners. The floor is the last released mark, or Base and line 0.
+      Base       : Planner_Corner_ID := 0;
+      Reached    : Planner_Corner_ID := 0;
+      Dispatched : File_Line_Count := 0;
+      --  The last line passed to Record_Line.
+      State      : Tracking_State := Not_Tracking;
+      Generation : Tracking_Generation := 0;
+   end Tracker;
+
+   protected body Tracker is
+      procedure Release is
+      begin
+         Reached := Planner_Corner_ID'Max (Reached, My_Step_Generator.Get_Last_Executed_Primary_Corner_ID);
+         Line_Rings.Drop_Before (Marks, Reached);
+      end Release;
+
+      function Position_Of (Corner : Planner_Corner_ID) return Line_Position is
+         Released : constant Line_Rings.Corner_Line := Line_Rings.Floor (Marks);
+         Previous : Planner_Corner_ID := Released.Corner;
+      begin
+         if Corner <= Base then
+            --  Nothing from the file has been sent, so every line may still have to run.
+            return (Before => 0, After => 0, Fraction => 0.0);
+         end if;
+
+         for Index in 1 .. Line_Rings.Length (Marks) loop
+            declare
+               Mark : constant Line_Rings.Corner_Line := Line_Rings.Element (Marks, Index);
+            begin
+               if Mark.Corner >= Corner then
+                  --  Every line before the mark's has run: its corners only start once the block ends of those lines,
+                  --  such as dwells and heater waits, are done.
+                  return
+                    (Before   => Mark.Line - 1,
+                     After    => Mark.Line,
+                     Fraction =>
+                       Dimensionless'Min
+                         (1.0,
+                          Dimensionless'Max
+                            (0.0, Dimensionless (Corner - Previous) / Dimensionless (Mark.Corner - Previous))));
+               end if;
+               Previous := Mark.Corner;
+            end;
+         end loop;
+
+         if Corner > Reached then
+            --  The next corner comes from a line that has not been dispatched yet.
+            return (Before => Dispatched, After => Dispatched, Fraction => 0.0);
+         else
+            --  Every mark has been released.
+            return (Before => Released.Line, After => Released.Line, Fraction => 0.0);
+         end if;
+      end Position_Of;
+
+      procedure Start (Base : Planner_Corner_ID; Generation : out Tracking_Generation) is
+      begin
+         Tracker.Generation := @ + 1;
+         Generation := Tracker.Generation;
+         Tracker.Base := Base;
+         Reached := My_Step_Generator.Get_Last_Executed_Primary_Corner_ID;
+         Line_Rings.Clear (Marks, Floor => (Corner => Base, Line => 0));
+         Dispatched := 0;
+         State := Running;
+      end Start;
+
+      procedure Record_Line (Line : File_Line_Count; Last_Corner : Planner_Corner_ID; File_Ended : Boolean) is
+      begin
+         if State /= Running then
+            return;
+         end if;
+
+         Release;
+         Dispatched := Line;
+         if Last_Corner > Line_Rings.Last_Corner (Marks) then
+            Line_Rings.Append (Marks, (Corner => Last_Corner, Line => Line));
+         end if;
+         if File_Ended then
+            State := Ended;
+         end if;
+      end Record_Line;
+
+      procedure Stop is
+      begin
+         State := Not_Tracking;
+         Line_Rings.Clear (Marks);
+      end Stop;
+
+      procedure Locate (Report : out Live_Report) is
+      begin
+         Release;
+         Report :=
+           (Generation => Generation,
+            State      => State,
+            Finished   =>
+              State = Ended and then (Line_Rings.Length (Marks) = 0 or else Line_Rings.Last_Corner (Marks) <= Reached),
+            Reached    => Reached,
+            Current    => Position_Of (Reached),
+            Next       => Position_Of (Reached + 1));
+      end Locate;
+   end Tracker;
+
+   protected Pass_Sync is
+      procedure Begin_Pass;
+      entry Wait_For_Pass;
+      procedure Finish_Pass;
+      entry Wait_For_Consumer;
+   private
+      Started  : Boolean := False;
+      Finished : Boolean := False;
+   end Pass_Sync;
+
+   protected body Pass_Sync is
+      procedure Begin_Pass is
+      begin
+         Started := True;
+         Finished := False;
+      end Begin_Pass;
+
+      entry Wait_For_Pass when Started is
+      begin
+         Started := False;
+      end Wait_For_Pass;
+
+      procedure Finish_Pass is
+      begin
+         Finished := True;
+      end Finish_Pass;
+
+      entry Wait_For_Consumer when Finished is
+      begin
+         Finished := False;
+      end Wait_For_Consumer;
+   end Pass_Sync;
+
+   type Timeline_Access is access Print_Time_Estimates.Timeline;
+
+   protected Store is
+      procedure Begin_Estimate
+        (File_Name : Virtual_String; File_Size : Long_Long_Integer; For_File : Tracking_Generation);
+      --  Start the first pass of an estimate of the file that Tracker numbers For_File.
+
+      procedure Begin_Refinement;
+      --  Start another pass, which keeps only the totals of the lines that have run.
+
+      procedure Add_Time (Line : File_Line_Count; Amount : Time);
+      procedure Add_Stop
+        (Line : File_Line_Count; Reason : Virtual_String; Unknown_Duration : Boolean; Known_Duration : Time);
+      procedure Set_Bytes_Read (Bytes : Long_Long_Integer);
+
+      procedure Report_Problem (Line : File_Line_Count; Message : Virtual_String);
+      --  Record that the file would not run past Line. Only the first problem of the first pass is kept.
+
+      procedure Finish (Cancelled : Boolean);
+      --  Publish the pass, or discard it if the estimate was cancelled. A cancelled first pass cancels the estimate,
+      --  while a cancelled later pass leaves the published one.
+
+      procedure Discard_Before (For_File : Tracking_Generation; Line : File_Line_Count);
+      --  Release what only describes lines up to Line, which have run, if the estimate is of For_File.
+
+      function Refinement_Wanted return Boolean;
+      --  Return whether another pass would make the estimate of the next Refine_Window more exact.
+
+      procedure Get_Status (Live : Live_Report; Clock : Time; Result : out Print_Time_Estimate);
+      --  Return the estimate and, if Live is about its file, the file's progress at Clock.
+
+      function Summary (Status : Print_Time_Estimate) return Virtual_String;
+      --  Describe the estimate and the progress in Status, which Get_Status returned.
+   private
+      Estimate       : Timeline_Access :=
+        new Print_Time_Estimates.Timeline (Print_Time_Estimates.Capacity_For (Print_Time_Estimate_Settings.Memory));
+      Phase          : Print_Time_Estimate_Phase := No_Estimate;
+      File           : Virtual_String;
+      Generation     : Tracking_Generation := 0;
+      Size           : Long_Long_Integer := 0;
+      Bytes          : Long_Long_Integer := 0;
+      Problem_Line   : File_Line_Count := 0;
+      Problem        : Virtual_String;
+      Refining       : Boolean := False;
+      --  A pass other than the first is being built.
+      Discarded      : File_Line_Count := 0;
+      --  The last line passed to Print_Time_Estimates.Discard_Before, which every line looked up is clamped to.
+      Last_Kept_From : File_Line_Count := 0;
+      --  The Kept_From of the latest pass.
+      Passes         : Natural := 0;
+      --  Passes finished since Begin_Estimate.
+      Display        : Print_Time_Estimates.Countdown;
+   end Store;
+
+   function Format_Duration (Value : Time) return String;
+   --  Format Value as hours, minutes and seconds.
+
+   function Format_Duration (Value : Time) return String is
+      Seconds : constant Long_Long_Integer :=
+        Long_Long_Integer (Dimensionless'Rounding (Time'Max (0.0 * s, Value) / s));
+
+      function Two_Digits (Value : Long_Long_Integer) return String
+      is (if Value < 10
+          then "0" & Ada.Strings.Fixed.Trim (Value'Image, Ada.Strings.Both)
+          else Ada.Strings.Fixed.Trim (Value'Image, Ada.Strings.Both));
+   begin
+      return
+        Ada.Strings.Fixed.Trim (Long_Long_Integer'Image (Seconds / 3600), Ada.Strings.Both)
+        & ":"
+        & Two_Digits (Seconds / 60 mod 60)
+        & ":"
+        & Two_Digits (Seconds mod 60);
+   end Format_Duration;
+
+   protected body Store is
+      procedure Begin_Estimate
+        (File_Name : Virtual_String; File_Size : Long_Long_Integer; For_File : Tracking_Generation) is
+      begin
+         Print_Time_Estimates.Clear (Estimate.all);
+         Print_Time_Estimates.Start_Pass (Estimate.all, 0);
+         Phase := Estimating;
+         File := File_Name;
+         Generation := For_File;
+         Size := File_Size;
+         Bytes := 0;
+         Problem_Line := 0;
+         Problem := "";
+         Refining := False;
+         Discarded := 0;
+         Last_Kept_From := 0;
+         Passes := 0;
+         Print_Time_Estimates.Reset (Display);
+      end Begin_Estimate;
+
+      procedure Begin_Refinement is
+      begin
+         Print_Time_Estimates.Start_Pass (Estimate.all, Discarded);
+         Refining := True;
+         Last_Kept_From := Discarded;
+      end Begin_Refinement;
+
+      procedure Add_Time (Line : File_Line_Count; Amount : Time) is
+      begin
+         Print_Time_Estimates.Add_Time
+           (Estimate.all, File_Line_Count'Max (Line, Print_Time_Estimates.Current_Line (Estimate.all)), Amount);
+      end Add_Time;
+
+      procedure Add_Stop
+        (Line : File_Line_Count; Reason : Virtual_String; Unknown_Duration : Boolean; Known_Duration : Time) is
+      begin
+         Print_Time_Estimates.Add_Stop
+           (Estimate.all,
+            File_Line_Count'Max (Line, Print_Time_Estimates.Current_Line (Estimate.all)),
+            Reason,
+            Unknown_Duration,
+            Known_Duration);
+      end Add_Stop;
+
+      procedure Set_Bytes_Read (Bytes : Long_Long_Integer) is
+      begin
+         Store.Bytes := Bytes;
+      end Set_Bytes_Read;
+
+      procedure Report_Problem (Line : File_Line_Count; Message : Virtual_String) is
+      begin
+         --  A later pass runs the same lines from the same state, so it can only find the same problem or one that
+         --  depends on timing, such as an internal error.
+         if Problem.Is_Empty and then not Refining then
+            Problem_Line := Line;
+            Problem := Message;
+         end if;
+      end Report_Problem;
+
+      procedure Finish (Cancelled : Boolean) is
+      begin
+         if Refining then
+            if Cancelled then
+               Print_Time_Estimates.Abandon_Pass (Estimate.all);
+            else
+               Print_Time_Estimates.Finish_Pass (Estimate.all);
+               Passes := @ + 1;
+            end if;
+            Refining := False;
+            return;
+         end if;
+
+         if Cancelled then
+            Print_Time_Estimates.Abandon_Pass (Estimate.all);
+            Phase := Estimate_Cancelled;
+         else
+            Print_Time_Estimates.Finish_Pass (Estimate.all);
+            Phase := Estimated;
+            Passes := 1;
+         end if;
+      end Finish;
+
+      procedure Discard_Before (For_File : Tracking_Generation; Line : File_Line_Count) is
+      begin
+         if For_File = Generation and then Phase in Estimating | Estimated and then Line > Discarded then
+            Discarded := Line;
+            Print_Time_Estimates.Discard_Before (Estimate.all, Discarded);
+         end if;
+      end Discard_Before;
+
+      function Refinement_Wanted return Boolean
+      is (Phase = Estimated
+          and then not Refining
+          and then Problem.Is_Empty
+          and then Discarded > Last_Kept_From
+          and then Print_Time_Estimates.Error_Ahead (Estimate.all, Discarded, Refine_Window)
+                   > Print_Time_Estimate_Settings.Refine_Error);
+
+      procedure Get_Status (Live : Live_Report; Clock : Time; Result : out Print_Time_Estimate) is
+         Whole : Print_Time_Estimates.Remaining_Estimate;
+      begin
+         if Phase in No_Estimate | Estimate_Cancelled then
+            Result := (Phase => Phase, others => <>);
+            return;
+         end if;
+
+         Whole := Print_Time_Estimates.Total (Estimate.all);
+         Result :=
+           (Phase         => Phase,
+            Known_Time    => Whole.Known_Time,
+            Unknown_Waits => Long_Long_Integer (Whole.Unknown_Waits),
+            Problem_Line  => (if Problem.Is_Empty then 0 else Problem_Line),
+            Passes        => Passes,
+            others        => <>);
+
+         if Live.Generation /= Generation or else Live.State = Not_Tracking then
+            Print_Time_Estimates.Reset (Display);
+            return;
+         end if;
+
+         Discard_Before (Live.Generation, Live.Current.Before);
+         declare
+            function Left_After (Line : File_Line_Count) return Print_Time_Estimates.Remaining_Estimate
+            is (Print_Time_Estimates.Remaining (Estimate.all, File_Line_Count'Max (Line, Discarded)));
+
+            function Left_At (Position : Line_Position) return Time
+            is (Time'Max
+                  (0.0 * s,
+                   Left_After (Position.Before).Known_Time
+                   - (Left_After (Position.Before).Known_Time - Left_After (Position.After).Known_Time)
+                     * Position.Fraction));
+
+            Here    : constant Print_Time_Estimates.Remaining_Estimate := Left_After (Live.Current.Before);
+            Current : constant Time := Left_At (Live.Current);
+            Shown   : Time;
+         begin
+            Print_Time_Estimates.Update
+              (Display,
+               Clock       => Clock,
+               Position    => Live.Reached,
+               At_Position => Current,
+               At_Next     => Left_At (Live.Next),
+               Shown       => Shown);
+            Result.Unsmoothed_Remaining := Current;
+            Result.Progress := (if Live.Finished then Finished else Running);
+            Result.Executed_Line :=
+              (if Live.Current.Fraction >= 1.0 then Live.Current.After else Live.Current.Before);
+            Result.Remaining_Time := Shown;
+            Result.Error_Bound := Here.Error_Bound;
+            Result.Remaining_Unknown_Waits := Long_Long_Integer (Here.Unknown_Waits);
+         end;
+      end Get_Status;
+
+      function Summary (Status : Print_Time_Estimate) return Virtual_String is
+         function Image (Value : Long_Long_Integer) return Virtual_String
+         is (+Ada.Strings.Fixed.Trim (Value'Image, Ada.Strings.Both));
+
+         Result : Virtual_String;
+         Waits  : Virtual_String;
+      begin
+         case Phase is
+            when No_Estimate            =>
+               return "No print-time estimate.";
+
+            when Estimate_Cancelled     =>
+               return "The print-time estimate of " & File & " was cancelled.";
+
+            when Estimating | Estimated =>
+               if Phase = Estimating then
+                  Result :=
+                    "Estimating "
+                    & File
+                    & ": "
+                    & (+Format_Duration (Status.Known_Time))
+                    & " so far, "
+                    & Image (if Size > 0 then Long_Long_Integer'Min (100, Bytes * 100 / Size) else 0)
+                    & "% of the file accounted for.";
+               else
+                  Result := "Estimated print time of " & File & ": " & (+Format_Duration (Status.Known_Time)) & ".";
+               end if;
+
+               for Index in 1 .. Print_Time_Estimates.Reason_Count (Estimate.all) loop
+                  declare
+                     Stops : constant Print_Time_Estimates.Stop_Summary :=
+                       Print_Time_Estimates.Summary (Estimate.all, Index);
+                  begin
+                     if Stops.Unknown_Stops > 0 then
+                        Waits :=
+                          Waits
+                          & Virtual_String'(if Waits.Is_Empty then "" else ", ")
+                          & Print_Time_Estimates.Reason_Text (Estimate.all, Index)
+                          & " x"
+                          & Image (Long_Long_Integer (Stops.Unknown_Stops));
+                     end if;
+                  end;
+               end loop;
+               if not Waits.Is_Empty then
+                  Result := Result & " Plus waits of unknown length: " & Waits & ".";
+               end if;
+
+               if Status.Progress = Running then
+                  Result :=
+                    Result
+                    & " Past line "
+                    & Image (Long_Long_Integer (Status.Executed_Line))
+                    & ", "
+                    & (+Format_Duration (Status.Remaining_Time))
+                    & " left";
+                  if Status.Error_Bound >= 1.0 * s then
+                     Result := Result & " (within " & (+Format_Duration (Status.Error_Bound)) & ")";
+                  end if;
+                  if Status.Remaining_Unknown_Waits > 0 then
+                     Result :=
+                       Result & " and " & Image (Status.Remaining_Unknown_Waits) & " waits of unknown length";
+                  end if;
+                  Result := Result & ".";
+               elsif Status.Progress = Finished then
+                  Result := Result & " The file has been sent to the machine.";
+               end if;
+
+               if not Problem.Is_Empty then
+                  Result :=
+                    Result
+                    & " The file would stop at line "
+                    & Image (Long_Long_Integer (Problem_Line))
+                    & ": "
+                    & Problem;
+               end if;
+               return Result;
+         end case;
+      end Summary;
+   end Store;
+
+   function Line_Of_Corner (Corner : Planner_Corner_ID) return File_Line_Count;
+   --  Return the line that queued Corner.
+
+   function Line_Of_Corner (Corner : Planner_Corner_ID) return File_Line_Count is
+      Line  : File_Line_Count;
+      Found : Boolean;
+   begin
+      Corner_Lines.Line_Of (Corner, Line, Found);
+      return (if Found then Line else Reading_Line);
+   end Line_Of_Corner;
+
+   Unexplained_Stop_Reason : constant Virtual_String := "Stopping for a command";
+   --  The reason of a block end that does not describe itself.
+
+   Block_Boundary_Reason : constant Virtual_String := "Stopping between planner blocks";
+   --  The reason of a full block whose successor could not be blended with it.
+
+   procedure Record_Block_End
+     (Data : Extra_Block_Resetting_Data_Holders.Holder; Last_Line : File_Line_Count; Done : out Boolean);
+   --  Record the stop at the end of a block, or set Done if the block ends the pass.
+
+   procedure Record_Block_End
+     (Data : Extra_Block_Resetting_Data_Holders.Holder; Last_Line : File_Line_Count; Done : out Boolean) is
+   begin
+      Done := False;
+      if Data.Is_Empty then
+         Store.Add_Stop (Last_Line, Block_Boundary_Reason, Unknown_Duration => False, Known_Duration => 0.0 * s);
+         return;
+      end if;
+
+      declare
+         Element     : Extra_Block_Resetting_Data'Class renames Data.Element;
+         Line        : File_Line_Count := Last_Line;
+         Description : constant Block_End_Description := Element.Describe_Block_End;
+      begin
+         if Element in End_Of_Estimate then
+            --  No line was dispatched, so the planner wrapper's source was internal and did not wrap it.
+            Done := True;
+            return;
+         elsif Element in Gcode_Block_End_Data then
+            declare
+               Wrapped : Gcode_Block_End_Data renames Gcode_Block_End_Data (Element);
+            begin
+               if not Wrapped.Nested_Data.Is_Empty and then Wrapped.Nested_Data.Element in End_Of_Estimate then
+                  Done := True;
+                  return;
+               end if;
+               if Wrapped.Source.Kind = File_Source then
+                  Line := File_Line_Count'Max (Line, Wrapped.Source.Line_Number);
+               end if;
+            end;
+         end if;
+
+         Store.Add_Stop
+           (Line,
+            (if Description.Reason.Is_Empty then Unexplained_Stop_Reason else Description.Reason),
+            Description.Unknown_Duration,
+            Description.Known_Duration);
+      end;
+   end Record_Block_End;
+
+   procedure Time_Blocks (Block : in out My_Estimating_Motion_Planner.Block_Handle; Done : out Boolean);
+   --  Time a borrowed block and the successors blended into it, releasing the chain at its stop.
+
+   procedure Time_Blocks (Block : in out My_Estimating_Motion_Planner.Block_Handle; Done : out Boolean) is
+      use My_Estimating_Motion_Planner;
+
+      Last_Line : File_Line_Count := 0;
+   begin
+      Done := False;
+      loop
+         if Stop_Requested then
+            Release (Block);
+            return;
+         end if;
+
+         declare
+            Count  : constant Corners_Index := Corner_Count (Block);
+            Motion : constant Boolean := Block_Kind (Block) = Motion_Block_Kind;
+            Homing : constant Boolean := Motion and then Is_Homing_Move (Block);
+         begin
+            Last_Line := File_Line_Count'Max (Last_Line, Line_Of_Corner (Corner_ID (Block, 1)));
+            if Motion then
+               for Corner in Finishing_Corners_Index'First .. Count loop
+                  Prepare_Segment (Block, Corner);
+                  Last_Line := File_Line_Count'Max (Last_Line, Line_Of_Corner (Corner_ID (Block, Corner)));
+                  if not Homing then
+                     Store.Add_Time (Last_Line, Segment_Time (Block, Corner));
+                  end if;
+               end loop;
+            end if;
+
+            if Homing then
+               --  The move ends when a switch triggers, so only its stop is known.
+               Store.Add_Stop (Last_Line, "Homing", Unknown_Duration => True, Known_Duration => 0.0 * s);
+            elsif not Motion then
+               Store.Add_Stop
+                 (Last_Line, "Too much data for one corner", Unknown_Duration => False, Known_Duration => 0.0 * s);
+            end if;
+
+            Executed := Corner_ID (Block, Count);
+            if Has_Next_Block (Block) then
+               Advance_Block (Block);
+            else
+               Record_Block_End (Flush_Resetting_Data (Block), Last_Line, Done);
+               Release (Block);
+               return;
+            end if;
+         end;
+      end loop;
+   end Time_Blocks;
+
+   procedure Time_Pass;
+   --  Time every block of a pass until it ends, fails or is cancelled.
+
+   procedure Time_Pass is
+      Block     : My_Estimating_Motion_Planner.Block_Handle;
+      Timed_Out : Boolean;
+      Done      : Boolean := False;
+   begin
+      while not Done and then not Stop_Requested loop
+         My_Estimating_Motion_Planner.Dequeue (Block, Timed_Out);
+         if not Timed_Out then
+            Time_Blocks (Block, Done);
+         end if;
+      end loop;
+      My_Estimating_Motion_Planner.Release (Block);
+   exception
+      when E : My_Estimating_Motion_Planner.Planning_Failed_Error =>
+         --  Only Dequeue raises this, once every block planned before the failure has been timed, so the machine would
+         --  stop before the next corner. Producer may have read far past that corner's line.
+         Store.Report_Problem
+           (Line_Of_Corner (Executed + 1),
+            "Planning failed, which would stop the machine: "
+            & Conversions.To_Virtual_String (Ada.Exceptions.Exception_Message (E)));
+         Pass_Failed := True;
+         Requests.Release_Producer;
+         My_Estimating_Motion_Planner.Release (Block);
+   end Time_Pass;
+
+   task Consumer;
+   --  Times the blocks of each pass.
+
+   task body Consumer is
+   begin
+      Idle_Scheduling.Use_Idle_Scheduling;
+      loop
+         Pass_Sync.Wait_For_Pass;
+         begin
+            Time_Pass;
+         exception
+            when E : others =>
+               Store.Report_Problem
+                 (Reading_Line,
+                  "Internal error while timing the estimate: "
+                  & Conversions.To_Virtual_String (Ada.Exceptions.Exception_Information (E)));
+               Pass_Failed := True;
+               Requests.Release_Producer;
+         end;
+         Pass_Sync.Finish_Pass;
+      end loop;
+   end Consumer;
+
+   procedure Dispatch_Line
+     (Instances : Module_Instance_Maps.Map; Text : Virtual_String; Planner : Planner_Wrapper; Problem : out Boolean);
+   --  Dispatch one line to the estimation instances as the G-code processor would, and report any reason it would
+   --  end the file.
+
+   procedure Dispatch_Line
+     (Instances : Module_Instance_Maps.Map; Text : Virtual_String; Planner : Planner_Wrapper; Problem : out Boolean)
+   is
+      use type Ada.Real_Time.Time;
+
+      Line         : constant File_Line_Count := Planner.Source.Line_Number;
+      Wait_Started : Ada.Real_Time.Time := Ada.Real_Time.Clock;
+      Progress     : Planner_Corner_ID := Executed;
+   begin
+      Problem := False;
+      loop
+         begin
+            declare
+               Args : Gcode_Arguments.Arguments := Gcode_Arguments.Parse_Arguments (Text);
+            begin
+               if not Line_Is_Empty (Args) then
+                  declare
+                     Identifier  : constant Gcode_Command_Identifier := Extract_Command_Identifier (Args);
+                     Module_Name : constant Virtual_String :=
+                       Find_Module_Name (Active_Module_Gcode_Dispatch_Map, Identifier, Args);
+                  begin
+                     if Module_Name.Is_Empty then
+                        raise Gcode_Bad_Inputs_Error with "No active module can handle the requested G-code command.";
+                     end if;
+                     My_Modules.Module_Instance'Class (Instances (Module_Name).Get.Element.all).Gcode_Dispatch
+                       (Self_Ref           => Instances (Module_Name),
+                        Args               => Args,
+                        Planner            => Planner,
+                        Command_Identifier => Identifier);
+                  end;
+                  Gcode_Arguments.Validate_All_Consumed (Args);
+               end if;
+            end;
+            return;
+         exception
+            when Gcode_Temporarily_Rejected_Error =>
+               --  The G-code processor flushes and retries. The estimation instances catch up as Consumer times the
+               --  flushed blocks, so a rejection that outlasts all progress would never clear on the machine either.
+               Planner.Flush;
+               if Executed /= Progress then
+                  Progress := Executed;
+                  Wait_Started := Ada.Real_Time.Clock;
+               elsif Ada.Real_Time.Clock - Wait_Started > Ada.Real_Time.To_Time_Span (Rejection_Wait_Limit) then
+                  Store.Report_Problem (Line, "A module keeps rejecting this line, so the file would wait here.");
+                  Problem := True;
+                  return;
+               end if;
+               exit when Stop_Requested or else Pass_Failed;
+               delay 0.01;
+
+            when E : Gcode_Bad_Inputs_Error | Gcode_Arguments.Parse_Error =>
+               Store.Report_Problem
+                 (Line,
+                  "This line would be rejected, which ends the file: "
+                  & Conversions.To_Virtual_String (Ada.Exceptions.Exception_Message (E)));
+               Problem := True;
+               return;
+
+            when E : others =>
+               --  Discarded planner input after cancellation can make a module raise, which says nothing about the
+               --  file.
+               if not (Stop_Requested or else Pass_Failed) then
+                  Store.Report_Problem
+                    (Line,
+                     "This line would stop the machine with an error: "
+                     & Conversions.To_Virtual_String
+                         (Ada.Exceptions.Exception_Name (E) & ": " & Ada.Exceptions.Exception_Message (E)));
+               end if;
+               Problem := True;
+               return;
+         end;
+      end loop;
+   end Dispatch_Line;
+
+   procedure Ignore_Config_Error (Path : Config.Config_Data_Paths.Vector; Message : Virtual_String) is null;
+   --  The live modules were initialized from the same configuration, so an error here only repeats theirs.
+
+   procedure Run_Pass (Item : in out Request; Refinement : Boolean);
+   --  Run Item's file through the estimating planner once, from the state captured when it started. A refinement keeps
+   --  only the totals of the lines that have run.
+
+   procedure Run_Pass (Item : in out Request; Refinement : Boolean) is
+      Reader         : Gcode_Queues.Line_Reader renames Item.Reader;
+      Planner        : Planner_Wrapper :=
+        (Startup_Mode => False, Target => Estimate_Planner_Target, Source => (Kind => Internal_Source));
+      Instances      : Module_Instance_Maps.Map;
+      Planner_Set_Up : Boolean := False;
+      Pass_Started   : Boolean := False;
+      Last_Recorded  : Planner_Corner_ID;
+      Text           : Virtual_String;
+      Problem        : Boolean := False;
+
+      procedure Record_Corners (Line : File_Line_Count);
+      --  Record the line of the corners queued since the last call.
+
+      procedure Record_Corners (Line : File_Line_Count) is
+         Last : constant Planner_Corner_ID := My_Estimating_Motion_Planner.Get_Last_Assigned_Corner_ID;
+      begin
+         if Last > Last_Recorded then
+            Corner_Lines.Record_Line (Last, Line);
+            Last_Recorded := Last;
+         end if;
+      end Record_Corners;
+
+      procedure Reset_Planner;
+      --  Reset the planner, if it is set up.
+
+      procedure Reset_Planner is
+      begin
+         if Planner_Set_Up then
+            Requests.Set_Planner_Active (False);
+            My_Estimating_Motion_Planner.Reset;
+            Planner_Set_Up := False;
+         end if;
+      end Reset_Planner;
+
+      procedure Tear_Down;
+      --  Stop Consumer and the planner and release the estimation instances.
+
+      procedure Tear_Down is
+      begin
+         if Pass_Started then
+            if Stop_Requested or else Pass_Failed then
+               --  Consumer may wait for a block or a blend decision that will not come, and Reset releases it.
+               Reset_Planner;
+            end if;
+            Pass_Sync.Wait_For_Consumer;
+            Pass_Started := False;
+         end if;
+         Reset_Planner;
+         Registry.Clear;
+         Instances.Reverse_Clear;
+      end Tear_Down;
+   begin
+      if Refinement then
+         Store.Begin_Refinement;
+      end if;
+      Executed := 0;
+      Reading_Line := 0;
+      Pass_Failed := False;
+      Corner_Lines.Clear;
+
+      Estimate_Planner_State.Reset;
+      Estimate_Planner_State.Set_Last_Position (Item.Start);
+      Estimate_Planner_State.Set_Last_Kinematic_Parameters (Item.Params);
+      Estimate_Planner_State.Set_Homed_Axes (Item.Homed);
+      My_Estimating_Motion_Planner.Runner.Setup (Item.Params, Item.Motor_Map, Item.Start);
+      Planner_Set_Up := True;
+      Requests.Set_Planner_Active (True);
+      if Motion_Planner.Motion_Limits_Are_Valid (Item.Move_Limits) then
+         My_Estimating_Motion_Planner.Enqueue_Change_Move_Limits (Item.Move_Limits);
+      end if;
+      Executed := My_Estimating_Motion_Planner.Get_Last_Assigned_Corner_ID;
+      Last_Recorded := Executed;
+
+      Instances :=
+        Recursive_Module_Initialization
+          (Ignore_Config_Error'Access, Item.Module_Config.Get.Element.all, Use_Scratch_Status => True);
+      for Cursor in Instances.Iterate loop
+         declare
+            Name     : constant Virtual_String := Module_Instance_Maps.Key (Cursor);
+            Instance : My_Modules.Module_Instance_Parent'Class renames
+              Module_Instance_Maps.Element (Cursor).Get.Element.all;
+         begin
+            if Instance in Estimation_State_Handler'Class and then Item.States.Contains (Name) then
+               Estimation_State_Handler'Class (Instance).Restore_Estimation_State (Item.States (Name), Planner);
+            end if;
+         end;
+      end loop;
+      Registry.Load (Instances);
+
+      Pass_Sync.Begin_Pass;
+      Pass_Started := True;
+
+      Gcode_Queues.Rewind (Reader);
+      while not (Stop_Requested or else Pass_Failed or else Problem) and then not Gcode_Queues.End_Of_File (Reader)
+      loop
+         My_Estimating_Motion_Planner.Wait_For_Input_Space;
+         Gcode_Queues.Read_Line (Reader, Text);
+         Reading_Line := Gcode_Queues.Line_Number (Reader);
+         Planner.Source := (Kind => File_Source, File_Name => Item.File_Name, Line_Number => Reading_Line);
+         Dispatch_Line (Instances, Text, Planner, Problem);
+         Record_Corners (Reading_Line);
+         Store.Set_Bytes_Read (Gcode_Queues.Bytes_Read (Reader));
+      end loop;
+
+      if not (Stop_Requested or else Pass_Failed) then
+         --  End the last block as the G-code processor does at the end of a file, or after a line that ends it.
+         Planner.Flush (End_Of_Estimate'(null record));
+         Record_Corners (Reading_Line);
+      end if;
+
+      Tear_Down;
+      Store.Finish (Cancelled => Stop_Requested);
+      if not Refinement then
+         My_Logger.Log (Summary);
+      end if;
+   exception
+      when E : others =>
+         Problem := True;
+         Store.Report_Problem
+           (Reading_Line,
+            "Internal error while estimating: "
+            & Conversions.To_Virtual_String (Ada.Exceptions.Exception_Information (E)));
+         Pass_Failed := True;
+         Requests.Release_Producer;
+         begin
+            Tear_Down;
+         exception
+            when Cleanup_Error : others =>
+               My_Logger.Log
+                 ("Error while stopping a print-time estimate: "
+                  & Conversions.To_Virtual_String (Ada.Exceptions.Exception_Information (Cleanup_Error)));
+         end;
+         Store.Finish (Cancelled => True);
+   end Run_Pass;
+
+   procedure Wait_For_Refinement (Item : Request; Refine : out Boolean);
+   --  Wait until another pass of Item's file is wanted, and set Refine, or until none will be while the file runs.
+
+   procedure Wait_For_Refinement (Item : Request; Refine : out Boolean) is
+      use type Ada.Real_Time.Time;
+
+      Last_Pass : constant Ada.Real_Time.Time := Ada.Real_Time.Clock;
+      Live      : Live_Report;
+   begin
+      Refine := False;
+      loop
+         exit when Stop_Requested;
+         Tracker.Locate (Live);
+         --  Lines run long after the G-code processor dispatches them, so refining stops only once they have.
+         exit when Live.Generation /= Item.Generation or else Live.State = Not_Tracking or else Live.Finished;
+         Store.Discard_Before (Item.Generation, Live.Current.Before);
+         if Ada.Real_Time.Clock - Last_Pass
+           >= Ada.Real_Time.To_Time_Span (Print_Time_Estimate_Settings.Refine_Interval)
+           and then Store.Refinement_Wanted
+         then
+            Refine := True;
+            exit;
+         end if;
+
+         select
+            Requests.Wait_For_Stop;
+            exit;
+         or
+            delay Status_Poll_Interval;
+         end select;
+      end loop;
+   end Wait_For_Refinement;
+
+   procedure Run_Estimate (Item : in out Request);
+   --  Estimate one file, and refine the estimate while it runs.
+
+   procedure Run_Estimate (Item : in out Request) is
+      Refine : Boolean;
+   begin
+      Store.Begin_Estimate (Item.File_Name, Gcode_Queues.File_Size (Item.Reader), Item.Generation);
+      Run_Pass (Item, Refinement => False);
+      loop
+         Wait_For_Refinement (Item, Refine);
+         exit when not Refine;
+         Run_Pass (Item, Refinement => True);
+      end loop;
+   end Run_Estimate;
+
+   task Producer
+     with Storage_Size => 16 * 1024 * 1024;
+   --  Runs each requested estimate.
+
+   task body Producer is
+   begin
+      Idle_Scheduling.Use_Idle_Scheduling;
+      loop
+         begin
+            declare
+               Item : Request_Pointers.Ref;
+               --  Released, closing its file, when the estimate ends.
+            begin
+               Requests.Next (Item);
+               Run_Estimate (Item.Get.Element.all);
+            end;
+         exception
+            when E : others =>
+               My_Logger.Log
+                 ("Print-time estimate failed: "
+                  & Conversions.To_Virtual_String (Ada.Exceptions.Exception_Information (E)));
+         end;
+      end loop;
+   end Producer;
+
+   procedure Start_For_File (File_Name : Virtual_String; Live_Instances : Module_Instance_Maps.Map) is
+      function New_Request return Request
+      is (Generation    => 0,
+          File_Name     => File_Name,
+          Reader        => <>,
+          Start         => Primary_Planner_State.Get_Last_Position,
+          Params        => Primary_Planner_State.Get_Last_Kinematic_Parameters,
+          Move_Limits   => My_Motion_Planner.Get_Move_Limits,
+          Homed         => Primary_Planner_State.Get_Homed_Axes,
+          Motor_Map     => Transforms.Transform_Linear_Map (Current_Kinematic_Transform),
+          States        => Module_State_Maps.Empty_Map,
+          Module_Config => Config_Holder.Get);
+
+      Reader : Gcode_Queues.Line_Reader;
+      Item   : Request_Pointers.Ref;
+      --  The new request until Requests takes it, and then the one it replaced, which is released on return.
+   begin
+      My_Gcode_Queue.Take_Estimate_Reader (Reader);
+      if not Gcode_Queues.Is_Open (Reader) or else Config_Holder.Get.Is_Null then
+         Tracker.Stop;
+         return;
+      end if;
+
+      Item.Set (New_Request'Access);
+      --  Item takes Reader, leaving it closed, so Reader is not read again.
+      pragma Warnings (Off, "*modified by call, but value might not be referenced");
+      Gcode_Queues.Move (Source => Reader, Target => Item.Get.Element.Reader);
+      pragma Warnings (On, "*modified by call, but value might not be referenced");
+
+      for Cursor in Live_Instances.Iterate loop
+         declare
+            Instance : My_Modules.Module_Instance_Parent'Class renames
+              Module_Instance_Maps.Element (Cursor).Get.Element.all;
+         begin
+            if Instance in Estimation_State_Handler'Class then
+               Item.Get.Element.States.Insert
+                 (Module_Instance_Maps.Key (Cursor),
+                  Estimation_State_Handler'Class (Instance).Capture_Estimation_State);
+            end if;
+         end;
+      end loop;
+
+      Tracker.Start (My_Motion_Planner.Get_Last_Assigned_Corner_ID, Item.Get.Element.Generation);
+      Requests.Replace (Item);
+   exception
+      when E : others =>
+         Tracker.Stop;
+         My_Logger.Log
+           ("Could not start a print-time estimate: "
+            & Conversions.To_Virtual_String (Ada.Exceptions.Exception_Information (E)));
+   end Start_For_File;
+
+   procedure Refresh_Module_Config is
+      function Snapshot return Config.Config_File
+      is (Active_Config_File.Stored_Snapshot);
+
+      Snapshot_Ref : Config_Pointers.Ref;
+   begin
+      Snapshot_Ref.Set (Snapshot'Access);
+      Config_Holder.Set (Snapshot_Ref);
+   end Refresh_Module_Config;
+
+   procedure Track_Line (Line : File_Line_Count; File_Ended : Boolean) is
+   begin
+      Tracker.Record_Line (Line, My_Motion_Planner.Get_Last_Assigned_Corner_ID, File_Ended);
+   end Track_Line;
+
+   procedure Stop is
+      Dropped : Request_Pointers.Ref;
+   begin
+      Requests.Replace (Dropped);
+      Tracker.Stop;
+   end Stop;
+
+   function Stopping return Boolean
+   is (Stop_Requested or else Pass_Failed);
+
+   function Executed_Corner_ID return Planner_Corner_ID
+   is (Executed);
+
+   procedure Motion_Preparers (Handlers : out Module_Instance_Vectors.Vector) is
+   begin
+      Registry.Get_Motion_Preparers (Handlers);
+   end Motion_Preparers;
+
+   procedure Extrusion_Validators (Handlers : out Module_Instance_Vectors.Vector) is
+   begin
+      Registry.Get_Extrusion_Validators (Handlers);
+   end Extrusion_Validators;
+
+   function Status return Print_Time_Estimate is
+      Live   : Live_Report;
+      Result : Print_Time_Estimate;
+   begin
+      Tracker.Locate (Live);
+      Store.Get_Status (Live, Seconds_Since_Epoch, Result);
+      return Result;
+   end Status;
+
+   function Summary return Virtual_String
+   is (Store.Summary (Status));
+
+end Estimates;

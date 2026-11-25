@@ -1,0 +1,80 @@
+{
+  "description": "Estimate a file with an M109 heater wait. The dummy thermistor already exceeds the target, so the machine does not wait, but the estimate can not know that and counts one wait of unknown length while still timing the moves.",
+  "config": {
+    "Thermistors": {
+      "Thermistors": {
+        "DUMMY_THERMISTOR": {
+          "Sensor_Model": {
+            "Kind": {
+              "Selected": "Generic_3950"
+            }
+          }
+        }
+      }
+    },
+    "Heaters": {
+      "Heaters": {
+        "DUMMY_HEATER": {
+          "Kind": {
+            "Selected": "Enabled",
+            "Children": {
+              "Enabled": {
+                "Thermistor": "DUMMY_THERMISTOR"
+              }
+            }
+          }
+        }
+      },
+      "Gcode_Defaults": {
+        "Hotend": {
+          "Kind": {
+            "Selected": "Enabled",
+            "Children": {
+              "Enabled": {
+                "Heater": "DUMMY_HEATER"
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "actions": [
+    {
+      "kind": "submit_gcode",
+      "command": "G28"
+    },
+    {
+      "kind": "wait_idle",
+      "timeout_s": 5.0
+    },
+    {
+      "kind": "submit_gcode_file",
+      "commands": [
+        "G1 X10 F3000",
+        "M104 S20",
+        "M109 S20",
+        "G1 X60 Y10",
+        "G1 X60 Y60"
+      ]
+    },
+    {
+      "kind": "wait_idle",
+      "timeout_s": 30.0
+    }
+  ],
+  "expect": {
+    "final_position": {
+      "X": 60.0,
+      "Y": 60.0,
+      "Z": 0.0,
+      "E": 0.0
+    },
+    "position_tolerance": 0.05,
+    "estimate": {
+      "time_matches_samples_within": 0.005,
+      "unknown_waits": 1,
+      "problem_line": 0
+    }
+  }
+}

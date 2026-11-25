@@ -30,4 +30,7 @@ package Prunt.Mockable.Directories is
    procedure Rename (Old_Name, New_Name : String);
    --  Rename a file in the mocked filesystem from Old_Name to New_Name.
 
+   function Size (Name : String) return Long_Long_Integer;
+   --  Return the size of the named mocked file, counting one byte for each line terminator.
+
 end Prunt.Mockable.Directories;

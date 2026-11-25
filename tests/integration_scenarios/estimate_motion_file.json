@@ -1,0 +1,32 @@
+{
+  "description": "Estimate a file of lines, an arc, a dwell and an M400 stop, and check that the estimated print time matches the time its commands take.",
+  "config": {},
+  "actions": [
+    { "kind": "submit_gcode", "command": "G28" },
+    { "kind": "wait_idle", "timeout_s": 5.0 },
+    {
+      "kind": "submit_gcode_file",
+      "commands": [
+        "G90",
+        "G1 X10 Y10 F3000",
+        "G1 X50 Y10",
+        "G2 X50 Y50 I0 J20",
+        "G1 X10 Y50 F1200",
+        "G4 P250",
+        "G1 X20 Y20 Z1 F3000",
+        "M400",
+        "G1 X40 Y30 Z2",
+        "G1 X60 Y35",
+        "G1 X61 Y35.5",
+        "G1 X80 Y40",
+        "G0 X5 Y5 Z0"
+      ]
+    },
+    { "kind": "wait_idle", "timeout_s": 60.0 }
+  ],
+  "expect": {
+    "final_position": { "X": 5.0, "Y": 5.0, "Z": 0.0, "E": 0.0 },
+    "position_tolerance": 0.05,
+    "estimate": { "time_matches_samples_within": 0.005, "unknown_waits": 0, "problem_line": 0, "finished": true }
+  }
+}
