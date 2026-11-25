@@ -28,12 +28,13 @@ package body Prunt.Motion_Planner.Planner.Feedrate_Profile_Generator is
    pragma Extensions_Allowed (On);
 
    procedure Select_Feedrate_Profile_Window
-     (Block            : not null access Execution_Block;
-      Motor_Map        : Prunt.Motion_Planner.Planner.Motor_Position_Map;
-      Finishing_Corner : Finishing_Corners_Index;
-      Result           : out Profile_Planning_Result;
-      Limit_Scale      : Dimensionless;
-      Split_Profile    : Boolean := True)
+     (Block              : not null access Execution_Block;
+      Motor_Map          : Prunt.Motion_Planner.Planner.Motor_Position_Map;
+      Finishing_Corner   : Finishing_Corners_Index;
+      Window_Evaluations : Profile_Window_Evaluation_Set;
+      Result             : out Profile_Planning_Result;
+      Limit_Scale        : Dimensionless;
+      Split_Profile      : Boolean := True)
    is
       Start_Vel : constant Velocity := Block.Corner_Velocity_Limits (Finishing_Corner - 1);
       End_Vel   : constant Velocity := Block.Corner_Velocity_Limits (Timing_Run_Last (Block, Finishing_Corner));
@@ -76,12 +77,32 @@ package body Prunt.Motion_Planner.Planner.Feedrate_Profile_Generator is
       Windows    : constant Profile_Window_Candidates := Segment_Profile_Window_Candidates (Block, Finishing_Corner);
       Candidates : Candidate_Info_Array;
 
+      Split_Evaluations : array (Split_Profile_Windows'Range) of Profile_Window_Evaluation;
+      Split_Evaluated   : array (Split_Profile_Windows'Range) of Boolean := [others => False];
+      --  Unscaled split window evaluations, kept for the conservative split retry.
+
+      function Evaluate_Split (Window : Profile_Window) return Profile_Window_Evaluation;
+      --  The unscaled evaluation of a split window, reusing a whole-window candidate's where they coincide.
+
+      function Evaluate_Split (Window : Profile_Window) return Profile_Window_Evaluation is
+      begin
+         for I in Profile_Window_Candidate_Index loop
+            if Windows (I) = Window then
+               --  The first equal candidate holds the evaluation; later duplicates are left empty.
+               return Window_Evaluations (I);
+            end if;
+         end loop;
+         return Evaluate_Timing_Window (Block, Motor_Map, Finishing_Corner, Window, Feedrate);
+      end Evaluate_Split;
+
       function Conservative_Evaluation (Eval : Profile_Window_Evaluation) return Profile_Window_Evaluation;
       function Conservative_Profile
         (Eval : Profile_Window_Evaluation; First, Last : Velocity) return Window_Profile_Result;
       function Generate (Eval : Profile_Window_Evaluation; First, Last : Velocity) return Window_Profile_Result;
-      function Reachable (Eval : Profile_Window_Evaluation; Fixed_Vel : Velocity; Forward : Boolean) return Velocity;
-      --  The window or cellular certificate, whichever Eval needs.
+      function Reachable
+        (Eval : Profile_Window_Evaluation; Fixed_Vel : Velocity; Forward : Boolean; Cap : Velocity) return Velocity;
+      --  The window or cellular certificate, whichever Eval needs, for a caller which clamps a speed of at most Cap
+      --  to the result.
       procedure Consider_Split_Profile (Conservative : Boolean; Accepted : out Boolean);
       procedure Try_Conservative_Candidate (I : Profile_Window_Candidate_Index);
 
@@ -122,16 +143,25 @@ package body Prunt.Motion_Planner.Planner.Feedrate_Profile_Generator is
          if not Eval.Valid or else Eval.Max_Vel < Velocity'Max (First, Last) then
             return Result;
          end if;
-         Result.Profile :=
-           Optimal_Full_Profile
-             (First,
-              Eval.Max_Vel,
-              Last,
-              Eval.Window.Distance,
-              Eval.Limits.Acceleration_Max,
-              Eval.Limits.Jerk_Max,
-              Eval.Limits.Snap_Max,
-              Eval.Limits.Crackle_Max);
+         declare
+            Full : constant Full_Profile_Result :=
+              Try_Optimal_Full_Profile
+                (First,
+                 Eval.Max_Vel,
+                 Last,
+                 Eval.Window.Distance,
+                 Eval.Limits.Acceleration_Max,
+                 Eval.Limits.Jerk_Max,
+                 Eval.Limits.Snap_Max,
+                 Eval.Limits.Crackle_Max);
+         begin
+            if not Full.Reachable then
+               --  The gentler limits often leave the window too short for its speed change, as for a whole run from
+               --  rest to a blended corner, so this outcome must not cost an exception.
+               return Result;
+            end if;
+            Result.Profile := Full.Profile;
+         end;
          Result.Max_Crackle := Eval.Limits.Crackle_Max;
          Result.Decel_Crackle := Eval.Limits.Crackle_Max;
          Result.Valid := True;
@@ -146,10 +176,11 @@ package body Prunt.Motion_Planner.Planner.Feedrate_Profile_Generator is
           then Generate_Cellular_Profile (Block.Params, Cells, Eval, First, Last)
           else Generate_Window_Profile (Block.Params, Eval, First, Last));
 
-      function Reachable (Eval : Profile_Window_Evaluation; Fixed_Vel : Velocity; Forward : Boolean) return Velocity
+      function Reachable
+        (Eval : Profile_Window_Evaluation; Fixed_Vel : Velocity; Forward : Boolean; Cap : Velocity) return Velocity
       is (if Eval.Cellular
-          then Reachable_Cellular_Velocity (Block.Params, Cells, Eval, Fixed_Vel, Forward)
-          else Reachable_Window_Velocity (Block.Params, Eval, Fixed_Vel));
+          then Reachable_Cellular_Velocity (Block.Params, Cells, Eval, Fixed_Vel, Forward, Cap => Cap)
+          else Reachable_Window_Velocity (Block.Params, Eval, Fixed_Vel, Cap => Cap));
 
       procedure Consider_Split_Profile (Conservative : Boolean; Accepted : out Boolean) is
          Split_Windows : constant Split_Profile_Windows := Timing_Split_Windows (Block, Finishing_Corner);
@@ -158,6 +189,36 @@ package body Prunt.Motion_Planner.Planner.Feedrate_Profile_Generator is
          Decels        : array (Split_Windows'Range) of Crackle;
          Speeds        : array (Natural range 0 .. 3) of Velocity;
          Split_Time    : Time := 0.0 * s;
+
+         Reach_Memos : array (Split_Windows'Range, Boolean) of Reachable_Velocity_Memo;
+         --  The latest reachability across each portion, by whether its fixed speed is at its start. The outer
+         --  speeds never change and the inner ones often settle at once, so later sweeps mostly repeat a solve.
+
+         function Reach (I : Positive; Fixed : Velocity; Forward : Boolean; Cap : Velocity) return Velocity;
+         --  The speed reachable across portion I from Fixed, or Cap if that is lower: the speed being clamped is
+         --  already at most Cap, so a higher reach is never needed in full.
+
+         function Reach (I : Positive; Fixed : Velocity; Forward : Boolean; Cap : Velocity) return Velocity is
+            Memo : Reachable_Velocity_Memo renames Reach_Memos (I, Forward);
+         begin
+            if not Memo_Answers (Memo, Fixed, Cap) then
+               Memo :=
+                 (Valid     => True,
+                  Fixed_Vel => Fixed,
+                  Cap       => Cap,
+                  Reachable =>
+                    (if Conservative
+                     then
+                       Reachable_Velocity
+                         (Fixed,
+                          Velocity'Min (Evals (I).Max_Vel, Raised_Reach_Cap (Cap)),
+                          Split_Windows (I).Distance,
+                          Evals (I).Limits,
+                          Reach_Search_Tolerance)
+                     else Reachable (Evals (I), Fixed, Forward, Cap)));
+            end if;
+            return Velocity'Min (Cap, Memo.Reachable);
+         end Reach;
       begin
          Accepted := False;
          if Split_Windows (1).Distance = 0.0 * mm and then Split_Windows (3).Distance = 0.0 * mm then
@@ -168,7 +229,11 @@ package body Prunt.Motion_Planner.Planner.Feedrate_Profile_Generator is
          --  jerk and snap, and a common velocity solved in both directions. Curvature bounds then constrain
          --  only the portion where they apply, instead of imposing a tiny curve's ceiling on a long straight.
          for I in Split_Windows'Range loop
-            Evals (I) := Evaluate_Timing_Window (Block, Motor_Map, Finishing_Corner, Split_Windows (I), Feedrate);
+            if not Split_Evaluated (I) then
+               Split_Evaluations (I) := Evaluate_Split (Split_Windows (I));
+               Split_Evaluated (I) := True;
+            end if;
+            Evals (I) := Split_Evaluations (I);
             if not Evals (I).Valid then
                return;
             end if;
@@ -199,24 +264,10 @@ package body Prunt.Motion_Planner.Planner.Feedrate_Profile_Generator is
                Previous : constant array (1 .. 2) of Velocity := [Speeds (1), Speeds (2)];
             begin
                for I in 1 .. 2 loop
-                  Speeds (I) :=
-                    Velocity'Min
-                      (Speeds (I),
-                       (if Conservative
-                        then
-                          Reachable_Velocity
-                            (Speeds (I - 1), Evals (I).Max_Vel, Split_Windows (I).Distance, Evals (I).Limits)
-                        else Reachable (Evals (I), Speeds (I - 1), Forward => True)));
+                  Speeds (I) := Reach (I, Speeds (I - 1), Forward => True, Cap => Speeds (I));
                end loop;
                for I in reverse 2 .. 3 loop
-                  Speeds (I - 1) :=
-                    Velocity'Min
-                      (Speeds (I - 1),
-                       (if Conservative
-                        then
-                          Reachable_Velocity
-                            (Speeds (I), Evals (I).Max_Vel, Split_Windows (I).Distance, Evals (I).Limits)
-                        else Reachable (Evals (I), Speeds (I), Forward => False)));
+                  Speeds (I - 1) := Reach (I, Speeds (I), Forward => False, Cap => Speeds (I - 1));
                end loop;
                --  A sweep depends only on Speeds, so once one leaves them unchanged every later sweep would too.
                exit when Identical (Speeds (1), Previous (1)) and then Identical (Speeds (2), Previous (2));
@@ -284,8 +335,7 @@ package body Prunt.Motion_Planner.Planner.Feedrate_Profile_Generator is
          if (for all Previous in Profile_Window_Candidate_Index'First .. I - 1 => Windows (Previous) /= Windows (I))
          then
             declare
-               Eval        : Profile_Window_Evaluation :=
-                 Evaluate_Timing_Window (Block, Motor_Map, Finishing_Corner, Windows (I), Feedrate);
+               Eval        : Profile_Window_Evaluation := Window_Evaluations (I);
                Prefix_Dist : constant Length := Windows (I).Start_Distance;
                Suffix_Dist : constant Length := Total - Windows (I).Start_Distance - Windows (I).Distance;
             begin
@@ -360,15 +410,21 @@ package body Prunt.Motion_Planner.Planner.Feedrate_Profile_Generator is
    end Select_Feedrate_Profile_Window;
 
    procedure Run
-     (Block       : aliased in out Execution_Block;
-      Motor_Map   : Prunt.Motion_Planner.Planner.Motor_Position_Map;
-      Result      : out Profile_Planning_Result;
-      Limit_Scale : Dimensionless := 1.0) is
+     (Block              : aliased in out Execution_Block;
+      Motor_Map          : Prunt.Motion_Planner.Planner.Motor_Position_Map;
+      Window_Evaluations : Profile_Window_Evaluation_Cache;
+      Result             : out Profile_Planning_Result;
+      Limit_Scale        : Dimensionless := 1.0) is
    begin
       Result := (Valid => True);
       for I in Block.Feedrate_Profiles'Range loop
          if Timing_Run_First (Block'Access, I) = I then
-            Select_Feedrate_Profile_Window (Block'Access, Motor_Map, I, Result, Limit_Scale);
+            --  Evaluations of other geometry, members or feedrates would certify the run against the wrong limits.
+            pragma
+              Assert
+                (Window_Evaluations (I) = Evaluate_Run_Windows (Block'Access, Motor_Map, I),
+                 "Window evaluations do not match the current block");
+            Select_Feedrate_Profile_Window (Block'Access, Motor_Map, I, Window_Evaluations (I), Result, Limit_Scale);
             exit when not Result.Valid;
             if Timing_Run_Last (Block'Access, I) /= I then
                Assign_Timing_Members (Block'Access, I);

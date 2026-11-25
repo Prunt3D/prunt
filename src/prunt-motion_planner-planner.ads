@@ -649,12 +649,18 @@ private
 
    type Reachable_Velocity_Memo is record
       Fixed_Vel : Velocity := 0.0 * mm / s;
+      Cap       : Velocity := 0.0 * mm / s;
       Reachable : Velocity := 0.0 * mm / s;
       Valid     : Boolean := False;
    end record;
+   --  Reachable is the reach from Fixed_Vel as far as it was needed: the whole reach when below Cap, and otherwise
+   --  standing for any reach from Cap upwards.
    type Reachable_Velocity_Memo_Pair is array (Boolean) of Reachable_Velocity_Memo;
    --  Indexed by whether the fixed velocity is at the start of the segment.
    type Reachable_Velocity_Memo_Cache is array (Finishing_Corners_Index range <>) of Reachable_Velocity_Memo_Pair;
+
+   function Memo_Answers (Memo : Reachable_Velocity_Memo; Fixed_Vel, Cap : Velocity) return Boolean;
+   --  Whether Memo holds the reach from Fixed_Vel for a caller which only uses speeds up to Cap.
 
    type Planning_Workspace (Last_Corner : Corners_Index) is record
       Check_Extrusion_Position : Boolean := True;
@@ -674,7 +680,8 @@ private
       --  Kinematic_Limiter
       Static_Corner_Limits     : Block_Corner_Velocity_Limits (1 .. Last_Corner);
       Window_Evaluations       : Profile_Window_Evaluation_Cache (2 .. Last_Corner);
-      --  Cache the limits for each corner and candidate window across forward/reverse lookahead passes.
+      --  Evaluate_Run_Windows for each run of the latest limiter pass, used by its forward/reverse lookahead passes
+      --  and passed to the profile generation that follows it.
       Reachable_Velocity_Memos : Reachable_Velocity_Memo_Cache (2 .. Last_Corner);
       --  The latest reachability across each segment in each direction. Lookahead cleanup passes revisit most
       --  segments with an unchanged neighbouring junction speed.
@@ -886,7 +893,9 @@ private
      (Block : not null access constant Execution_Block; Corner : Finishing_Corners_Index) return Time;
 
    function Segment_Suffix_Time
-     (Block : not null access constant Execution_Block; Corner : Finishing_Corners_Index) return Time;
+     (Block : not null access constant Execution_Block; Corner : Finishing_Corners_Index; Run_Distance : Length)
+      return Time;
+   --  Run_Distance is the Timing_Total_Distance of the run starting at Corner.
 
    function Central_Profile_Start_Velocity
      (Block : not null access constant Execution_Block; Corner : Finishing_Corners_Index) return Velocity;
@@ -1000,6 +1009,53 @@ private
      (Block : not null access constant Execution_Block; Run_First : Finishing_Corners_Index; Run_Time : Time)
       return Velocity;
 
+   type Accel_Ramp_End is record
+      Accel_Time : Time := 0.0 * s;
+      Mid_Vel    : Velocity := 0.0 * mm / s;
+      Accel_Dist : Length := 0.0 * mm;
+   end record;
+   --  Where a profile's acceleration ramp ends. Its coast and deceleration continue from there.
+
+   type Timing_Evaluation (Has_Ramp_End : Boolean := False) is record
+      Prefix_Time, Profile_Time, Suffix_Time, Motion_Time : Time;
+      Total_Distance                                      : Length;
+      case Has_Ramp_End is
+         when True =>
+            Ramp_End : Accel_Ramp_End;
+
+         when False =>
+            null;
+      end case;
+   end record;
+   --  Fixed data for repeated evaluation of one run's selected profile. Its distance and suffix time can take a scan
+   --  of the run, which must not be repeated at every bisection for every member of a continuous run. Ramp_End is the
+   --  central profile's, so evaluations beyond it need not integrate the acceleration ramp again.
+
+   function Prepare_Timing_Evaluation
+     (Block         : not null access constant Execution_Block;
+      Run_First     : Finishing_Corners_Index;
+      With_Ramp_End : Boolean := False) return Timing_Evaluation;
+   --  Scans a multi-segment run for its distance, so it holds before the run's members are assigned.
+
+   function Assigned_Timing_Evaluation
+     (Block : not null access constant Execution_Block; Run_First : Finishing_Corners_Index) return Timing_Evaluation;
+   --  Prepare_Timing_Evaluation once Assign_Timing_Members has placed the run's members, taking the run's distance
+   --  from its last member's offset instead of a scan. Execution evaluates a run at every interpolation step, and a
+   --  continuous run can span most of a block.
+
+   function Timing_Distance_At_Time
+     (Block     : not null access constant Execution_Block;
+      Run_First : Finishing_Corners_Index;
+      Run_Time  : Time;
+      Timing    : Timing_Evaluation) return Length;
+
+   function Timing_Velocity_At_Time
+     (Block     : not null access constant Execution_Block;
+      Run_First : Finishing_Corners_Index;
+      Run_Time  : Time;
+      Timing    : Timing_Evaluation) return Velocity;
+   --  As above, with Timing prepared for Run_First's current profile. Results are identical either way.
+
    procedure Assign_Timing_Members (Block : not null access Execution_Block; Run_First : Finishing_Corners_Index);
    --  After the profile of the multi-segment run starting at Run_First is selected, solve each segment's offsets and
    --  duration, and record the run speed at each interior corner.
@@ -1022,6 +1078,13 @@ private
    --  Return the deterministic candidate profile windows, in run distance, for the timing run starting at
    --  Finishing_Corner.
 
+   function Evaluate_Run_Windows
+     (Block     : not null access constant Execution_Block;
+      Motor_Map : Prunt.Motion_Planner.Planner.Motor_Position_Map;
+      Run_First : Finishing_Corners_Index) return Profile_Window_Evaluation_Set;
+   --  Evaluate_Timing_Window at the run's feedrate for each of Segment_Profile_Window_Candidates. Absent transitions
+   --  make cuts coincide; a candidate equal to an earlier one is left empty rather than evaluated again.
+
    function Evaluate_Profile_Window
      (Block            : not null access constant Execution_Block;
       Motor_Map        : Prunt.Motion_Planner.Planner.Motor_Position_Map;
@@ -1035,21 +1098,56 @@ private
       return Window_Profile_Result;
    --  Construct and certify a fixed-peak profile using a common time stretch of its velocity transitions.
 
+   type Window_Search_Cache is record
+      Mixed              : Mixed_Derivative_Cache;
+      Ramp_Solver        : Delta_V_Solver;
+      Ramp_Solver_Filled : Boolean := False;
+   end record;
+   --  What a search over the peak speeds of one window can reuse: the decomposed bounds for its mixed-derivative
+   --  certificates, and the ramp solver prepared for its tangent-only limits.
+
    function Profile_At_Peak
      (Params                   : Kinematic_Parameters;
       Eval                     : Profile_Window_Evaluation;
       Start_Vel, End_Vel, Peak : Velocity;
-      Cache                    : in out Mixed_Derivative_Cache) return Window_Profile_Result;
+      Cache                    : in out Window_Search_Cache) return Window_Profile_Result;
    --  Identical to the uncached form. Cache must only be shared between calls with the same Params and Eval.
 
    function Generate_Window_Profile
      (Params : Kinematic_Parameters; Eval : Profile_Window_Evaluation; Start_Vel, End_Vel : Velocity)
       return Window_Profile_Result;
-   --  Search feasible peak speeds for a fast certified profile, retaining the maximum-speed coast candidate.
+   --  Search feasible peak speeds for a fast certified profile, retaining the maximum-speed coast candidate. The
+   --  search for a faster lower peak is skipped when a peak just below the maximum is no faster than the maximum.
+
+   Reach_Search_Tolerance : constant Dimensionless := 2.0**(-30);
+   --  How closely a tangent-only reach search brackets the reachable speed, as a fraction of it, before the margin
+   --  below is taken. That margin is a million times wider, so the last machine number settles nothing.
+
+   Reach_Margin : constant Dimensionless := 0.999;
+   --  Every searched reachable speed is reduced by this factor, so that lookahead keeps a little room for the
+   --  profile which is generated afterwards.
+
+   function Raised_Reach_Cap (Cap : Velocity) return Velocity
+   is (if Cap <= 0.5 * Velocity'Last then Cap / Reach_Margin else Velocity'Last);
+   --  The lowest speed whose searched reach, after Reach_Margin, is still at least Cap. A reach search for a caller
+   --  which only uses speeds up to Cap need not look above it.
 
    function Reachable_Window_Velocity
-     (Params : Kinematic_Parameters; Eval : Profile_Window_Evaluation; Start_Vel : Velocity) return Velocity;
+     (Params    : Kinematic_Parameters;
+      Eval      : Profile_Window_Evaluation;
+      Start_Vel : Velocity;
+      Floor     : Velocity := 0.0 * mm / s;
+      Cap       : Velocity := Velocity'Last) return Velocity;
    --  Search velocity changes using the same trajectory certificate as final profile generation.
+   --
+   --  Floor and Cap describe what the caller does with the result R: it uses Velocity'Min (Cap, Velocity'Max (Floor,
+   --  R)). The search is then cut short wherever that value is already decided. A result at or above Cap stands for
+   --  any reachable speed from Cap upwards, and one at or below Floor for any reachable speed up to Floor, so only
+   --  that combination is meaningful when either is given. A speed returned between them is found from the same
+   --  certified ramps as without them, but not always with the margin taken from the same speed: where the
+   --  tangent-only ramp to Raised_Reach_Cap (Cap) fits, the curved certificate is tried there rather than at the
+   --  uncapped tangent-only reach less its margin. On a nearly straight curved window the result can then be up to
+   --  Reach_Margin below the uncapped one clamped to Cap.
 
    function Cellular_Profile_At_Peak
      (Params                   : Kinematic_Parameters;
@@ -1061,6 +1159,16 @@ private
    --  Profile_At_Peak for a cellular window. Each ramp is certified separately, in every cell it crosses, at the
    --  highest speed it reaches there; a ramp that fails is stretched in time and certified again. The coast must stay
    --  below every cell ceiling it crosses. Caches must only be reused with the same Params and Cells.
+
+   function Cellular_Profile_At_Peak
+     (Params                   : Kinematic_Parameters;
+      Cells                    : Path_Cells;
+      Caches                   : in out Path_Cell_Caches;
+      Ramp_Solver              : Delta_V_Solver;
+      Eval                     : Profile_Window_Evaluation;
+      Start_Vel, End_Vel, Peak : Velocity) return Window_Profile_Result
+   with Pre => Caches'First = Cells'First and then Caches'Last = Cells'Last;
+   --  Identical, with the ramp solver already prepared for Eval's limits.
 
    function Generate_Cellular_Profile
      (Params             : Kinematic_Parameters;
@@ -1074,10 +1182,12 @@ private
       Cells     : Path_Cells;
       Eval      : Profile_Window_Evaluation;
       Fixed_Vel : Velocity;
-      Forward   : Boolean) return Velocity;
+      Forward   : Boolean;
+      Floor     : Velocity := 0.0 * mm / s;
+      Cap       : Velocity := Velocity'Last) return Velocity;
    --  Reachable_Window_Velocity with the cellular certificate. A cellular window is not symmetric, so Forward selects
    --  whether Fixed_Vel is at the start (reach the end) or at the end (reach the start). The result never exceeds
-   --  the reached end's ceiling.
+   --  the reached end's ceiling. Floor and Cap are as for Reachable_Window_Velocity.
 
    function Profile_Distance_At_Time
      (Profile : Feedrate_Profile; T : Time; Accel_Crackle, Decel_Crackle : Crackle; Start_Vel : Velocity)
@@ -1146,8 +1256,15 @@ private
    --  Limit Max_Vel so the primitive respects every motor's per-command delta over the requested interval.
 
    function Reachable_Velocity
-     (Start_Vel : Velocity; Max_Vel : Velocity; Distance : Length; Limits : Scalar_Derivative_Limits) return Velocity;
-   --  Return the greatest velocity reachable from Start_Vel across Distance without exceeding Limits or Max_Vel.
+     (Start_Vel          : Velocity;
+      Max_Vel            : Velocity;
+      Distance           : Length;
+      Limits             : Scalar_Derivative_Limits;
+      Relative_Tolerance : Dimensionless) return Velocity;
+   --  Return the greatest velocity reachable from Start_Vel across Distance without exceeding Limits or Max_Vel, less
+   --  a 0.1% margin. The search stops once its bracket is within Relative_Tolerance of the reachable speed; zero
+   --  continues to the last machine number whose ramp is evaluated to fit. Either way the margin is taken from a
+   --  speed whose ramp was evaluated to fit.
 
    function Endpoint_Delta_V_Distance
      (Start_Vel : Velocity; End_Vel : Velocity; Limits : Scalar_Derivative_Limits) return Length;
