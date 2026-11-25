@@ -1229,6 +1229,10 @@ package body Prunt.Motion_Planner.Corner_Transitions is
    function Axis_Is_Structurally_Constant (Evaluator : Corner_Transition_Evaluator; Axis : Axis_Name) return Boolean
    is (Evaluator.Constant_Axes (Axis));
 
+   function Uses_Fallback_Warp (Transition : Corner_Transition) return Boolean
+   is (Transition.Kind_Value = Stereographic_Transition
+       and then Stereographic_Curves.Uses_Fallback_Warp (Transition.Stereo));
+
    function To_Evaluator (Transition : Corner_Transition) return Corner_Transition_Evaluator is
    begin
       case Transition.Kind_Value is

@@ -1841,6 +1841,105 @@ package body Prunt.Motion_Planner.Stereographic_Curves.Test is
       end;
    end Test_Bulge_Policies;
 
+   procedure Test_Flat_End_Normal_Noise (T : in out Trendy_Test.Operation'Class) is
+      --  Corners between a line and a Z-pitched helix which it joins tangentially, blended without bulging as the
+      --  corner blender does. At the line's end the chart's first four controls share one value in every component,
+      --  which in the normal components is only the roundoff of the frame construction, while the helix's end is
+      --  curved, so the two ends are not both flat. Clearing that roundoff from the endpoint control alone left a
+      --  first-order normal root beside the fourth-order in-plane one, and the no-bulge certificate then rejected
+      --  some of these corners depending on the frame.
+      Radius     : constant Length := 85.0 * mm;
+      Pitch      : constant Length := 0.241 * mm;
+      Sweep      : constant Dimensionless := 0.2162;
+      Trim       : constant Length := 1.727 * mm;
+      Speed      : constant Length := Dimensionless_Math.Sqrt (Dimensionless ((Radius**2 + Pitch**2) / mm**2)) * mm;
+      Arc_Length : constant Length := 1.5 * (Trim + Speed * Sweep);
+
+      function Helix_Point (Angle : Dimensionless) return Position
+      is (Make_Point
+            (Radius * Dimensionless_Math.Cos (Angle),
+             Radius * Dimensionless_Math.Sin (Angle),
+             Pitch * Angle,
+             0.0 * mm));
+
+      function Helix_Tangent (Angle : Dimensionless) return Position_Scale
+      is ([X_Axis => Dimensionless (-Radius * Dimensionless_Math.Sin (Angle) / Speed),
+           Y_Axis => Dimensionless (Radius * Dimensionless_Math.Cos (Angle) / Speed),
+           Z_Axis => Dimensionless (Pitch / Speed),
+           E_Axis => 0.0]);
+
+      procedure Set_Helix_Derivatives (Jet : in out Endpoint_Tangent_Jet; Angle : Dimensionless) is
+         Cos_Angle : constant Dimensionless := Dimensionless_Math.Cos (Angle);
+         Sin_Angle : constant Dimensionless := Dimensionless_Math.Sin (Angle);
+      begin
+         --  The derivatives in arc length of the helix's unit tangent.
+         Jet.Tangent_Derivative_1 :=
+           [X_Axis => -Radius * Cos_Angle / Speed**2, Y_Axis => -Radius * Sin_Angle / Speed**2, others => 0.0 / mm];
+         Jet.Tangent_Derivative_2 :=
+           [X_Axis => Radius * Sin_Angle / Speed**3, Y_Axis => -Radius * Cos_Angle / Speed**3, others => 0.0 / mm**2];
+         Jet.Tangent_Derivative_3 :=
+           [X_Axis => Radius * Cos_Angle / Speed**4, Y_Axis => Radius * Sin_Angle / Speed**4, others => 0.0 / mm**3];
+      end Set_Helix_Derivatives;
+   begin
+      T.Register;
+      for Step in 0 .. 23 loop
+         for Line_First in Boolean loop
+            declare
+               --  The angle of the join of the line and the helix.
+               Join    : constant Dimensionless := 4.522 + 0.25 * Dimensionless (Step);
+               Request : Blend_Request;
+               Name    : constant String := "Join" & Join'Image & ", line first " & Line_First'Image;
+            begin
+               if Line_First then
+                  Request :=
+                    Make_Request
+                      (Start                  => Helix_Point (Join) - Helix_Tangent (Join) * Trim,
+                       Finish                 => Helix_Point (Join + Sweep),
+                       Start_Tangent          => Helix_Tangent (Join),
+                       Finish_Tangent         => Helix_Tangent (Join + Sweep),
+                       Maximum_Position_Error => 1.0E-4 * mm,
+                       Maximum_Arc_Length     => Arc_Length,
+                       Bulge                  => When_Unavoidable);
+                  Set_Helix_Derivatives (Request.Finish.Jet, Join + Sweep);
+               else
+                  Request :=
+                    Make_Request
+                      (Start                  => Helix_Point (Join - Sweep),
+                       Finish                 => Helix_Point (Join) + Helix_Tangent (Join) * Trim,
+                       Start_Tangent          => Helix_Tangent (Join - Sweep),
+                       Finish_Tangent         => Helix_Tangent (Join),
+                       Maximum_Position_Error => 1.0E-4 * mm,
+                       Maximum_Arc_Length     => Arc_Length,
+                       Bulge                  => When_Unavoidable);
+                  Set_Helix_Derivatives (Request.Start.Jet, Join - Sweep);
+               end if;
+
+               declare
+                  Result : constant Blend_Result := Create_Blend (Request);
+               begin
+                  T.Assert (Result.Kind = Blend_Success, Name & " blends: " & Result.Kind'Image);
+                  if Result.Kind = Blend_Success then
+                     Assert_Point_Close
+                       (Point_At_Parameter (Result.Curve, 0.0), Request.Start.Point, 0.0 * mm, Name & " start", T);
+                     Assert_Point_Close
+                       (Point_At_Parameter (Result.Curve, 1.0), Request.Finish.Point, 0.0 * mm, Name & " finish", T);
+                     --  The line's end keeps the root order of its normal components.
+                     T.Assert
+                       ((for all C in 2 .. 3 =>
+                           (for all K in 1 .. 3 =>
+                              (if Line_First
+                               then Result.Curve.Coefficients (K, C) = Result.Curve.Coefficients (0, C)
+                               else
+                                 Result.Curve.Coefficients (Fixed_Chart_Degree - K, C)
+                                 = Result.Curve.Coefficients (Fixed_Chart_Degree, C)))),
+                        Name & " keeps the flat end's normal controls equal");
+                  end if;
+               end;
+            end;
+         end loop;
+      end loop;
+   end Test_Flat_End_Normal_Noise;
+
    procedure Test_Nonzero_Jets_And_Bounds (T : in out Trendy_Test.Operation'Class) is
       Request : constant Blend_Request := Circular_Quarter_Turn_Request;
       Result  : constant Blend_Result := Create_Blend (Request);
@@ -3161,6 +3260,186 @@ package body Prunt.Motion_Planner.Stereographic_Curves.Test is
 
    end Test_Uniform_Scaling;
 
+   procedure Test_Curved_Corner_Warp_Fallback (T : in out Trendy_Test.Operation'Class) is
+      --  Planar corners with a curved endpoint, trimmed as the corner blender trims them and limited to the length
+      --  of the path they replace. The trim ratio which the chord's coordinates on the endpoint tangents imply
+      --  follows the arcs' turning angles rather than the trims, so the selected warp is strongly skewed, or the
+      --  implied ratio is beyond Maximum_Trim_Asymmetry. The selected warp's closure is then longer than the path
+      --  while that of another warp is shorter, and to first order in the angles the two lengths scale together,
+      --  so that shrinking the trims would not help.
+
+      type Fallback_Stage is (Selected_Warp, Skewed_Warp, Rejected_Ratio, Shortest_Warp);
+      --  Selected_Warp: the selected warp blends, and no fallback is needed. Skewed_Warp: no frame closes with the
+      --  selected warp, and the identity warp blends. Rejected_Ratio: the implied ratio is beyond
+      --  Maximum_Trim_Asymmetry, so preparation takes the identity warp. Shortest_Warp: neither the selected warp nor
+      --  the identity closes, and the warp of the shortest closure blends.
+
+      type Corner_Case is record
+         Incoming_Curvature, Outgoing_Curvature : Curvature;
+         Incoming_Trim, Outgoing_Trim           : Length;
+         Stage                                  : Fallback_Stage;
+      end record;
+
+      --  For tangent arcs of signed curvatures k and -r·k, trimmed equally, the implied ratio is (3 - r)/(1 - 3·r)
+      --  to first order.
+      Cases : constant array (Positive range <>) of Corner_Case :=
+        [(0.0508 / mm, -0.2262 / mm, 0.6101 * mm, 0.6101 * mm, Skewed_Warp),
+         --  An S-bend which the helix planner benchmark stopped at. The implied ratio is about 1/8.5, which gives
+         --  a warp of about 0.095.
+         (0.0508 / mm, -0.2262 / mm, 0.061 * mm, 0.061 * mm, Skewed_Warp),
+         --  The same at a tenth of the trims.
+         (0.2 / mm, -0.05 / mm, 0.5 * mm, 0.5 * mm, Skewed_Warp),
+         --  An S-bend which turns less after the join. The implied ratio is about 11.
+         (0.2 / mm, -0.06 / mm, 0.5 * mm, 0.5 * mm, Rejected_Ratio),
+         --  The implied ratio is about 27.
+         (0.05 / mm, -0.16 / mm, 0.5 * mm, 0.5 * mm, Rejected_Ratio),
+         --  The implied ratio is about 1/43.
+         (0.0 / mm, 0.025 / mm, 0.5 * mm, 8.0 * mm, Shortest_Warp),
+         --  A line into an arc which is trimmed 16 times as far.
+         (0.0 / mm, 0.025 / mm, 0.5 * mm, 0.5 * mm, Selected_Warp)];
+      --  The same corner trimmed equally, which the selected warp blends: a control for the fallback's report.
+
+      function Arc_Point (K : Curvature; Distance : Length) return Position;
+      --  The point at signed Distance from the join, at the origin with tangent X, of an arc of signed curvature K.
+
+      function Arc_Jet (K : Curvature; Distance : Length) return Endpoint_Tangent_Jet;
+      --  That arc's unit tangent and its derivatives in arc length there.
+
+      function Arc_Point (K : Curvature; Distance : Length) return Position is
+      begin
+         if K = 0.0 / mm then
+            return Make_Point (Distance, 0.0 * mm, 0.0 * mm, 0.0 * mm);
+         end if;
+         declare
+            Angle : constant Dimensionless := Dimensionless (K * Distance);
+         begin
+            return
+              Make_Point
+                (Dimensionless_Math.Sin (Angle) / K, (1.0 - Dimensionless_Math.Cos (Angle)) / K, 0.0 * mm, 0.0 * mm);
+         end;
+      end Arc_Point;
+
+      function Arc_Jet (K : Curvature; Distance : Length) return Endpoint_Tangent_Jet is
+         Angle  : constant Dimensionless := Dimensionless (K * Distance);
+         Cosine : constant Dimensionless := Dimensionless_Math.Cos (Angle);
+         Sine   : constant Dimensionless := Dimensionless_Math.Sin (Angle);
+      begin
+         return
+           (Tangent              => [X_Axis => Cosine, Y_Axis => Sine, others => 0.0],
+            Tangent_Derivative_1 => [X_Axis => -K * Sine, Y_Axis => K * Cosine, others => 0.0 / mm],
+            Tangent_Derivative_2 => [X_Axis => -(K**2) * Cosine, Y_Axis => -(K**2) * Sine, others => 0.0 / mm**2],
+            Tangent_Derivative_3 => [X_Axis => K**3 * Sine, Y_Axis => -(K**3) * Cosine, others => 0.0 / mm**3]);
+      end Arc_Jet;
+   begin
+      T.Register;
+      for Index in Cases'Range loop
+         declare
+            C               : Corner_Case renames Cases (Index);
+            Name            : constant String := "Curved corner" & Index'Image;
+            Request         : Blend_Request :=
+              Make_Request
+                (Start                  => Arc_Point (C.Incoming_Curvature, -C.Incoming_Trim),
+                 Finish                 => Arc_Point (C.Outgoing_Curvature, C.Outgoing_Trim),
+                 Start_Tangent          => X_Unit,
+                 Finish_Tangent         => X_Unit,
+                 Maximum_Position_Error => 1.0E-3 * mm,
+                 Maximum_Arc_Length     => C.Incoming_Trim + C.Outgoing_Trim,
+                 Bulge                  => When_Unavoidable);
+            Chord_Length    : Length;
+            Chord_Direction : Position_Scale;
+         begin
+            Request.Start.Jet := Arc_Jet (C.Incoming_Curvature, -C.Incoming_Trim);
+            Request.Finish.Jet := Arc_Jet (C.Outgoing_Curvature, C.Outgoing_Trim);
+            Chord_Length := abs (Request.Finish.Point - Request.Start.Point);
+            Chord_Direction := (Request.Finish.Point - Request.Start.Point) / Chord_Length;
+            declare
+               Preparation : constant Blend_Preparation := Prepare_Blend (Request);
+               Selection   : constant Warp_Selection :=
+                 Select_Distance_Warp
+                   (Request,
+                    Chord_Direction,
+                    Request.Start.Jet.Tangent,
+                    Request.Finish.Jet.Tangent,
+                    Dimensionless (Request.Maximum_Arc_Length / Chord_Length));
+               Result      : constant Blend_Result := Create_Blend (Request);
+            begin
+               T.Assert (Preparation.Status = Blend_Success, Name & " prepares: " & Preparation.Status'Image);
+               if Preparation.Status = Blend_Success then
+                  T.Assert
+                    (Preparation.Fallback_Selection = (C.Stage = Rejected_Ratio),
+                     Name & " prepares a fallback only where no warp can be selected");
+                  case C.Stage is
+                     when Selected_Warp               =>
+                        T.Assert
+                          (Construct_With_Warp
+                             (Request, Preparation, Preparation.Selection.Factor, Seeded => True, Fallback => False)
+                             .Kind
+                           = Blend_Success,
+                           Name & " closes with the selected warp" & Preparation.Selection.Factor'Image);
+
+                     when Skewed_Warp | Shortest_Warp =>
+                        --  Preparation selects from the canonical tangents, which can differ in their last bits.
+                        T.Assert
+                          (Selection.Status = Warp_Was_Selected
+                           and then abs (Preparation.Selection.Factor / Selection.Factor - 1.0) < 1.0E-6,
+                           Name & " prepares the selected warp");
+                        T.Assert
+                          (Construct_With_Warp
+                             (Request, Preparation, Preparation.Selection.Factor, Seeded => True, Fallback => False)
+                             .Kind
+                           = Blend_Closure_Failed,
+                           Name & " does not close with the selected warp" & Preparation.Selection.Factor'Image);
+                        if C.Stage = Shortest_Warp then
+                           T.Assert
+                             (Construct_With_Warp (Request, Preparation, 1.0, Seeded => False, Fallback => True).Kind
+                              = Blend_Closure_Failed,
+                              Name & " does not blend with the identity warp");
+                        end if;
+
+                     when Rejected_Ratio              =>
+                        T.Assert
+                          (Selection.Status = Warp_Trim_Asymmetry_Is_Unsupported,
+                           Name & " implies a ratio beyond 20:1: " & Selection.Status'Image);
+                        T.Assert (Preparation.Selection.Factor = 1.0, Name & " prepares the identity warp");
+                  end case;
+               end if;
+
+               T.Assert (Result.Kind = Blend_Success, Name & " blends: " & Result.Kind'Image);
+               if Result.Kind = Blend_Success then
+                  T.Assert
+                    (Arc_Length (Result.Curve) <= Request.Maximum_Arc_Length,
+                     Name & " is no longer than the path it replaces");
+                  Assert_Point_Close
+                    (Point_At_Parameter (Result.Curve, 0.0), Request.Start.Point, 0.0 * mm, Name & " start", T);
+                  Assert_Point_Close
+                    (Point_At_Parameter (Result.Curve, 1.0), Request.Finish.Point, 0.0 * mm, Name & " finish", T);
+                  T.Assert
+                    (Uses_Fallback_Warp (Result.Curve) = (C.Stage /= Selected_Warp),
+                     Name & " reports whether it was built with a fallback warp");
+                  case C.Stage is
+                     when Selected_Warp                =>
+                        T.Assert
+                          (Result.Curve.Warp_Factor = Preparation.Selection.Factor,
+                           Name & " blends with the selected warp, not" & Result.Curve.Warp_Factor'Image);
+
+                     when Skewed_Warp | Rejected_Ratio =>
+                        T.Assert
+                          (Result.Curve.Warp_Factor = 1.0,
+                           Name & " blends with the identity warp, not" & Result.Curve.Warp_Factor'Image);
+
+                     when Shortest_Warp                =>
+                        T.Assert
+                          (Result.Curve.Warp_Factor /= 1.0
+                           and then Result.Curve.Warp_Factor /= Preparation.Selection.Factor,
+                           Name & " blends with the warp of the shortest closure, not"
+                           & Result.Curve.Warp_Factor'Image);
+                  end case;
+               end if;
+            end;
+         end;
+      end loop;
+   end Test_Curved_Corner_Warp_Fallback;
+
    procedure Test_Construction_Failure_Kinds (T : in out Trendy_Test.Operation'Class) is
       Request : Blend_Request := Quarter_Turn_Request;
    begin
@@ -3568,12 +3847,14 @@ package body Prunt.Motion_Planner.Stereographic_Curves.Test is
          Test_Default_And_Zero_State'Access,
          Test_Request_Validation'Access,
          Test_Construction_Failure_Kinds'Access,
+         Test_Curved_Corner_Warp_Fallback'Access,
          Test_Straight_Line'Access,
          Test_Quarter_Turn_And_Evaluator'Access,
          Test_Rounded_Quarter_Turn_Endpoint'Access,
          Test_Planar_Roundoff_Canonicalization'Access,
          Test_Non_Chord_Flat_Tangents'Access,
          Test_Bulge_Policies'Access,
+         Test_Flat_End_Normal_Noise'Access,
          Test_Nonzero_Jets_And_Bounds'Access,
          Test_Saturated_Physical_Bounds'Access,
          Test_Ranged_And_Projected_Bounds'Access,

@@ -60,6 +60,9 @@ private
       --  Attempted allocation used as the cache key. A retained transition can use smaller accepted trims.
       Failure_Limit        : Length := 0.0 * mm;
       Failure_Upper        : Length := Length'Last;
+      Fallback_Warp        : Boolean := False;
+      --  Whether the attempt's curve was built with a fallback warp (Corner_Transitions.Uses_Fallback_Warp), whose
+      --  excess need not shrink in proportion to its trims.
    end record;
 
    type Axial_Deviation_Check is record

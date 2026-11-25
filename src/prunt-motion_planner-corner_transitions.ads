@@ -157,6 +157,9 @@ package Prunt.Motion_Planner.Corner_Transitions is
        and then End_Distance <= Arc_Length (Evaluator);
    function Axis_Is_Structurally_Constant (Transition : Corner_Transition; Axis : Axis_Name) return Boolean;
    function Axis_Is_Structurally_Constant (Evaluator : Corner_Transition_Evaluator; Axis : Axis_Name) return Boolean;
+   function Uses_Fallback_Warp (Transition : Corner_Transition) return Boolean;
+   --  Whether Transition is a stereographic curve which Stereographic_Curves.Uses_Fallback_Warp reports as built with
+   --  a fallback warp.
 
    function To_Evaluator (Transition : Corner_Transition) return Corner_Transition_Evaluator;
 

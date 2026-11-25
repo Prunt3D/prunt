@@ -52,7 +52,10 @@ is
 
    Maximum_Trim_Asymmetry : constant Dimensionless := 20.0;
    --  Largest supported ratio between the distances trimmed from the incoming and outgoing paths. More asymmetric
-   --  requests would require a distance warp whose numerical conditioning this package does not promise.
+   --  requests would require a distance warp whose numerical conditioning this package does not promise. The ratio
+   --  is taken from the chord's coordinates on the endpoint tangents, which are the trimmed distances for a corner
+   --  between two lines. A request with a curved endpoint is not rejected when its coordinates are more asymmetric
+   --  than this, since its trimmed distances need not be: Create_Blend constructs it with other warps.
 
    Maximum_Trim_Asymmetry_Check : constant Dimensionless := Maximum_Trim_Asymmetry * (1.0 + 1.0E-12);
    --  Comparison threshold used at the inclusive 20:1 boundary. The tiny slack makes construction, serialization,
@@ -296,6 +299,18 @@ is
    --  ideal tangent and the tangent of the executed motion. Stereographic_Kernel.Certified_Evaluator.Motion states
    --  what follows: the executed motion stays in the cone, or progresses along the chord, up to that bound, and has
    --  unit speed up to that bound and the frame's defect.
+   --
+   --  The closure of a frame and distance warp determines the curve's length. The warp is first selected from the
+   --  trim ratio which the chord's coordinates on the endpoint tangents imply, the ratio of the trimmed distances for
+   --  a corner between two lines. Where an endpoint is curved, that ratio can be far from the trimmed one, and the
+   --  closure longer than Maximum_Arc_Length. If no frame then closes, Create_Blend tries the identity warp, and then
+   --  the warp at which the closure of the first usable frame is shortest.
+
+   function Uses_Fallback_Warp (Curve : Stereographic_Curve) return Boolean;
+   --  Whether Create_Blend built Curve with a warp other than the one selected from the implied trim ratio: with the
+   --  identity warp where no warp could be selected for a curved request, or with a warp tried after the selected
+   --  one did not close. Such a curve's deviation from the paths need not shrink in proportion to the trimmed
+   --  distances, since a narrower request of the same corner can close with another warp.
 
    function Derivative_Bounds (Curve : Stereographic_Curve) return Unit_Speed_Axial_Derivative_Bounds;
    --  Return certified absolute bounds for each machine-axis component of the tangent and its first four distance
@@ -1029,6 +1044,9 @@ private
       --  Endpoint-preserving map from normalized physical distance to the polynomial chart coordinate. The evaluator
       --  does not retain this: construction transforms every pole into physical-distance space.
 
+      Fallback_Warp : Boolean := False;
+      --  Whether Warp_Factor is a fallback rather than the selected warp (Uses_Fallback_Warp).
+
       Certified_Frame_Speed_Upper : Dimensionless := 0.0;
       --  Outward-rounded operator-norm bound for Frame. Geometry queries reuse this cached scalar instead of
       --  rebuilding the frame Gram matrix for every enclosure.
@@ -1434,6 +1452,10 @@ private
       Start_Canonical, Finish_Canonical : Scaled_Tangent_Jet := [others => [others => 0.0]];
       Selection                         : Warp_Selection;
 
+      Fallback_Selection : Boolean := False;
+      --  Whether Selection is the identity warp which Prepare_Blend takes for a curved request in place of a failed
+      --  selection.
+
       Directions      : Frame_Candidate_Array (Blend_Frame_Index) := [others => [others => 0.0]];
       Direction_Count : Natural range 0 .. Blend_Frame_Index'Last := 0;
       --  Distinct unit first-frame directions, in the order Create_Blend tries them.
@@ -1448,6 +1470,9 @@ private
 
    function Arc_Length (Curve : Stereographic_Curve) return Length
    is (Arc_Length (Curve.Evaluator_Data));
+
+   function Uses_Fallback_Warp (Curve : Stereographic_Curve) return Boolean
+   is (Curve.Fallback_Warp);
 
    function Geometry_Certificate
      (Curve : Stereographic_Curve) return Stereographic_Kernel.Certified_Geometry.Certificate
@@ -1500,6 +1525,51 @@ private
 
    function Construct_Blend (Request : Blend_Request) return Blend_Result;
    --  Everything Create_Blend does except the final check of the result's certificate.
+
+   function Construct_With_Warp
+     (Request     : Blend_Request;
+      Preparation : Blend_Preparation;
+      Warp_Factor : Dimensionless;
+      Seeded      : Boolean;
+      Fallback    : Boolean) return Blend_Result
+   with
+     Pre =>
+       Preparation.Status = Blend_Success
+       and then Is_Prepared (Preparation)
+       and then Request.Maximum_Position_Error > 0.0 * mm
+       and then Request.Maximum_Position_Error <= Arc_Length_Limit
+       and then Request.Maximum_Arc_Length >= Preparation.Chord_Length
+       and then Request.Maximum_Arc_Length <= Arc_Length_Limit
+       and then Warp_Factor >= Minimum_Distance_Warp_Factor
+       and then Warp_Factor <= Maximum_Distance_Warp_Factor;
+   --  Try every frame of Preparation with the distance warp Warp_Factor, and with the frame's closure seed only if
+   --  Seeded, since a seed belongs to the selected warp. Return the first curve, marked as built with a fallback warp
+   --  if Fallback, or the most informative failure.
+
+   Shortest_Warp_Log_Limit : constant Dimensionless := 4.0;
+   --  Shortest_Closure_Warp searches log(W) between -4 and 4, W between about 0.018 and 55. The shortest closures of
+   --  the helix planner benchmark's corners lie within ±3.
+
+   function Shortest_Closure_Warp (Request : Blend_Request; Preparation : Blend_Preparation) return Dimensionless
+   with
+     Pre  =>
+       Preparation.Status = Blend_Success
+       and then Is_Prepared (Preparation)
+       and then Request.Maximum_Position_Error > 0.0 * mm
+       and then Request.Maximum_Position_Error <= Arc_Length_Limit,
+     Post =>
+       Shortest_Closure_Warp'Result = 0.0
+       or else
+         (Shortest_Closure_Warp'Result >= Minimum_Distance_Warp_Factor
+          and then Shortest_Closure_Warp'Result <= Maximum_Distance_Warp_Factor);
+   --  The distance warp at which the closure of the first usable frame of Preparation is shortest: of the two warps
+   --  at which a golden-section search on log(W) between -Shortest_Warp_Log_Limit and Shortest_Warp_Log_Limit ends,
+   --  the one with the shorter closure. Zero where no frame is usable or neither of those warps closes.
+   --
+   --  Each step solves closure as the first, coarse solve of Build_Ideal_Candidate does, but with a length up to
+   --  Lambda_Limit times the chord, so that the length still decreases towards the shortest closure where it is
+   --  above the request's limit. The search uses one frame only: the frames give the same length to within a few
+   --  parts in a million, since to first order in the tangent's angle every chart is linear in that angle.
 
    function Prepare_Blend (Request : Blend_Request) return Blend_Preparation
    with
@@ -1754,9 +1824,10 @@ private
    --
    --  Chord_Direction and the endpoint tangents determine the desired incoming-to-outgoing trim ratio. Maximum_Lambda
    --  is the maximum permitted curve length divided by chord length. The result distinguishes unsupported asymmetry,
-   --  failure to reproduce that ratio, and unsafe numerical arithmetic. For flat endpoint jets whose chord is planar
-   --  within normalized arithmetic and stored-coordinate rounding uncertainty, it may also include a zero-bubble
-   --  closure seed for the next construction stage.
+   --  failure to reproduce that ratio, and unsafe numerical arithmetic. Prepare_Blend takes the identity warp
+   --  instead of the first two where an endpoint is curved. For flat endpoint jets whose chord is planar within
+   --  normalized arithmetic and stored-coordinate rounding uncertainty, it may also include a zero-bubble closure seed
+   --  for the next construction stage.
 
    function Stereographic (Y : Chart_Vector) return Raw_Vector_4
    with

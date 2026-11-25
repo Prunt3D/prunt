@@ -12029,14 +12029,34 @@ is
 
          --  A frame built from the endpoint-tangent plane leaves only roundoff in the endpoint normal coordinates.
          --  Remove it so the spatial no-bulge certificate sees both endpoint tangents exactly in the frame plane.
+         --  Clear with each endpoint control the run of controls next to it which equal it, so that the end keeps
+         --  the root order which the certificate divides out. At an end with structurally zero derivatives, such as
+         --  a line's, Build_Chart gives the first four controls the endpoint value, so in a normal coordinate all
+         --  four hold the same roundoff. Clearing the endpoint control alone would leave a first-order normal root
+         --  beside the fourth-order in-plane one, and the certificate's first control at that end would be the
+         --  squared roundoff times an endpoint value whose sign depends on the frame. When the other end is curved,
+         --  so that the loop above does not apply, that rejected curves which keep to the cone.
          for C in 2 .. 3 loop
             pragma Loop_Invariant (Within (Coefficients, Tame_Limit));
-            if abs Coefficients (0, C) <= Frame_Residual_Tolerance then
-               Clear_Chart_Coefficient (Coefficients, 0, C);
-            end if;
-            if abs Coefficients (Fixed_Chart_Degree, C) <= Frame_Residual_Tolerance then
-               Clear_Chart_Coefficient (Coefficients, Fixed_Chart_Degree, C);
-            end if;
+            declare
+               Start_Value  : constant Dimensionless := Coefficients (0, C);
+               Finish_Value : constant Dimensionless := Coefficients (Fixed_Chart_Degree, C);
+            begin
+               if abs Start_Value <= Frame_Residual_Tolerance then
+                  for K in 0 .. 3 loop
+                     pragma Loop_Invariant (Within (Coefficients, Tame_Limit));
+                     exit when Coefficients (K, C) /= Start_Value;
+                     Clear_Chart_Coefficient (Coefficients, K, C);
+                  end loop;
+               end if;
+               if abs Finish_Value <= Frame_Residual_Tolerance then
+                  for K in reverse Fixed_Chart_Degree - 3 .. Fixed_Chart_Degree loop
+                     pragma Loop_Invariant (Within (Coefficients, Tame_Limit));
+                     exit when Coefficients (K, C) /= Finish_Value;
+                     Clear_Chart_Coefficient (Coefficients, K, C);
+                  end loop;
+               end if;
+            end;
          end loop;
       end;
    end Remove_Normal_Noise;
@@ -12443,6 +12463,7 @@ is
             Frame                        => Frame,
             Coefficients                 => Coefficients,
             Warp_Factor                  => Distance_Warp_Factor (Warp_Factor),
+            Fallback_Warp                => False,
             Certified_Frame_Speed_Upper  => Frame_Speed_Upper,
             Certified_Position_Error     => 0.0 * mm,
             Certified_Tangent_Error      => 0.0,
@@ -13639,17 +13660,19 @@ is
       Chord_Direction                   : Position_Scale;
       Start_Canonical, Finish_Canonical : Scaled_Tangent_Jet;
       Selection                         : Warp_Selection;
+      Fallback_Selection                : Boolean;
       Directions                        : Frame_Candidate_Array;
       Direction_Count, Seeded_Direction : Natural) return Blend_Preparation
-   is ((Status           => Blend_Success,
-        Chord_Length     => Chord_Length,
-        Chord_Direction  => Chord_Direction,
-        Start_Canonical  => Start_Canonical,
-        Finish_Canonical => Finish_Canonical,
-        Selection        => Selection,
-        Directions       => Directions,
-        Direction_Count  => Direction_Count,
-        Seeded_Direction => Seeded_Direction))
+   is ((Status             => Blend_Success,
+        Chord_Length       => Chord_Length,
+        Chord_Direction    => Chord_Direction,
+        Start_Canonical    => Start_Canonical,
+        Finish_Canonical   => Finish_Canonical,
+        Selection          => Selection,
+        Fallback_Selection => Fallback_Selection,
+        Directions         => Directions,
+        Direction_Count    => Direction_Count,
+        Seeded_Direction   => Seeded_Direction))
    with
      Pre  =>
        Chord_Length >= Arc_Length_Floor
@@ -13680,6 +13703,7 @@ is
       Chord_Direction                   : Position_Scale;
       Start_Canonical, Finish_Canonical : Scaled_Tangent_Jet;
       Selection                         : Warp_Selection;
+      Fallback_Selection                : Boolean := False;
       Norm_OK                           : Boolean;
       Jet_OK                            : Boolean;
       Coordinate_Scale                  : Dimensionless := 1.0;
@@ -13765,6 +13789,17 @@ is
            Start_Canonical (0),
            Finish_Canonical (0),
            Dimensionless'Min (Lambda_Limit, Dimensionless (Request.Maximum_Arc_Length / Chord_Length)));
+      --  The warp's trim ratio is the one which a corner between two lines with these endpoint tangents and this chord
+      --  would have. Where an endpoint is curved it need not be the ratio of the distances trimmed from the paths,
+      --  which is what Maximum_Trim_Asymmetry limits. A curved request whose implied ratio is beyond that limit, or
+      --  which no warp reproduces, therefore starts from the identity warp, and Construct_Blend tries the warp of its
+      --  shortest closure if that one does not close.
+      if Selection.Status in Warp_Trim_Asymmetry_Is_Unsupported | Warp_Closure_Failed
+        and then not Endpoint_Jets_Are_Flat (Request)
+      then
+         Selection := (Status => Warp_Was_Selected, Factor => 1.0, Seed => <>);
+         Fallback_Selection := True;
+      end if;
       case Selection.Status is
          when Warp_Trim_Asymmetry_Is_Unsupported | Warp_Closure_Failed =>
             return Failed_Preparation (Blend_Closure_Failed);
@@ -13807,7 +13842,15 @@ is
          Add_Direction (Directions, Count, Seeded, Finish_Tangent, Seeded => False);
          return
            Prepared
-             (Chord_Length, Chord_Direction, Start_Canonical, Finish_Canonical, Selection, Directions, Count, Seeded);
+             (Chord_Length,
+              Chord_Direction,
+              Start_Canonical,
+              Finish_Canonical,
+              Selection,
+              Fallback_Selection,
+              Directions,
+              Count,
+              Seeded);
       end;
    end Prepare_Blend;
 
@@ -13861,19 +13904,16 @@ is
    function Frame_Seed (Preparation : Blend_Preparation; Index : Blend_Frame_Index) return Closure_Seed
    is (if Index = Preparation.Seeded_Direction then Preparation.Selection.Seed else (others => <>));
 
-   function Construct_Blend (Request : Blend_Request) return Blend_Result is
-      Preparation                : constant Blend_Preparation := Prepare_Blend (Request);
+   function Construct_With_Warp
+     (Request     : Blend_Request;
+      Preparation : Blend_Preparation;
+      Warp_Factor : Dimensionless;
+      Seeded      : Boolean;
+      Fallback    : Boolean) return Blend_Result
+   is
       Saw_Representation_Failure : Boolean := False;
       Saw_Numerical_Failure      : Boolean := False;
    begin
-      if Preparation.Status /= Blend_Success then
-         --  The empty "do" part works around a crash of gnatprove 16.1.0, which cannot build the control-flow graph
-         --  of a body containing a loop and an extended return statement without one.
-         return Failure : Blend_Result (Preparation.Status) do
-            null;
-         end return;
-      end if;
-
       for Index in 1 .. Preparation.Direction_Count loop
          declare
             Frame                     : Frame_Vector_Array;
@@ -13891,12 +13931,12 @@ is
                        Frame,
                        Start_Chart,
                        Finish_Chart,
-                       Preparation.Selection.Factor,
-                       Frame_Seed (Preparation, Index));
+                       Warp_Factor,
+                       (if Seeded then Frame_Seed (Preparation, Index) else (others => <>)));
                begin
                   case Built.Status is
                      when Candidate_Success               =>
-                        return (Kind => Blend_Success, Curve => Built.Curve);
+                        return (Kind => Blend_Success, Curve => (Built.Curve with delta Fallback_Warp => Fallback));
 
                      when Candidate_Closure_Failed        =>
                         null;
@@ -13920,6 +13960,142 @@ is
       else
          return (Kind => Blend_Closure_Failed);
       end if;
+   end Construct_With_Warp;
+
+   function Shortest_Closure_Warp (Request : Blend_Request; Preparation : Blend_Preparation) return Dimensionless is
+      Golden    : constant Dimensionless := 0.618_033_988_749_894_8;
+      --  The inverse of the golden ratio.
+      Epsilon   : constant Dimensionless := Dimensionless (Request.Maximum_Position_Error / Preparation.Chord_Length);
+      Tolerance : constant Dimensionless :=
+        Dimensionless'Max (Closure_Absolute_Floor, Dimensionless'Min (1.0E-8, Epsilon / 2_048.0));
+
+      Frame                     : Frame_Vector_Array := [others => [others => 0.0]];
+      Start_Chart, Finish_Chart : Chart_Jet_Array := [others => [others => 0.0]];
+      Usable                    : Boolean := False;
+
+      function Clamped (Log_Warp : Dimensionless) return Dimensionless
+      is (Dimensionless'Max (-Shortest_Warp_Log_Limit, Dimensionless'Min (Shortest_Warp_Log_Limit, Log_Warp)));
+
+      function Closure_Length (Log_Warp : Dimensionless) return Dimensionless
+      with
+        Pre =>
+          abs Log_Warp <= Shortest_Warp_Log_Limit
+          and then Within (Frame, Unit_Component_Limit)
+          and then Within (Start_Chart, Tame_Limit)
+          and then Within (Finish_Chart, Tame_Limit)
+          and then Within (Preparation.Chord_Direction, Candidate_Component_Limit);
+      --  The closed curve's length divided by the chord, or the largest number if the solve does not close.
+
+      function Closure_Length (Log_Warp : Dimensionless) return Dimensionless is
+         Warp_Factor : constant Dimensionless := Stereographic_Kernel.Elementary.Warp_Exp (Log_Warp);
+         Terms       : constant Chart_Lambda_Terms :=
+           Build_Chart_Lambda_Terms (Start_Chart, Finish_Chart, Warp_Factor);
+         Solution    : Closure_Solution;
+      begin
+         if not Within (Terms, Tame_Limit) then
+            return Dimensionless'Last;
+         end if;
+         Solution :=
+           Solve_Closure_From_Terms
+             (Terms,
+              Frame,
+              Preparation.Chord_Direction,
+              Lambda_Limit,
+              Tolerance,
+              Warp_Factor,
+              Initial     => (others => <>),
+              Panel_Count => 1);
+         return (if Solution.Success then Solution.Lambda else Dimensionless'Last);
+      end Closure_Length;
+   begin
+      for Index in 1 .. Preparation.Direction_Count loop
+         Usable := Frame_Candidate (Preparation, Index, Frame, Start_Chart, Finish_Chart);
+         exit when Usable;
+      end loop;
+      if not Usable then
+         return 0.0;
+      end if;
+      Lemma_Within_Larger (Preparation.Chord_Direction, Unit_Component_Limit, Candidate_Component_Limit);
+
+      declare
+         Low          : Dimensionless := -Shortest_Warp_Log_Limit;
+         High         : Dimensionless := Shortest_Warp_Log_Limit;
+         Left         : Dimensionless := Clamped (High - Golden * (High - Low));
+         Right        : Dimensionless := Clamped (Low + Golden * (High - Low));
+         Left_Length  : Dimensionless := Closure_Length (Left);
+         Right_Length : Dimensionless := Closure_Length (Right);
+      begin
+         for Step in 1 .. 20 loop
+            pragma
+              Loop_Invariant
+                (abs Low <= Shortest_Warp_Log_Limit
+                 and then abs High <= Shortest_Warp_Log_Limit
+                 and then abs Left <= Shortest_Warp_Log_Limit
+                 and then abs Right <= Shortest_Warp_Log_Limit);
+            if Left_Length < Right_Length then
+               High := Right;
+               Right := Left;
+               Right_Length := Left_Length;
+               Left := Clamped (High - Golden * (High - Low));
+               Left_Length := Closure_Length (Left);
+            else
+               Low := Left;
+               Left := Right;
+               Left_Length := Right_Length;
+               Right := Clamped (Low + Golden * (High - Low));
+               Right_Length := Closure_Length (Right);
+            end if;
+         end loop;
+         if Dimensionless'Min (Left_Length, Right_Length) = Dimensionless'Last then
+            return 0.0;
+         end if;
+         return Stereographic_Kernel.Elementary.Warp_Exp (if Left_Length <= Right_Length then Left else Right);
+      end;
+   end Shortest_Closure_Warp;
+
+   function Construct_Blend (Request : Blend_Request) return Blend_Result is
+      Preparation : constant Blend_Preparation := Prepare_Blend (Request);
+   begin
+      if Preparation.Status /= Blend_Success then
+         --  An aggregate cannot take the discriminant of a variant part from a variable.
+         return Failure : Blend_Result (Preparation.Status);
+      end if;
+
+      declare
+         Result : Blend_Result :=
+           Construct_With_Warp
+             (Request,
+              Preparation,
+              Preparation.Selection.Factor,
+              Seeded   => True,
+              Fallback => Preparation.Fallback_Selection);
+      begin
+         --  The selected warp is the one whose zero-bubble closure reproduces the trim ratio which the chord's
+         --  coordinates on the endpoint tangents imply. For a corner between two lines those coordinates are the
+         --  trimmed distances. Where an endpoint is curved they need not be. At a tangent join of two arcs which
+         --  turn opposite ways, the ratio follows the arcs' turning angles, which can differ many times over for
+         --  equal trims. A strongly skewed warp then puts the turn at one end, and its closed curve can be longer than
+         --  the path it replaces while that of another warp is shorter. So where the selected warp fails in every
+         --  frame for want of closure and an endpoint is curved, try the identity warp, then the warp of the
+         --  shortest closure.
+         if Result.Kind /= Blend_Closure_Failed or else Endpoint_Jets_Are_Flat (Request) then
+            return Result;
+         end if;
+         if Preparation.Selection.Factor /= 1.0 then
+            Result := Construct_With_Warp (Request, Preparation, 1.0, Seeded => False, Fallback => True);
+            if Result.Kind /= Blend_Closure_Failed then
+               return Result;
+            end if;
+         end if;
+         declare
+            Shortest : constant Dimensionless := Shortest_Closure_Warp (Request, Preparation);
+         begin
+            if Shortest /= 0.0 and then Shortest /= 1.0 and then Shortest /= Preparation.Selection.Factor then
+               Result := Construct_With_Warp (Request, Preparation, Shortest, Seeded => False, Fallback => True);
+            end if;
+         end;
+         return Result;
+      end;
    end Construct_Blend;
 
    function Evaluator_Matches (Curve : Stereographic_Curve) return Boolean is

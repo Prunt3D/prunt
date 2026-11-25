@@ -1591,7 +1591,8 @@ package body Prunt.Motion_Planner.Planner.Corner_Blender is
                   Trim_In              => Trim_In,
                   Trim_Out             => Trim_Out,
                   Failure_Limit        => 0.0 * mm,
-                  Failure_Upper        => Length'Last);
+                  Failure_Upper        => Length'Last,
+                  Fallback_Warp        => False);
             end if;
 
             --  Keep evaluation after the validity guard and within the exception handler below.
@@ -1762,7 +1763,8 @@ package body Prunt.Motion_Planner.Planner.Corner_Blender is
                   Trim_In              => Trim_In,
                   Trim_Out             => Trim_Out,
                   Failure_Limit        => Failure_Limit,
-                  Failure_Upper        => Failure_Upper);
+                  Failure_Upper        => Failure_Upper,
+                  Fallback_Warp        => Uses_Fallback_Warp (Curve));
             end;
          exception
             when Constraint_Error =>
@@ -1772,7 +1774,8 @@ package body Prunt.Motion_Planner.Planner.Corner_Blender is
                   Trim_In              => Trim_In,
                   Trim_Out             => Trim_Out,
                   Failure_Limit        => 0.0 * mm,
-                  Failure_Upper        => Length'Last);
+                  Failure_Upper        => Length'Last,
+                  Fallback_Warp        => False);
          end Validate_Transition;
 
          function Try_Build_Corner (I : Corners_Index) return Corner_Transition_Attempt is
@@ -1786,7 +1789,8 @@ package body Prunt.Motion_Planner.Planner.Corner_Blender is
                   Trim_In              => 0.0 * mm,
                   Trim_Out             => 0.0 * mm,
                   Failure_Limit        => 0.0 * mm,
-                  Failure_Upper        => 0.0 * mm);
+                  Failure_Upper        => 0.0 * mm,
+                  Fallback_Warp        => False);
             elsif Trim_In <= 0.0 * mm or else Trim_Out <= 0.0 * mm then
                return
                  (Accepted             => False,
@@ -1794,7 +1798,8 @@ package body Prunt.Motion_Planner.Planner.Corner_Blender is
                   Trim_In              => Trim_In,
                   Trim_Out             => Trim_Out,
                   Failure_Limit        => 0.0 * mm,
-                  Failure_Upper        => Length'Last);
+                  Failure_Upper        => Length'Last,
+                  Fallback_Warp        => False);
             end if;
 
             declare
@@ -1875,7 +1880,8 @@ package body Prunt.Motion_Planner.Planner.Corner_Blender is
                         Trim_In              => Trim_In,
                         Trim_Out             => Trim_Out,
                         Failure_Limit        => Deviation_Proxy,
-                        Failure_Upper        => Length'Last);
+                        Failure_Upper        => Length'Last,
+                        Fallback_Warp        => False);
 
                   when Numerically_Unsafe
                      | Radius_Limit_Exceeded
@@ -1887,7 +1893,8 @@ package body Prunt.Motion_Planner.Planner.Corner_Blender is
                         Trim_In              => Trim_In,
                         Trim_Out             => Trim_Out,
                         Failure_Limit        => Deviation_Proxy,
-                        Failure_Upper        => Length'Last);
+                        Failure_Upper        => Length'Last,
+                        Fallback_Warp        => False);
                end case;
             end;
          end Try_Build_Corner;
@@ -2045,12 +2052,21 @@ package body Prunt.Motion_Planner.Planner.Corner_Blender is
                           and then not Cached_Attempts (I).Requires_Hard_Anchor
                         then
                            declare
-                              Shrink : constant Dimensionless :=
+                              Predicted : constant Dimensionless :=
                                 Predicted_Shrink
                                   (Cached_Attempts (I).Failure_Limit,
                                    Cached_Attempts (I).Failure_Upper,
                                    Repair_Shrink_Factor,
                                    Repair_Safety);
+                              --  A curve built with a fallback warp need not deviate in proportion to its width,
+                              --  since a narrower request of the same corner can close with another warp. The shrink
+                              --  which its excess predicts can then be too mild for the remaining repairs to reach a
+                              --  width which passes before the corner becomes a stop, so it shrinks at least by
+                              --  Repair_Shrink_Factor, as after a construction failure.
+                              Shrink    : constant Dimensionless :=
+                                (if Cached_Attempts (I).Fallback_Warp
+                                 then Dimensionless'Min (Predicted, Repair_Shrink_Factor)
+                                 else Predicted);
                            begin
                               --  The excess was measured at the trims which the attempt was built with. Allocation
                               --  can have reduced those below the targets to limit asymmetry, and the reduction

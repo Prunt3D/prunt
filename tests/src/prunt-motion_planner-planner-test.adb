@@ -1781,17 +1781,17 @@ package body Prunt.Motion_Planner.Planner.Test is
       Motor_Map : constant Motor_Position_Map := [others => [others => 0.0 / mm]];
       Radius    : constant Length := 20.0 * mm;
 
-      procedure Assert_Blends (Name : String; Zero_Z_Limit : Boolean := False);
+      procedure Assert_Blends (Name : String; Zero_Z_Limit : Boolean := False; Deviation : Length := 0.1 * mm);
 
-      procedure Assert_Blends (Name : String; Zero_Z_Limit : Boolean := False) is
+      procedure Assert_Blends (Name : String; Zero_Z_Limit : Boolean := False; Deviation : Length := 0.1 * mm) is
       begin
          Block.Params.Bounds := Rectangular_Bounds ([others => -100.0 * mm], [others => 100.0 * mm]);
          Block.Params.Cornering :=
            (Kind                 => Stereographic,
             Stereographic_Params =>
               (Axial_Deviation_Maxes    =>
-                 [E_Axis => 0.0 * mm, Z_Axis => (if Zero_Z_Limit then 0.0 * mm else 0.1 * mm), others => 0.1 * mm],
-               Corner_Miss_Distance_Max => 0.1 * mm,
+                 [E_Axis => 0.0 * mm, Z_Axis => (if Zero_Z_Limit then 0.0 * mm else Deviation), others => Deviation],
+               Corner_Miss_Distance_Max => Deviation,
                Shape_Bias               => 0.0,
                Circularity              => 0.0));
          Normalize_And_Blend (Block.all, Motor_Map, Workspace);
@@ -1843,6 +1843,59 @@ package body Prunt.Motion_Planner.Planner.Test is
           (Block.Corners (1), Block.Corners (2), [Y_Axis => Radius, others => 0.0 * mm], Clockwise => False);
       Assert_Blends ("An arc curving away from the turn");
       Assert_Blends ("A flat arc into a line with zero Z deviation", Zero_Z_Limit => True);
+
+      --  A left arc joining a right arc of about a quarter of its radius tangentially. The trim ratio which the chord
+      --  implies follows the arcs' turning angles, not the equal trims, and its warp's closure is longer than the
+      --  path at every width, so this corner used to fail its repairs and stop.
+      declare
+         Left_Radius  : constant Long_Float := 20.0;
+         Right_Radius : constant Long_Float := 4.5;
+      begin
+         Reset_Early_Limiter_Block (Block.all);
+         Block.Corners (1) :=
+           [X_Axis => Dimensionless (-Left_Radius * Sin (0.5)) * mm,
+            Y_Axis => Dimensionless (Left_Radius * (1.0 - Cos (0.5))) * mm,
+            others => 0.0 * mm];
+         Block.Corners (3) :=
+           [X_Axis => Dimensionless (Right_Radius * Sin (1.0)) * mm,
+            Y_Axis => Dimensionless (-Right_Radius * (1.0 - Cos (1.0))) * mm,
+            others => 0.0 * mm];
+         Block.Primitives (2) :=
+           Make_Helix_Primitive
+             (Block.Corners (1),
+              Block.Corners (2),
+              [Y_Axis => Dimensionless (Left_Radius) * mm, others => 0.0 * mm],
+              Clockwise => False);
+         Block.Primitives (3) :=
+           Make_Helix_Primitive
+             (Block.Corners (2),
+              Block.Corners (3),
+              [Y_Axis => Dimensionless (-Right_Radius) * mm, others => 0.0 * mm],
+              Clockwise => True);
+         T.Assert
+           (Block.Primitives (2).Kind = Helix_Primitive_Kind and then Block.Primitives (3).Kind = Helix_Primitive_Kind,
+            "The S-bend is made of two arcs");
+         Assert_Blends ("A tangent S-bend between arcs of different radii");
+      end;
+
+      --  A sharp turn from a clockwise arc onto a line, from the helix planner benchmark, moved so that the corner is
+      --  at the origin. Its blend fails the deviation limit by a few percent at width after width, and the excess
+      --  hardly falls as the width does. At the third width the selected warp no longer closes and a fallback warp
+      --  blends with the same excess, so the shrink which the excess predicts is again mild. The corner used to stop
+      --  after its last repair instead of blending at a narrower width.
+      Reset_Early_Limiter_Block (Block.all);
+      Block.Corners (1) :=
+        [X_Axis => 0.792_149_776_933_769_1 * mm, Y_Axis => -3.442_279_258_891_759 * mm, others => 0.0 * mm];
+      Block.Corners (3) :=
+        [X_Axis => 0.377_438_901_093_427_15 * mm, Y_Axis => 5.528_551_272_695_282 * mm, others => 0.0 * mm];
+      Block.Primitives (2) :=
+        Make_Helix_Primitive
+          (Block.Corners (1),
+           Block.Corners (2),
+           [X_Axis => 4.680_138_967_298_234 * mm, Y_Axis => -0.735_275_279_349_906_4 * mm, others => 0.0 * mm],
+           Clockwise => True);
+      T.Assert (Block.Primitives (2).Kind = Helix_Primitive_Kind, "The corner is entered along an arc");
+      Assert_Blends ("A sharp arc-line corner whose fallback blend misses its limit", Deviation => 0.02 * mm);
    end Test_Stereographic_Curved_Corners;
 
    procedure Test_Homing_Unavoidable_Tail_Includes_Complete_Tail (T : in out Trendy_Test.Operation'Class) is
