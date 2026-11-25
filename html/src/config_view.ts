@@ -594,7 +594,7 @@ function createBooleanInput(path: string[], value: boolean): HTMLElement {
 function createStringInput(path: string[], value: string): HTMLElement {
     const input = document.createElement('input');
     input.type = 'text';
-    input.required = true;
+    // Not required: the String schema has no length constraint and the server accepts an empty string.
     input.value = value ?? '';
     input.dataset.path = JSON.stringify(path);
     input.className = 'config-input-string';
@@ -1161,7 +1161,7 @@ function acceptedSettingValue(schema: any, value: any): boolean {
         case 'Boolean':
             return typeof value === 'boolean';
         case 'String':
-            return typeof value === 'string' && value !== '';
+            return typeof value === 'string';
         case 'Integer':
             return Number.isInteger(value) && inRange(value);
         case 'Float':

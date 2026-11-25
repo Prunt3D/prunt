@@ -207,8 +207,10 @@ export async function allowFirmwareUpdate() {
 }
 
 // File Management
+// Kept out of the HTTP cache: a listing must be fresh after an upload, and Chrome holds a request back while another
+// request for the same cached URL is open, so one stalled listing would hold up the next for 20 seconds.
 export async function listUploads(): Promise<string[]> {
-    const res = await fetch(`${API_BASE}/uploads/`);
+    const res = await fetch(`${API_BASE}/uploads/`, { cache: 'no-store' });
     if (!res.ok) throw new Error("Failed to fetch uploads list");
     return await res.json();
 }
@@ -227,12 +229,25 @@ export async function uploadFile(file: File) {
     if (!res.ok) throw new Error("Failed to upload file");
 }
 
-export async function switchSmartPlug(enabled: boolean): Promise<void> {
+// An accepted smart plug request: a status whose count named by counter has reached number shows this request rather
+// than one accepted before it.
+export type SmartPlugRequest = { counter: 'Accepted_Requests' | 'Served_Power_Offs'; number: number };
+
+// Resolves to the accepted request. The smart plug status counts Accepted_Requests up to its number when it accepts
+// the request. A power-off is held instead until a safe shutdown has finished, and the status counts Served_Power_Offs
+// up to its number only once the shutdown has submitted the power-off, whatever other clients request meanwhile.
+export async function switchSmartPlug(enabled: boolean): Promise<SmartPlugRequest> {
     const res = await fetch(`${API_BASE}/smart-plug/${enabled ? 'on' : 'off'}`, {
         method: 'POST',
         signal: AbortSignal.timeout(5000)
     });
     if (!res.ok) throw new Error(await res.text());
+    const result = await res.json() as { Request?: unknown; Held_Power_Off?: unknown };
+    if (typeof result.Request === 'number') return { counter: 'Accepted_Requests', number: result.Request };
+    if (typeof result.Held_Power_Off === 'number') {
+        return { counter: 'Served_Power_Offs', number: result.Held_Power_Off };
+    }
+    throw new Error('The server accepted the request but did not number it');
 }
 
 // Setup wizards. The server runs one wizard at a time and every tab shows its current step; any tab may answer it.

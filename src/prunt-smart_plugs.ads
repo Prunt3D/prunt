@@ -47,6 +47,17 @@ package Prunt.Smart_Plugs is
 
    procedure Switch (This : in out Controller; Enabled : Boolean; Accepted : out Boolean);
 
+   procedure Switch (This : in out Controller; Enabled : Boolean; Accepted : out Boolean; Request : out Natural);
+   --  As above, and when the request is accepted, set Request to its number: the Accepted_Requests count of the
+   --  status from then on, until another request is accepted. A status whose count is Request or later, counting
+   --  modulo 2 ** 31, shows the request as busy or shows its result.
+
+   procedure Hold_Power_Off (This : in out Controller; Request : out Natural);
+   --  Number a power-off that is held and submitted with Switch only later, as one is until a safe shutdown has
+   --  finished, and set Request to its number. Once Switch has submitted a power-off after this, accepted or not, the
+   --  Served_Power_Offs count of the status is Request or later, counting modulo 2 ** 31. Other requests leave that
+   --  count alone, so a status with an earlier count still shows the power-off as held.
+
    function Can_Switch (This : Controller) return Boolean;
    --  Return whether configuration has been applied and power requests can be accepted.
 
@@ -58,12 +69,21 @@ private
    type Power_State is (Unknown, Off, On);
    type Power_Request is (No_Request, Turn_Off, Turn_On);
 
+   type Request_Count is mod 2 ** 31;
+
    type Plug_Status is record
-      Config          : Plug_Config;
-      Power           : Power_State := Unknown;
-      Watchdog_Active : Boolean := False;
-      Busy            : Boolean := False;
-      Error           : Virtual_String;
+      Config            : Plug_Config;
+      Power             : Power_State := Unknown;
+      Watchdog_Active   : Boolean := False;
+      Busy              : Boolean := False;
+      Error             : Virtual_String;
+      Accepted_Requests : Request_Count := 0;
+      --  Requests accepted by Submit so far, wrapping. Shared_State keeps the count and ignores the published value.
+      --  A snapshot whose count differs from the one before a request was submitted shows it as Busy or its result.
+      Served_Power_Offs : Request_Count := 0;
+      --  The number of the last power-off held when Submit took a power-off, wrapping. Shared_State keeps it like
+      --  Accepted_Requests. A snapshot whose count has reached a held power-off's number was taken after a power-off
+      --  was submitted for it.
    end record;
 
    type Runtime_State is record
@@ -85,6 +105,9 @@ private
    protected type Shared_State is
       procedure Configure (Value : Plug_Config);
       procedure Submit (Action : Power_Request; Accepted : out Boolean);
+      procedure Submit (Action : Power_Request; Accepted : out Boolean; Request : out Request_Count);
+      --  As above, and set Request to the accepted request's number.
+      procedure Hold_Power_Off (Request : out Request_Count);
       procedure Take (Config_Out : out Plug_Config; Action : out Power_Request);
       procedure Publish (Value : Plug_Status);
       function Snapshot return Plug_Status;
@@ -93,6 +116,7 @@ private
       Config          : Plug_Config;
       Status          : Plug_Status;
       Pending_Request : Power_Request := No_Request;
+      Held_Power_Offs : Request_Count := 0;
    end Shared_State;
 
    type Controller is tagged limited record

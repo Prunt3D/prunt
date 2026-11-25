@@ -668,7 +668,10 @@ private
    procedure Configure_Smart_Plug;
    --  Apply the configuration module's live settings to the plug controller.
 
-   procedure Switch_Smart_Plug (Enabled : Boolean; Accepted : out Boolean);
+   procedure Switch_Smart_Plug (Enabled : Boolean; Accepted : out Boolean; Request : out Natural; Held : out Boolean);
+   --  Request is the number of the accepted request, see Prunt.Smart_Plugs.Switch. Held is True for a power-off held
+   --  until a safe shutdown has finished, which only then becomes a request, and Request is then its held number, see
+   --  Prunt.Smart_Plugs.Hold_Power_Off.
 
    package My_Update_Checker is new Update_Checker (My_Logger, Update_Check);
 
@@ -1028,6 +1031,8 @@ private
       entry Wait (Power_Off : out Boolean);
       procedure Signal;
       procedure Request_Power_Off (Queued : out Boolean);
+      procedure Request_Power_Off (Queued : out Boolean; Request : out Natural);
+      --  As above, and when queued, set Request to the number that Smart_Plug_Control holds the power-off under.
       procedure Mark_Startup_Done;
       procedure Reset_Configuration;
       function Startup_Is_Done return Boolean;

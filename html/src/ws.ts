@@ -12,6 +12,12 @@ export type SmartPlugStatus = {
     Watchdog_Seconds: number;
     Busy: boolean;
     Error: string;
+    // Switch requests the server has accepted, wrapping. A tick with a different count from an earlier one was built
+    // after the server accepted another request, so it shows that request as Busy or shows its result.
+    Accepted_Requests: number;
+    // The number of the last power-off held for a safe shutdown when the shutdown submitted a power-off, wrapping.
+    // Other requests leave it alone, so a tick whose count has not reached a held power-off still shows it as held.
+    Served_Power_Offs: number;
 };
 
 export type GcodeCommandUpdate = {
@@ -23,7 +29,8 @@ export type GcodeCommandUpdate = {
 export type StartupState = 'Done' | 'Update_Running' | 'Update_Required' | 'Waiting';
 
 export type AppEvent =
-    'connected' | 'disconnected' | 'tick' | 'restarted' | 'log' | 'serverException' | 'gcodeCommand' | 'startup' | 'wizard';
+    'connected' | 'disconnected' | 'tick' | 'restarted' | 'serverChanged' | 'log' | 'serverException' | 'gcodeCommand'
+    | 'startup' | 'wizard';
 
 // The server sends a status tick once every speed divisor status periods. A new connection starts at the server's
 // default divisor (WebSocket_Open in prunt-web_server.adb), and sendThrottle changes it.
@@ -49,6 +56,12 @@ export class PruntWebSocket {
     private listeners: Record<string, Function[]> = {};
     private shouldReconnect = true;
     private initialStartTime: string | null = null;
+    // The latest server instance heard from, named by the start time it sends, and the connections it greeted: those
+    // numbered from latestServerFrom to latestServerTo. An instance never follows a newer one, so a connection opened
+    // between two that it greeted was opened to it too.
+    private latestStartTime: string | null = null;
+    private latestServerFrom = 1;
+    private latestServerTo = 0;
     private connectionsOpened = 0;
     private openConnection: number | null = null;
     private reconnectTimer: number | undefined;
@@ -70,6 +83,13 @@ export class PruntWebSocket {
      *  are never replayed. */
     currentConnection(): number | null {
         return this.openConnection;
+    }
+
+    /** Whether this connection, a currentConnection() result, is known to have been opened to the latest server
+     *  instance heard from: that instance greeted it, or greeted connections on both sides of it. 'serverChanged' is
+     *  emitted when another instance is heard from. */
+    openedToLatestServer(connection: number | null): boolean {
+        return connection !== null && this.latestServerFrom <= connection && connection <= this.latestServerTo;
     }
 
     on(event: AppEvent, callback: Function) {
@@ -117,6 +137,7 @@ export class PruntWebSocket {
                 const message = JSON.parse(event.data);
 
                 if (message.Server_Start_Time) {
+                    this.noteServer(message.Server_Start_Time);
                     if (this.initialStartTime === null) {
                         this.initialStartTime = message.Server_Start_Time;
                     } else if (this.initialStartTime !== message.Server_Start_Time) {
@@ -159,6 +180,21 @@ export class PruntWebSocket {
             if (this.ws !== socket) return;
             console.error("WebSocket error", err);
         };
+    }
+
+    // The server sends its start time first on each connection, and again on every open connection when it is reset
+    // without restarting. A reset leaves the connection and command IDs as they were, so a connection is counted as
+    // opened to whichever instance has most recently sent a start time on it.
+    private noteServer(startTime: string) {
+        const connection = this.openConnection;
+        if (connection === null) return;
+        if (startTime === this.latestStartTime) {
+            this.latestServerTo = connection;
+        } else {
+            this.latestStartTime = startTime;
+            this.latestServerFrom = this.latestServerTo = connection;
+            this.emit('serverChanged');
+        }
     }
 
     private checkTraffic(socket: WebSocket) {
@@ -220,8 +256,10 @@ function isCommandEnd(update: GcodeCommandUpdate): boolean {
         && (update.Kind === 'Completed' || update.Kind === 'Cancelled' || update.Kind === 'Failed');
 }
 
-// The final update of recently ended commands that nothing was waiting for yet. A command can end before the reply
-// that carries its ID arrives.
+// The final update of recently ended commands that nothing was waiting for yet, all from the latest server instance. A
+// command can end before the reply that carries its ID arrives, and the connection that its end came on can close in
+// between, so these are kept when the connection changes. A server that restarts numbers its commands afresh, so they
+// are dropped when another instance is heard from.
 const endedCommands = new Map<string, GcodeCommandUpdate>();
 const ENDED_COMMANDS_KEPT = 64;
 const commandWaiters = new Map<string, (update: GcodeCommandUpdate | null) => void>();
@@ -245,17 +283,21 @@ wsClient.on('gcodeCommand', (update: GcodeCommandUpdate) => {
 wsClient.on('disconnected', () => {
     const waiters = [...commandWaiters.values()];
     commandWaiters.clear();
-    endedCommands.clear();
     waiters.forEach(waiter => waiter(null));
 });
 
-/** Wait for the final update, Completed, Cancelled or Failed, of the command with this ID. Resolves to null if the
- *  connection drops first, as the update may then never arrive. Connection is currentConnection() from just before
- *  the command was submitted. If no connection was open then, or another one is open now, the update may have been
- *  sent while none was open, so this resolves to null unless the update has already arrived. */
+wsClient.on('serverChanged', () => endedCommands.clear());
+
+/** Wait for the final update, Completed, Cancelled or Failed, of the command with this ID. Connection is
+ *  currentConnection() from just before the command was submitted. An update that has already arrived is returned if
+ *  that connection was opened to the latest server instance, as another instance may have used the same ID. Otherwise
+ *  this resolves to null if no connection was open then or another one is open now, as the update may have been sent
+ *  while none was open, and if the connection drops first, as the update may then never arrive. The reply that carried
+ *  the ID is taken as coming from the instance the connection was opened to, which is only wrong if the server
+ *  restarted and the new instance answered before the page heard from it. */
 export function waitForCommandEnd(id: string, connection: number | null): Promise<GcodeCommandUpdate | null> {
     const ended = endedCommands.get(id);
-    if (ended) {
+    if (ended && wsClient.openedToLatestServer(connection)) {
         endedCommands.delete(id);
         return Promise.resolve(ended);
     }

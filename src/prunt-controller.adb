@@ -73,17 +73,18 @@ package body Prunt.Controller is
       end if;
    end Cut_Smart_Plug_Power;
 
-   procedure Switch_Smart_Plug (Enabled : Boolean; Accepted : out Boolean) is
-      Queued : Boolean;
+   procedure Switch_Smart_Plug (Enabled : Boolean; Accepted : out Boolean; Request : out Natural; Held : out Boolean)
+   is
    begin
+      Held := False;
       if not Enabled then
-         Reload_Signal.Request_Power_Off (Queued);
-         if Queued then
+         Reload_Signal.Request_Power_Off (Held, Request);
+         if Held then
             Accepted := True;
             return;
          end if;
       end if;
-      Smart_Plug_Control.Switch (Enabled, Accepted);
+      Smart_Plug_Control.Switch (Enabled, Accepted, Request);
    end Switch_Smart_Plug;
 
    protected body Gcode_Command_Lifecycle is
@@ -4304,10 +4305,20 @@ package body Prunt.Controller is
       end Wait;
 
       procedure Request_Power_Off (Queued : out Boolean) is
+         Unused : Natural;
+      begin
+         Request_Power_Off (Queued, Unused);
+      end Request_Power_Off;
+
+      procedure Request_Power_Off (Queued : out Boolean; Request : out Natural) is
       begin
          Queued := Startup_Done;
+         Request := 0;
          if Queued then
             Power_Off_Requested := True;
+            --  Hold it before Wait can take the request, so that the power-off of the shutdown that the request
+            --  starts, or of one already under way, serves it.
+            Smart_Plug_Control.Hold_Power_Off (Request);
          end if;
       end Request_Power_Off;
 

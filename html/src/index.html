@@ -82,12 +82,6 @@
         </div>
     </dialog>
 
-    <!-- Results of actions, shown without blocking the page so the E-stop stays usable. See notices.ts. -->
-    <div class="notices">
-        <div id="notices-alert" role="alert"></div>
-        <div id="notices-status" role="status"></div>
-    </div>
-
     <header class="topbar">
         <div class="brand-controls">
             <button type="button" id="btn-toggle-navigation" class="btn btn-secondary navigation-toggle" aria-expanded="false" aria-controls="primary-navigation">
@@ -135,6 +129,12 @@
     </section>
 
     <div class="app-container">
+        <!-- Results of actions, shown without blocking the page. Kept inside this container, below the top bar and
+             banners, so a long stack can never cover the E-stop. See notices.ts. -->
+        <div class="notices">
+            <div id="notices-alert" role="alert"></div>
+            <div id="notices-status" role="status"></div>
+        </div>
         <div id="navigation-backdrop" class="navigation-backdrop" aria-hidden="true"></div>
         <nav id="primary-navigation" class="sidebar">
             <ul class="nav-links">

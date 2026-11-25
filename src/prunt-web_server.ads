@@ -82,7 +82,12 @@ generic
    with function Get_Status_Values_String return Virtual_String;
    with function Get_Config_Save_Count return Config.Save_Counter;
    with function Get_Smart_Plug return Virtual_String;
-   with procedure Switch_Smart_Plug (Enabled : Boolean; Accepted : out Boolean);
+   with
+     procedure Switch_Smart_Plug
+       (Enabled : Boolean; Accepted : out Boolean; Request : out Natural; Held : out Boolean);
+   --  Request is the number of the accepted request, which Accepted_Requests in the smart plug status counts up to.
+   --  Held is True if the request only becomes one later, and Request is then the number that Served_Power_Offs
+   --  counts up to instead.
    with function Get_Busy_Reason return Virtual_String;
    --  Return why G-code is refused for now, such as a running setup wizard, or an empty string.
    with function Get_Wizard_List return Virtual_String;

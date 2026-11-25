@@ -693,6 +693,7 @@ private
       Self_Ref                             : My_Modules.Module_Instance_Shared_Pointers.Weak_Ref;
       Thermistors_Module_Instance_Ref      : My_Modules.Module_Instance_Shared_Pointers.Ref;
       Blocking_Tracker_Module_Instance_Ref : My_Modules.Module_Instance_Shared_Pointers.Ref;
+      Status_Emitter                       : Status_Manager.Status_Emitter;
       Target_Status_Setters                : Heater_Target_Status_Setters;
       Current_Targets                      : Atomic_Heater_Target_Pointers.Ref;
       --  Shared with the queued target commands, which update it when executed. Set by Initialize.

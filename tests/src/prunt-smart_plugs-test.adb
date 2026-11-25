@@ -58,6 +58,8 @@ package body Prunt.Smart_Plugs.Test is
 
    procedure Test_Unconfigured_Controller (T : in out Operation'Class);
    procedure Test_Reconfiguration_Discards_Pending_Commands (T : in out Operation'Class);
+   procedure Test_Status_Counts_Accepted_Requests (T : in out Operation'Class);
+   procedure Test_Held_Power_Off_Waits_For_Power_Off (T : in out Operation'Class);
    procedure Test_Disabled_Worker_Shutdown (T : in out Operation'Class);
 
    function All_Tests return Test_Group is
@@ -79,6 +81,8 @@ package body Prunt.Smart_Plugs.Test is
          Test_Invalid_Or_Disabled_Config'Unrestricted_Access,
          Test_Unconfigured_Controller'Unrestricted_Access,
          Test_Reconfiguration_Discards_Pending_Commands'Unrestricted_Access,
+         Test_Status_Counts_Accepted_Requests'Unrestricted_Access,
+         Test_Held_Power_Off_Waits_For_Power_Off'Unrestricted_Access,
          Test_Disabled_Worker_Shutdown'Unrestricted_Access];
    end All_Tests;
 
@@ -381,6 +385,88 @@ package body Prunt.Smart_Plugs.Test is
       State.Submit (Turn_On, Accepted);
       T.Assert (not Accepted and then not State.Snapshot.Config.Enabled);
    end Test_Reconfiguration_Discards_Pending_Commands;
+
+   procedure Test_Status_Counts_Accepted_Requests (T : in out Operation'Class) is
+      Control  : Controller;
+      Accepted : Boolean;
+      Request  : Natural;
+      Config   : Plug_Config;
+      Action   : Power_Request;
+
+      function Reported_Count return Integer
+      is (Read (VSS.Strings.Conversions.To_UTF_8_String (Control.Status_JSON)).Get ("Accepted_Requests"));
+   begin
+      T.Register;
+      Control.Configure (Test_Config);
+      Control.State.Publish ((Config => Test_Config, Power => Off, others => <>));
+      T.Assert (Reported_Count = 0);
+      Control.Switch (True, Accepted, Request);
+      T.Assert (Accepted);
+      T.Assert
+        (Reported_Count = 1 and then Control.State.Snapshot.Busy,
+         "a status taken after a request is accepted must show that request");
+      T.Assert (Request = 1, "an accepted request must be numbered with the count that status shows for it");
+      Control.State.Take (Config, Action);
+      T.Assert (Action = Turn_On);
+      Control.State.Publish
+        ((Config => Test_Config, Power => On, Watchdog_Active => True, Accepted_Requests => 7, others => <>));
+      T.Assert
+        (Reported_Count = 1 and then not Control.State.Snapshot.Busy,
+         "the worker's published status must not change the accepted request count");
+      Control.Configure ((Test_Config with delta Host => "replacement.local"));
+      Control.Switch (False, Accepted);
+      T.Assert (not Accepted);
+      T.Assert
+        (Reported_Count = 1,
+         "a rejected request must not be counted, and changed configuration must keep the count");
+   end Test_Status_Counts_Accepted_Requests;
+
+   procedure Test_Held_Power_Off_Waits_For_Power_Off (T : in out Operation'Class) is
+      Control  : Controller;
+      Accepted : Boolean;
+      Request  : Natural;
+      Held     : Natural;
+      Config   : Plug_Config;
+      Action   : Power_Request;
+
+      function Reported_Count (Name : String) return Integer
+      is (Read (VSS.Strings.Conversions.To_UTF_8_String (Control.Status_JSON)).Get (Name));
+   begin
+      T.Register;
+      Control.Configure (Test_Config);
+      Control.State.Publish ((Config => Test_Config, Power => On, others => <>));
+      T.Assert (Reported_Count ("Served_Power_Offs") = 0);
+      Control.Hold_Power_Off (Held);
+      T.Assert (Held = 1, "the first held power-off must be numbered one past the served count");
+      T.Assert
+        (Reported_Count ("Served_Power_Offs") = 0 and then not Control.State.Snapshot.Busy,
+         "holding a power-off must not submit it");
+      Control.Switch (True, Accepted, Request);
+      T.Assert (Accepted and then Request = 1);
+      Control.State.Take (Config, Action);
+      Control.State.Publish
+        ((Config => Test_Config, Power => On, Watchdog_Active => True, Served_Power_Offs => 7, others => <>));
+      T.Assert
+        (Reported_Count ("Served_Power_Offs") = 0,
+         "another request, or the worker's published status, must not serve a held power-off");
+      Control.Switch (False, Accepted, Request);
+      T.Assert (Accepted and then Request = 2);
+      T.Assert
+        (Reported_Count ("Served_Power_Offs") = 1 and then Control.State.Snapshot.Busy,
+         "a status taken after a power-off is accepted must show the held power-off as submitted");
+      Control.State.Take (Config, Action);
+      T.Assert (Action = Turn_Off);
+      Control.Hold_Power_Off (Held);
+      T.Assert (Held = 2);
+      Control.Configure ((Test_Config with delta Host => "replacement.local"));
+      T.Assert
+        (Reported_Count ("Served_Power_Offs") = 1, "changed configuration must keep the served power-off count");
+      Control.Switch (False, Accepted);
+      T.Assert (not Accepted);
+      T.Assert
+        (Reported_Count ("Served_Power_Offs") = 2 and then Reported_Count ("Accepted_Requests") = 2,
+         "a power-off the plug cannot take must still end the wait of a held power-off, without being counted");
+   end Test_Held_Power_Off_Waits_For_Power_Off;
 
    procedure Test_Startup_Only_Observes (T : in out Operation'Class) is
       State : Runtime_State;

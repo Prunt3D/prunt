@@ -34,6 +34,11 @@ const chosenParameters = new Map<string, Record<string, string>>();
 let highlightedWizard: string | null = null;
 // The jog step size chosen for each jog widget, by widget ID.
 const jogSteps = new Map<string, number>();
+// The input controls of the step on show, by widget. Redraws, such as after a reconnection, a change of language or a
+// failed answer, put the same controls back, so that what the user has entered but not sent stays, even a number that
+// the browser cannot read yet, until the server shows another step.
+type StepControl = HTMLInputElement | HTMLSelectElement;
+let stepControls: { run: string; sequence: string; controls: Map<string, StepControl> } | null = null;
 const PLOT_HEIGHT = 260;
 const plots: { plot: uPlot; host: HTMLElement }[] = [];
 // Plots follow the width of their host, which is 0 while the Setup page is hidden, so they are sized when it is shown.
@@ -52,6 +57,15 @@ let refreshes = 0;
 // The Wizard_List_Revision of the last status message. The server changes it whenever the modules that offer wizards
 // are loaded or cleared, such as when the runtime starts, which can happen after this page fetched the list.
 let wizardListRevision: number | null = null;
+// The revision when the latest refresh started. The list it fetches is at least that new. Until it succeeds it is in
+// flight or waiting to be retried, so a status message with this revision needs no refresh of its own.
+let refreshRevision: number | null = null;
+// A refresh that fails is retried after a delay that doubles with each failure in a row, up to the maximum. Otherwise
+// one failed request at startup or during a module reload would leave the list stale until the connection drops.
+const RETRY_MIN_MS = 1000;
+const RETRY_MAX_MS = 30000;
+let retryDelay = RETRY_MIN_MS;
+let retryTimer: number | undefined;
 
 function applyState(next: WizardState) {
     state = next;
@@ -70,9 +84,9 @@ export function initSetupView() {
     });
     wsClient.on('tick', (message: any) => {
         const revision = message?.Wizard_List_Revision;
-        if (typeof revision !== 'number' || revision === wizardListRevision) return;
+        if (typeof revision !== 'number') return;
         wizardListRevision = revision;
-        void refresh();
+        if (revision !== refreshRevision) void refresh();
     });
     onLocaleChange(render);
     document.getElementById('btn-wizard-banner-open')?.addEventListener('click', () => activateView('setup-view'));
@@ -132,9 +146,14 @@ export function showWizard(wizard: string, parameters: Record<string, string>) {
         ?.scrollIntoView({ behavior: 'smooth', block: 'center' });
 }
 
-async function refresh() {
+/** Fetch the list and the run again. IsRetry is set when a failed refresh is retried, which keeps its backoff. */
+async function refresh(isRetry = false) {
+    window.clearTimeout(retryTimer);
+    retryTimer = undefined;
+    if (!isRetry) retryDelay = RETRY_MIN_MS;
     const request = ++refreshes;
     const updatesBefore = wizardUpdates;
+    refreshRevision = wizardListRevision;
     try {
         const [list, run] = await Promise.all([getWizardList(), getWizardState()]);
         if (request !== refreshes) return;
@@ -145,6 +164,8 @@ async function refresh() {
     } catch (error) {
         console.error(error);
         if (request !== refreshes) return;
+        retryTimer = window.setTimeout(() => void refresh(true), retryDelay);
+        retryDelay = Math.min(2 * retryDelay, RETRY_MAX_MS);
     }
     render();
     listeners.forEach(listener => listener());
@@ -186,9 +207,14 @@ function render() {
     renderBanner();
     const view = document.getElementById('setup-content');
     if (view) {
+        const focused = document.activeElement;
         view.replaceChildren();
         if (state && state.Phase !== 'NO_RUN') view.appendChild(renderRun(state));
         view.appendChild(renderList());
+        // A step control that was put back lost the focus while it was out of the page.
+        if (focused instanceof HTMLElement && focused !== document.activeElement && view.contains(focused)) {
+            focused.focus({ preventScroll: true });
+        }
     }
 }
 
@@ -366,6 +392,20 @@ async function dismiss(run: WizardState) {
 
 type WizardWidgetOf<K extends WizardWidget['Kind']> = Extract<WizardWidget, { Kind: K }>;
 
+/** Return Widget's control in the step on show in Run, which Make makes when the step is first drawn. */
+function stepControl<T extends StepControl>(run: WizardState, widget: WizardWidget, make: () => T): T {
+    if (stepControls?.run !== run.Run || stepControls.sequence !== run.Sequence) {
+        stepControls = { run: run.Run, sequence: run.Sequence, controls: new Map() };
+    }
+    // The key holds the kind, so that a control is only put back for the kind of widget that it was made for.
+    const key = `${widget.Kind} ${widget.ID}`;
+    const existing = stepControls.controls.get(key);
+    if (existing) return existing as T;
+    const control = make();
+    stepControls.controls.set(key, control);
+    return control;
+}
+
 function renderWidget(
     run: WizardState, widget: WizardWidget, enabled: boolean, inputs: Map<string, () => number | string>
 ): HTMLElement | null {
@@ -386,12 +426,16 @@ function renderWidget(
         case 'Number_Input': {
             const node = el('label', 'setup-parameter');
             node.appendChild(el('span', 'st-label', widget.Unit ? `${label} (${widget.Unit})` : label));
-            const input = el('input');
-            input.type = 'number';
-            input.step = 'any';
-            if (widget.Minimum !== null) input.min = String(widget.Minimum);
-            if (widget.Maximum !== null) input.max = String(widget.Maximum);
-            input.value = widget.Default === null ? '' : String(widget.Default);
+            const { Minimum, Maximum, Default } = widget;
+            const input = stepControl(run, widget, () => {
+                const control = el('input');
+                control.type = 'number';
+                control.step = 'any';
+                if (Minimum !== null) control.min = String(Minimum);
+                if (Maximum !== null) control.max = String(Maximum);
+                control.value = Default === null ? '' : String(Default);
+                return control;
+            });
             input.disabled = !enabled;
             inputs.set(widget.ID, () => input.valueAsNumber);
             node.appendChild(input);
@@ -400,14 +444,18 @@ function renderWidget(
         case 'Choice': {
             const node = el('label', 'setup-parameter');
             node.appendChild(el('span', 'st-label', label));
-            const select = el('select');
-            widget.Options.forEach(option => {
-                const optionNode = el('option', '', option);
-                optionNode.value = option;
-                select.appendChild(optionNode);
+            const { Options, Default_Index } = widget;
+            const select = stepControl(run, widget, () => {
+                const control = el('select');
+                Options.forEach(option => {
+                    const optionNode = el('option', '', option);
+                    optionNode.value = option;
+                    control.appendChild(optionNode);
+                });
+                const defaultOption = Options[Default_Index - 1];
+                if (defaultOption !== undefined) control.value = defaultOption;
+                return control;
             });
-            const defaultOption = widget.Options[widget.Default_Index - 1];
-            if (defaultOption !== undefined) select.value = defaultOption;
             select.disabled = !enabled;
             inputs.set(widget.ID, () => select.value);
             node.appendChild(select);
@@ -469,26 +517,56 @@ function themeColor(token: string): string {
 
 const SERIES_COLORS = ['--ink', '--rev', '--caution', '--fault'];
 
+// The range that holds Values, widened on each side by Pad of its span, or by 1 if the values are all equal.
+function plotRange(values: (number | null)[], pad: number): uPlot.Range.MinMax {
+    const present = values.filter((v): v is number => v !== null);
+    if (!present.length) return [0, 1];
+    const low = Math.min(...present);
+    const high = Math.max(...present);
+    const margin = high > low ? (high - low) * pad : 1;
+    return [low - margin, high + margin];
+}
+
 function renderPlot(run: WizardState, widget: WizardWidgetOf<'Plot'>, label: string): HTMLElement {
     const node = el('figure', 'setup-plot');
     if (label) node.appendChild(el('figcaption', 'st-label', label));
     const host = el('div', 'setup-plot-host');
     node.appendChild(host);
 
-    // uPlot wants one shared X axis, so the series are merged onto the union of their X values, with gaps.
+    // Each series is drawn as its own set of points (uPlot's faceted mode) rather than on one shared X axis, as a
+    // series may hold several readings at the same X, such as repeated readings at one motor position. uPlot's faceted
+    // mode takes its X scale from the first series, so a plot always has one, even if it is empty and unnamed.
+    const names = widget.Series.length ? widget.Series : [''];
     const series = run.Plots[widget.ID] ?? [];
-    const xs = Array.from(new Set(series.flatMap(points => points.map(point => point[0])).filter(
-        (x): x is number => x !== null))).sort((a, b) => a - b);
-    const index = new Map(xs.map((x, i) => [x, i]));
-    const data: (number | null)[][] = [xs];
-    series.forEach(points => {
-        const ys: (number | null)[] = new Array(xs.length).fill(null);
-        points.forEach(([x, y]) => {
-            if (x !== null && index.has(x)) ys[index.get(x)!] = y;
-        });
-        data.push(ys);
+    const points: [number[], number[]][] = names.map((_, i) => {
+        const xs: number[] = [];
+        const ys: number[] = [];
+        for (const [x, y] of series[i] ?? []) {
+            if (typeof x === 'number' && typeof y === 'number') {
+                xs.push(x);
+                ys.push(y);
+            }
+        }
+        return [xs, ys];
     });
-    while (data.length - 1 < widget.Series.length) data.push(new Array(xs.length).fill(null));
+    const everyIndex = points.map(([xs]) => xs.map((_, i) => i));
+    // There is no shared X value to put the cursor on, so each series shows its reading nearest to the pointer.
+    const nearestPoint = (u: uPlot, seriesIdx: number): number | null => {
+        const [xs, ys] = points[seriesIdx - 1] ?? [[], []];
+        const left = u.cursor.left ?? -1;
+        const top = u.cursor.top ?? -1;
+        if (left < 0 || top < 0) return null;
+        let nearest: number | null = null;
+        let nearestDistance = Infinity;
+        for (let i = 0; i < xs.length; i++) {
+            const distance = Math.hypot(u.valToPos(xs[i], 'x') - left, u.valToPos(ys[i], 'y') - top);
+            if (distance < nearestDistance) {
+                nearest = i;
+                nearestDistance = distance;
+            }
+        }
+        return nearest;
+    };
 
     const lines = widget.Lines.filter(line => line.Value !== null);
     const axisLabel = (axis: 'x_label' | 'y_label', text: string, unit: string) => {
@@ -498,32 +576,43 @@ function renderPlot(run: WizardState, widget: WizardWidgetOf<'Plot'>, label: str
     const xLabel = axisLabel('x_label', widget.X_Label, widget.X_Unit);
     const yLabel = axisLabel('y_label', widget.Y_Label, widget.Y_Unit);
     const opts: uPlot.Options = {
+        mode: 2,
         width: 640,
         height: PLOT_HEIGHT,
-        legend: { show: true },
-        cursor: { drag: { x: false, y: false } },
+        legend: { show: widget.Series.length > 0 },
+        cursor: { drag: { x: false, y: false }, dataIdx: nearestPoint },
         scales: {
-            x: { time: false },
+            // uPlot's faceted mode leaves the X range empty when every reading has the same X.
+            x: {
+                time: false,
+                range: (_u: uPlot, min: number | null, max: number | null) => plotRange([min, max], 0),
+            },
             // Keep the marker lines on the plot even when no reading reaches them.
             y: {
-                range: (_u: uPlot, min: number | null, max: number | null): uPlot.Range.MinMax => {
-                    const values = [...lines.map(line => line.Value!), ...[min, max].filter((v): v is number => v !== null)];
-                    if (!values.length) return [0, 1];
-                    const low = Math.min(...values);
-                    const high = Math.max(...values);
-                    const pad = (high - low) * 0.05 || 1;
-                    return [low - pad, high + pad];
-                },
+                range: (_u: uPlot, min: number | null, max: number | null) =>
+                    plotRange([...lines.map(line => line.Value), min, max], 0.05),
             },
         },
         series: [
-            { label: xLabel },
-            ...widget.Series.map((name, i) => ({
+            {},
+            ...names.map((name, i) => ({
                 label: name,
                 stroke: () => themeColor(SERIES_COLORS[i % SERIES_COLORS.length]),
                 width: 0,
                 paths: () => null,
-                points: { show: true, size: 4, fill: () => themeColor(SERIES_COLORS[i % SERIES_COLORS.length]) },
+                // A faceted series has no visible index range, so the points to draw are listed.
+                points: {
+                    show: true,
+                    size: 4,
+                    fill: () => themeColor(SERIES_COLORS[i % SERIES_COLORS.length]),
+                    filter: () => everyIndex[i],
+                },
+                // The legend has no X row in faceted mode, so each series shows the X of its reading too.
+                value: (_u: uPlot, _raw: number, _seriesIdx: number, idx: number | null) => {
+                    if (idx === null) return '—';
+                    const [xs, ys] = points[i];
+                    return `${formatNumber(xs[idx], widget.X_Unit)}, ${formatNumber(ys[idx], widget.Y_Unit)}`;
+                },
             })),
         ],
         axes: [
@@ -556,7 +645,8 @@ function renderPlot(run: WizardState, widget: WizardWidgetOf<'Plot'>, label: str
             ],
         },
     };
-    const plot = new uPlot(opts, data as uPlot.AlignedData, host);
+    // uPlot's types only describe aligned data; faceted data starts with null in place of the shared X values.
+    const plot = new uPlot(opts, [null, ...points] as unknown as uPlot.AlignedData, host);
     plots.push({ plot, host });
     plotResizeObserver.observe(host);
     return node;

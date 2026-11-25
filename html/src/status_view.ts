@@ -24,8 +24,9 @@ import {
 
 // The status page has three parts:
 //  - an overview built from the default modules (machine state, motion, temperatures, fans, inputs and drivers),
-//    using the configuration to pair each heater with its thermistor and to name the hotend, bed and chamber, with
-//    controls for jogging, homing, heater targets and the feed and flow overrides (the control/ API in api.ts);
+//    pairing each heater with the thermistor the Heaters module reports it running with and using the configuration
+//    to name the hotend, bed and chamber, with controls for jogging, homing, heater targets and the feed and flow
+//    overrides (the control/ API in api.ts);
 //  - charts of values the user has pinned, drawn from a history kept while the page is open;
 //  - a table of every status value, which is where values are pinned.
 // Values arrive about every 50 ms. Text is only rewritten when it changes, so it can be selected and copied, and the
@@ -80,7 +81,9 @@ interface CellDef {
 }
 
 const LAYOUT_KEY = 'prunt-status-layout-v1';
-const OLD_LAYOUT_KEYS = ['prunt-dashboard-layout-v4', 'prunt-dashboard-layout-v3', 'prunt-dashboard-layout-v2', 'prunt-dashboard-layout'];
+const OLD_DASHBOARD_KEY = 'prunt-dashboard-layout-v4';
+const OLD_LAYOUT_KEYS = [
+    OLD_DASHBOARD_KEY, 'prunt-dashboard-layout-v3', 'prunt-dashboard-layout-v2', 'prunt-dashboard-layout'];
 const SAMPLE_PERIOD_MS = 500;
 const HISTORY_SECONDS = 3600;
 const WINDOWS = [60, 600, 3600];
@@ -100,6 +103,8 @@ const MACHINE_NAME = 'Machine Name';
 const MOTION = 'Motion';
 const LIVE_OVERRIDES = 'Live overrides';
 const HEATERS = 'Heaters';
+// The Heaters group naming the thermistor each heater runs with, or '' for a disabled heater.
+const HEATER_THERMISTOR = 'Thermistor';
 const THERMISTORS = 'Thermistors';
 const FANS = 'Fans';
 const TACHOMETERS = 'Tachometers';
@@ -130,6 +135,9 @@ const TARGET_DASH = [6, 4];
 let schema: StatusSchema = {};
 let values: any = {};
 let configValues: any = null;
+// The heater-to-thermistor pairing the overview was last built with, so that it can be rebuilt when the server
+// restarts with a different one.
+let renderedHeaterThermistors = '';
 let connected = false;
 let editing = false;
 let filterText = '';
@@ -185,7 +193,7 @@ export async function initStatusView() {
         const config = await fetchConfigValues();
         configValues = config.Values || config;
     } catch (e) {
-        // The overview still works without the configuration; it just cannot pair heaters with thermistors.
+        // The overview still works without the configuration; it just cannot name the hotend, bed and chamber.
         console.error('Failed to load configuration values for the status page', e);
     }
 
@@ -201,7 +209,8 @@ export async function initStatusView() {
             sampleHistory(now / 1000);
             if (isVisible()) updateCharts();
         }
-        if (isVisible()) refresh();
+        if (heaterThermistors() !== renderedHeaterThermistors) render();
+        else if (isVisible()) refresh();
     });
 }
 
@@ -209,19 +218,59 @@ export async function initStatusView() {
 
 function loadLayout(): Layout {
     const fallback: Layout = { hidden: [], pins: [], window: 600, jogStep: 10 };
+    let result = fallback;
     try {
-        OLD_LAYOUT_KEYS.forEach(key => localStorage.removeItem(key));
         const saved = JSON.parse(localStorage.getItem(LAYOUT_KEY) || 'null');
-        if (!saved) return fallback;
-        return {
-            hidden: Array.isArray(saved.hidden) ? saved.hidden.filter((x: unknown) => typeof x === 'string') : [],
-            pins: Array.isArray(saved.pins) ? saved.pins.filter((x: unknown) => typeof x === 'string') : [],
-            window: WINDOWS.includes(saved.window) ? saved.window : fallback.window,
-            jogStep: JOG_STEPS.includes(saved.jogStep) ? saved.jogStep : fallback.jogStep,
-        };
+        if (saved) {
+            result = {
+                hidden: Array.isArray(saved.hidden) ? saved.hidden.filter((x: unknown) => typeof x === 'string') : [],
+                pins: Array.isArray(saved.pins) ? saved.pins.filter((x: unknown) => typeof x === 'string') : [],
+                window: WINDOWS.includes(saved.window) ? saved.window : fallback.window,
+                jogStep: JOG_STEPS.includes(saved.jogStep) ? saved.jogStep : fallback.jogStep,
+            };
+        }
     } catch {
-        return fallback;
+        // An unreadable layout is replaced by the default.
     }
+    try {
+        const migrated = oldDashboardPins().filter(key => !result.pins.includes(key));
+        if (migrated.length) {
+            result = { ...result, pins: [...result.pins, ...migrated] };
+            localStorage.setItem(LAYOUT_KEY, JSON.stringify(result));
+        }
+        // Only reached once the plots the old dashboard drew are saved as pins.
+        OLD_LAYOUT_KEYS.forEach(key => localStorage.removeItem(key));
+    } catch {
+        // Storage can be unavailable or full; the old layout is kept so a later load can migrate it.
+    }
+    return result;
+}
+
+// The values plotted by the dashboard that came before this page, in its order, as pin keys. That dashboard saved a
+// list of headers and widgets under OLD_DASHBOARD_KEY and drew a widget as a plot when its group key read
+// "module/group/Real/unit". Pins share a chart by module, group and unit, as that dashboard's own widgets did until
+// the user merged them. Values that are no longer numeric are left out by pinnedPaths. The older keys held layouts
+// that dashboard discarded itself, so they have nothing to migrate.
+function oldDashboardPins(): string[] {
+    let saved: unknown;
+    try {
+        saved = JSON.parse(localStorage.getItem(OLD_DASHBOARD_KEY) || 'null');
+    } catch {
+        return [];
+    }
+    if (!Array.isArray(saved)) return [];
+    const pins: string[] = [];
+    for (const item of saved) {
+        if (item?.type !== 'widget' && item?.type !== 'widget-group') continue;
+        const groupKey = item.groupKey || item.key;
+        if (typeof groupKey !== 'string' || groupKey.split('/')[2] !== 'Real' || !Array.isArray(item.paths)) continue;
+        for (const p of item.paths) {
+            if (typeof p?.module !== 'string' || typeof p.group !== 'string' || typeof p.value !== 'string') continue;
+            const key = pathKey(p.module, p.group, p.value);
+            if (!pins.includes(key)) pins.push(key);
+        }
+    }
+    return pins;
 }
 
 function saveLayout() {
@@ -286,20 +335,25 @@ function enabledChildren(variant: any): any | null {
 }
 
 interface HeaterInfo {
-    enabled: boolean;
+    // The thermistor the heater runs with, or null if it is disabled or the heaters are not running.
     thermistor: string | null;
     band: number;
     role: string | null;
 }
 
+// Which thermistor each heater runs with comes from the status, not the configuration: a saved configuration only
+// takes effect when the server restarts, and until then the temperature shown beside a live target must still come
+// from the sensor that heater is controlled by.
+function heaterThermistors(): string {
+    return JSON.stringify(values?.[HEATERS]?.[HEATER_THERMISTOR] ?? null);
+}
+
 function heaterInfo(name: string): HeaterInfo {
     const heaters = moduleConfig(HEATERS);
-    if (!heaters) return { enabled: true, thermistor: null, band: 3, role: null };
-    const enabled = enabledChildren(heaters.Heaters?.[name]);
-    const role = HEATER_ROLES.find(r => enabledChildren(heaters.Gcode_Defaults?.[r])?.Heater === name) ?? null;
+    const enabled = enabledChildren(heaters?.Heaters?.[name]);
+    const role = HEATER_ROLES.find(r => enabledChildren(heaters?.Gcode_Defaults?.[r])?.Heater === name) ?? null;
     return {
-        enabled: enabled !== null,
-        thermistor: typeof enabled?.Thermistor === 'string' ? enabled.Thermistor : null,
+        thermistor: stringAt(HEATERS, HEATER_THERMISTOR, name) || null,
         band: typeof enabled?.Check_Hysteresis === 'number' ? enabled.Check_Hysteresis : 3,
         role,
     };
@@ -455,6 +509,7 @@ function render() {
     charts = [];
     chartResizeObserver.disconnect();
     bindings = [];
+    renderedHeaterThermistors = heaterThermistors();
 
     renderHeaderControls();
     renderOverview(overview);
@@ -1065,8 +1120,8 @@ function temperatureRows(): TemperatureRow[] {
     const thermistors = keysOf(THERMISTORS, 'Temperature');
     for (const heater of keysOf(HEATERS, 'Target')) {
         const info = heaterInfo(heater);
-        if (!info.enabled) continue;
-        const sensor = info.thermistor && thermistors.includes(info.thermistor) ? info.thermistor : null;
+        if (!info.thermistor) continue;
+        const sensor = thermistors.includes(info.thermistor) ? info.thermistor : null;
         if (sensor) linked.add(sensor);
         const label = translateStatusValueLabel(HEATERS, 'Target', heater, heater);
         rows.push({

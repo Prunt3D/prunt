@@ -1194,10 +1194,22 @@ package body Prunt.Web_Server is
          elsif Status.File = "smart-plug/on" or else Status.File = "smart-plug/off" then
             declare
                Accepted : Boolean;
+               Request  : Natural;
+               Held     : Boolean;
             begin
-               Switch_Smart_Plug (Status.File = "smart-plug/on", Accepted);
+               Switch_Smart_Plug (Status.File = "smart-plug/on", Accepted, Request, Held);
                if Accepted then
-                  Reply_Text (Client, 202, "Accepted", "", True);
+                  --  The number lets the page tell the status that shows this request from one showing another.
+                  Reply_JSON
+                    (Client,
+                     202,
+                     "Accepted",
+                     "{"""
+                     & (if Held then "Held_Power_Off" else "Request")
+                     & """:"
+                     & Ada.Strings.Fixed.Trim (Request'Image, Ada.Strings.Both)
+                     & "}",
+                     True);
                else
                   Reply_Text (Client, 400, "Bad Request", "Smart plug is disabled or its host is invalid.", True);
                end if;

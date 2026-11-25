@@ -9,10 +9,11 @@ import { initSmartPlug } from './smart_plugs.js';
 import { initLogView } from './log_view.js';
 import { initSetupView } from './setup_view.js';
 import { initLocalization, onLocaleChange, setTranslatedText, t } from './localization.js';
-import { notify } from './notices.js';
+import { initNotices, notify } from './notices.js';
 import { activateView, setNavigationOpen } from './navigation.js';
 
 export async function initUI() {
+    initNotices();
     await initLocalization();
 
     setupNavigation();

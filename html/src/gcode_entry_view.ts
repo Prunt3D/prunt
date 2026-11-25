@@ -309,7 +309,8 @@ function formatCommandIdentifier(command: GcodeCommand): string {
 function analyzeInput(value: string): EntryState {
     const trimmedStart = value.trimStart();
     const commandMatch = trimmedStart.match(COMMAND_IDENTIFIER_PATTERN);
-    const commandFragment = (commandMatch?.[1] || trimmedStart.split(/\s+/, 1)[0] || '').toUpperCase();
+    // A name search such as `move` ends at a comment as well as at whitespace, so `move;note` still searches for move.
+    const commandFragment = (commandMatch?.[1] || trimmedStart.match(/^[^\s;]*/)?.[0] || '').toUpperCase();
     const rawArgumentSource = commandMatch?.[2] || '';
     const commandResolved = /^[\s;A-Za-z]/.test(rawArgumentSource);
     const exactCommandMatches = indexedCommands.filter(command => command.identifier === commandFragment);

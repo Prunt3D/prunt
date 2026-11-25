@@ -736,12 +736,19 @@ input:focus-visible + .slider { outline: 2px solid var(--focus); outline-offset:
 
 /* ---------- Notices ---------- */
 
-/* Bottom right, clear of the top bar's E-stop. The region itself lets clicks through to the page below it. */
+/* Bottom right of .app-container, which starts below the top bar and banners, so the stack can never reach the E-stop
+   however short the screen. A stack taller than that space scrolls. The region itself lets clicks through to the page
+   below it. */
 .notices {
-  position: fixed; right: var(--space-4); bottom: var(--space-4); z-index: 30; display: flex; flex-direction: column;
-  gap: var(--space-2); width: min(420px, calc(100vw - 2 * var(--space-4))); pointer-events: none;
+  position: absolute; right: var(--space-4); bottom: var(--space-4); z-index: 30;
+  display: flex; flex-direction: column; gap: var(--space-2);
+  width: min(420px, calc(100% - 2 * var(--space-4))); max-height: calc(100% - 2 * var(--space-4));
+  overflow-y: auto; overscroll-behavior: contain; pointer-events: none;
 }
-.notices > div { display: flex; flex-direction: column; gap: var(--space-2); }
+.notices > div, .modal-notices > div { display: flex; flex-direction: column; gap: var(--space-2); }
+/* In a dialog, above its buttons. The page behind a modal dialog is inert, so its own regions would be out of reach. */
+.modal-notices { flex-shrink: 0; padding: 0 var(--space-6); }
+.modal-notices > div:not(:empty) { margin-block: var(--space-3); }
 .notice {
   display: flex; align-items: flex-start; gap: var(--space-3); padding: var(--space-3) var(--space-3) var(--space-3) var(--space-4);
   border: var(--stroke-frame) solid var(--ink); background: var(--sheet); color: var(--ink); pointer-events: auto;
@@ -842,6 +849,7 @@ input:focus-visible + .slider { outline: 2px solid var(--focus); outline-offset:
   .config-browser .form-control-row > input { flex-basis: 120px; }
   .config-browser .form-control-row > span { flex-shrink: 1; overflow-wrap: anywhere; }
   .modal-header, .modal-footer, .firmware-update-body, .cancel-gcode-body, .restart-server-body { padding: var(--space-4); }
+  .modal-notices { padding-inline: var(--space-4); }
   .smart-plug { padding-inline: 16px; }
   .server-exception-banner { grid-template-columns: minmax(0, 1fr); }
   .server-exception-banner strong { border-right: 0; border-bottom: var(--stroke-frame) solid currentColor; padding: var(--space-2) var(--space-4); }

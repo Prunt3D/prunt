@@ -143,11 +143,21 @@ package body Prunt.Default_Modules.Heaters is
       pragma Unreferenced (This);
 
       Result   : Status_Manager.Status_Group_Maps.Map :=
-        ["Target" =>
+        ["Target"     =>
            [for H in Heater_Name use+H'Image =>
               (Kind        => Status_Manager.Real_Kind,
                Unit        => "°C",
                Description => "Requested target temperature of heater " & (+H'Image),
+               Condition   => "")],
+         "Thermistor" =>
+           [for H in Heater_Name use+H'Image =>
+              (Kind        => Status_Manager.String_Kind,
+               Unit        => "",
+               Description =>
+                 "Thermistor that heater "
+                 & (+H'Image)
+                 & " is controlled by in the running configuration, or empty if the heater is disabled. A saved "
+                 & "change to the configuration only shows here once the server restarts with it.",
                Condition   => "")]];
       Currents : Status_Manager.Status_Value_Maps.Map;
    begin
@@ -608,6 +618,7 @@ package body Prunt.Default_Modules.Heaters is
 
          Thermistors_Module_Instance_Ref := Thermistors_Module_Instance_In;
          Blocking_Tracker_Module_Instance_Ref := Blocking_Tracker_Module_Instance_In;
+         Status_Emitter := Status_Emitter_In;
 
          for H in Heater_Name loop
             Target_Status_Setters (H) := Status_Emitter_In.Get_Lock_Free_Setter ("Target", +H'Image);
@@ -647,6 +658,14 @@ package body Prunt.Default_Modules.Heaters is
                    else Config.Heaters (H).Thermistor));
                Heater_Hardware (H).Set_Temperature (H, Min_Temp);
                Target_Status_Setters (H).Set_Value (Min_Temp / celsius);
+               --  The status page pairs each heater with this thermistor rather than the one in the saved
+               --  configuration, which can differ until the next restart. The status collection outlives this
+               --  instance, so a disabled heater has to clear the thermistor an earlier run published.
+               Status_Emitter.Set_Value
+                 ("Thermistor",
+                  +H'Image,
+                  Virtual_String'
+                    (if Config.Heaters (H).Kind = Disabled then "" else +Config.Heaters (H).Thermistor'Image));
                Set_Current_Target (Current_Targets, H, Min_Temp);
                Planned_Targets (H) := Min_Temp;
             end;

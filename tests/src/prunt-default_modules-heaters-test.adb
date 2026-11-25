@@ -817,6 +817,84 @@ package body Prunt.Default_Modules.Heaters.Test is
          "the status must show the current target");
    end Test_Live_Target_Races_Queued_Target;
 
+   procedure Test_Running_Thermistor_Status (T : in out Trendy_Test.Operation'Class) is
+      Device     : constant Module := (My_Modules.Module with null record);
+      Status     : constant Status_Manager.Status_Data_Collection :=
+        Status_Manager.Build_Collection (["Heaters" => Device.Status_Schema]);
+      Settings   : User_Config;
+      Sensor_Ref : My_Modules.Module_Instance_Shared_Pointers.Ref;
+      Planner    : Mock_Planner;
+      H          : constant Heater_Name := Heater_Name'First;
+
+      function Create_Sensor return My_Modules.Module_Instance_Parent'Class;
+      function Create_Heater return My_Modules.Module_Instance_Parent'Class;
+      function Has_Published_Thermistor return Boolean;
+      function Published_Thermistor return Virtual_String;
+      procedure Start_Heaters;
+      --  Start an instance with Settings and then release it, as a restart does. The status collection outlives it.
+
+      function Create_Sensor return My_Modules.Module_Instance_Parent'Class is
+      begin
+         return Result : Mock_Thermistors;
+      end Create_Sensor;
+
+      function Create_Heater return My_Modules.Module_Instance_Parent'Class is
+      begin
+         return Result : Module_Instance do
+            Result.Initialize
+              (Settings,
+               Status.Get_Emitter ("Heaters"),
+               Sensor_Ref,
+               My_Modules.Module_Instance_Shared_Pointers.Null_Ref);
+         end return;
+      end Create_Heater;
+
+      function Has_Published_Thermistor return Boolean is
+         Root : constant Prunt.JSON.JSON_Value := Prunt.JSON.Read (Status.JSON_Data);
+      begin
+         return
+           Root.Has_Field ("Heaters")
+           and then Root.Get ("Heaters").Has_Field ("Thermistor")
+           and then Root.Get ("Heaters").Get ("Thermistor").Has_Field (+H'Image);
+      end Has_Published_Thermistor;
+
+      function Published_Thermistor return Virtual_String
+      is (Prunt.JSON.Read (Status.JSON_Data).Get ("Heaters").Get ("Thermistor").Get (+H'Image).Get);
+
+      procedure Start_Heaters is
+         Heater_Ref : My_Modules.Module_Instance_Shared_Pointers.Ref;
+      begin
+         Heater_Ref.Set (Create_Heater'Access);
+         Module_Instance (Heater_Ref.Get.Element.all).Start (Heater_Ref.Weak, Planner);
+      end Start_Heaters;
+   begin
+      --  Sequential, as the heater hardware and its hooks are shared by every heater test.
+      T.Register (Parallelize => False);
+      Sensor_Ref.Set (Create_Sensor'Access);
+      Settings.Heaters (H) := (Kind => Enabled, Thermistor => Thermistor_Name'Last, others => <>);
+
+      Unstarted : declare
+         Heater_Ref : My_Modules.Module_Instance_Shared_Pointers.Ref;
+      begin
+         Heater_Ref.Set (Create_Heater'Access);
+         T.Assert
+           (not Has_Published_Thermistor,
+            "the thermistor must only be published once the heaters start, as a configuration with errors elsewhere "
+            & "is initialized but never runs");
+      end Unstarted;
+
+      Start_Heaters;
+      T.Assert
+        (Published_Thermistor = +Thermistor_Name'Last'Image,
+         "the status must name the thermistor the running heater is controlled by");
+
+      Settings.Heaters (H) := (Kind => Disabled);
+      Start_Heaters;
+      T.Assert
+        (Published_Thermistor = "",
+         "a heater disabled after a restart must clear the thermistor the earlier run published");
+   end Test_Running_Thermistor_Status;
+
    function All_Tests return Trendy_Test.Test_Group
    is (Trendy_Test.Test_Group'
          [Test_Cold_Extrusion'Unrestricted_Access,
@@ -824,6 +902,7 @@ package body Prunt.Default_Modules.Heaters.Test is
           Test_Bed_Wait_Ramp_Duration'Unrestricted_Access,
           Test_Estimation_State_And_Waits'Unrestricted_Access,
           Test_Heater_Release'Unrestricted_Access,
-          Test_Live_Target_Races_Queued_Target'Unrestricted_Access]);
+          Test_Live_Target_Races_Queued_Target'Unrestricted_Access,
+          Test_Running_Thermistor_Status'Unrestricted_Access]);
 
 end Prunt.Default_Modules.Heaters.Test;

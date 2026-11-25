@@ -248,13 +248,31 @@ package body Prunt.Smart_Plugs is
       end Configure;
 
       procedure Submit (Action : Power_Request; Accepted : out Boolean) is
+         Unused : Request_Count;
+      begin
+         Submit (Action, Accepted, Unused);
+      end Submit;
+
+      procedure Submit (Action : Power_Request; Accepted : out Boolean; Request : out Request_Count) is
       begin
          Accepted := Can_Switch;
          if Accepted then
             Pending_Request := Action;
             Status.Busy := True;
+            Status.Accepted_Requests := @ + 1;
          end if;
+         if Action = Turn_Off then
+            --  Even a power-off that the plug cannot take ends the wait of those held for it.
+            Status.Served_Power_Offs := Held_Power_Offs;
+         end if;
+         Request := Status.Accepted_Requests;
       end Submit;
+
+      procedure Hold_Power_Off (Request : out Request_Count) is
+      begin
+         Held_Power_Offs := @ + 1;
+         Request := Held_Power_Offs;
+      end Hold_Power_Off;
 
       procedure Take (Config_Out : out Plug_Config; Action : out Power_Request) is
       begin
@@ -265,14 +283,22 @@ package body Prunt.Smart_Plugs is
 
       procedure Publish (Value : Plug_Status) is
       begin
-         Status := Value;
-         Status.Busy := Pending_Request /= No_Request;
+         Status :=
+           (Value with delta
+              Busy              => Pending_Request /= No_Request,
+              Accepted_Requests => Status.Accepted_Requests,
+              Served_Power_Offs => Status.Served_Power_Offs);
       end Publish;
 
       function Snapshot return Plug_Status is
       begin
          if Config /= Status.Config then
-            return (Config => Config, Busy => Config.Enabled, others => <>);
+            return
+              (Config            => Config,
+               Busy              => Config.Enabled,
+               Accepted_Requests => Status.Accepted_Requests,
+               Served_Power_Offs => Status.Served_Power_Offs,
+               others            => <>);
          end if;
          return Status;
       end Snapshot;
@@ -293,6 +319,20 @@ package body Prunt.Smart_Plugs is
       This.State.Submit ((if Enabled then Turn_On else Turn_Off), Accepted);
    end Switch;
 
+   procedure Switch (This : in out Controller; Enabled : Boolean; Accepted : out Boolean; Request : out Natural) is
+      Number : Request_Count;
+   begin
+      This.State.Submit ((if Enabled then Turn_On else Turn_Off), Accepted, Number);
+      Request := Natural (Number);
+   end Switch;
+
+   procedure Hold_Power_Off (This : in out Controller; Request : out Natural) is
+      Number : Request_Count;
+   begin
+      This.State.Hold_Power_Off (Number);
+      Request := Natural (Number);
+   end Hold_Power_Off;
+
    function Status_JSON (This : Controller) return Virtual_String is
       Item  : constant Plug_Status := This.State.Snapshot;
       Value : constant JSON_Value := Create_Object;
@@ -305,6 +345,8 @@ package body Prunt.Smart_Plugs is
       Value.Set_Field ("Watchdog_Seconds", Item.Config.Watchdog_Seconds);
       Value.Set_Field ("Busy", Item.Busy);
       Value.Set_Field ("Error", Conversions.To_UTF_8_String (Item.Error));
+      Value.Set_Field ("Accepted_Requests", Integer (Item.Accepted_Requests));
+      Value.Set_Field ("Served_Power_Offs", Integer (Item.Served_Power_Offs));
       return +Write (Value);
    end Status_JSON;
 
@@ -338,11 +380,13 @@ package body Prunt.Smart_Plugs is
                Next_Poll := Clock + Seconds (5);
             end if;
             State.Publish
-              ((Config          => Config,
-                Power           => Runtime.Power,
-                Watchdog_Active => Runtime.Armed,
-                Busy            => False,
-                Error           => Runtime.Error));
+              ((Config            => Config,
+                Power             => Runtime.Power,
+                Watchdog_Active   => Runtime.Armed,
+                Busy              => False,
+                Error             => Runtime.Error,
+                Accepted_Requests => <>,
+                Served_Power_Offs => <>));
          exception
             when E : others =>
                --  Configuration errors must leave the worker available for a corrected configuration.
@@ -354,11 +398,13 @@ package body Prunt.Smart_Plugs is
                Runtime.Armed := False;
                Runtime.Power := Unknown;
                State.Publish
-                 ((Config          => Config,
-                   Power           => Unknown,
-                   Watchdog_Active => False,
-                   Busy            => False,
-                   Error           => Runtime.Error));
+                 ((Config            => Config,
+                   Power             => Unknown,
+                   Watchdog_Active   => False,
+                   Busy              => False,
+                   Error             => Runtime.Error,
+                   Accepted_Requests => <>,
+                   Served_Power_Offs => <>));
          end;
          select
             accept Stop do

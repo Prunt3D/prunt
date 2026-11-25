@@ -57,7 +57,9 @@ function setupFileInput() {
 }
 
 // Uploads of the same name run one after another, in the order they were picked. The server keeps whichever upload
-// of a name finishes last, so a slow earlier upload of a file could otherwise replace a newer one.
+// of a name finishes last, so a slow earlier upload of a file could otherwise replace a newer one. The queue only
+// waits for the PUT: once it has settled the server is done with that write, and the file list refresh that follows
+// runs on its own, so a stalled list request cannot hold up the next upload.
 const uploadQueues = new Map<string, Promise<void>>();
 
 function handleUpload(file: File) {
@@ -71,21 +73,28 @@ function handleUpload(file: File) {
 async function uploadNow(file: File) {
     try {
         await uploadFile(file);
-        await refreshFileList();
-        notify(t('ui.control.fileUploaded', 'File uploaded.'));
     } catch (e) {
         console.error(e);
         notify(t('ui.control.fileUploadFailed', 'Could not upload the file.'), 'error');
+        return;
     }
+    notify(t('ui.control.fileUploaded', 'File uploaded.'));
+    void refreshFileList();
 }
+
+// Refreshes can overlap (one per upload, one per locale change), and a slow one may answer after a later one. Only the
+// latest refresh may write the list, so an old listing never replaces a newer one.
+let fileListGeneration = 0;
 
 async function refreshFileList() {
     const fileListEl = document.getElementById('file-list');
     if (!fileListEl) return;
 
+    const generation = ++fileListGeneration;
     fileListEl.replaceChildren(createMessageItem(t('ui.control.loadingFiles', 'Loading files…')));
     try {
         const files = await listUploads();
+        if (generation !== fileListGeneration) return;
         fileListEl.replaceChildren();
 
         if (files.length === 0) {
@@ -158,6 +167,7 @@ async function refreshFileList() {
         refreshEstimateLines();
     } catch (e) {
         console.error(e);
+        if (generation !== fileListGeneration) return;
         fileListEl.replaceChildren(createMessageItem(t('ui.control.fileListError', 'Could not load the file list.')));
     }
 }
