@@ -304,7 +304,7 @@ package body Prunt.Default_Modules.Tachometers is
       --  nearest Dimensionless above Duration'Last, hence >= rather than >.
       if S >= Dimensionless (Duration'Last) then
          raise Gcode_Bad_Inputs_Error
-           with "Tachometer auto-report interval must not be greater than " & Duration'Last'Image;
+           with "Tachometer auto-report interval must be less than" & Duration'Last'Image & ".";
       end if;
 
       Planner.Flush (Tachometer_Auto_Report_Event'(Module_Instance_Ref => Self_Ref, Interval => Duration (S)));

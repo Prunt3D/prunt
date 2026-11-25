@@ -114,36 +114,41 @@ private
    procedure Save_Settings
      (Self_Ref : My_Modules.Module_Instance_Shared_Pointers.Ref; Planner : Planner_Interface'Class)
    with Annotate => (Prunt_Config, Gcode_Command, "M500");
-   --  Save all configurable settings for all modules that have been temporarily set as a result of g-code commands.
-   --  Settings and g-code commands which use this functionality make a note of this in their own descriptions.
+   --  Save all runtime setting changes made by G-code commands across every module to the configuration file.
    --
-   --  This command differs from Marlin in that the exact settings that are available to be saved may not be the
-   --  same.
+   --  Waits for queued motion to finish before writing. Only settings that note `M500` support in their documentation
+   --  are saved (for example, `M85`, `M200`, `M203`, `M205`, `M207`, `M208`, `M493`, and `M550`).
+   --
+   --  Marlin differences: The exact set of savable settings differs from Marlin.
 
    procedure Save_Settings
      (This     : Module_Instance;
       Self_Ref : My_Modules.Module_Instance_Shared_Pointers.Ref;
       Planner  : Planner_Interface'Class;
       I        : Virtual_String
-      --  The name of the module to save.
+      --  Exact name of the module to save, wrapped in quotes (for example, `M500 I"Motion"`). Run `M500 I` to list
+      --  available module names.
       )
    with Annotate => (Prunt_Config, Gcode_Command, "M500");
-   --  Save all configurable settings for a specific module that have been temporarily set as a result of g-code
-   --  commands. Settings and g-code commands which use this functionality make a note of this in their own
-   --  descriptions.
+   --  Save runtime setting changes made by G-code commands for a single module to the configuration file.
    --
-   --  This command is not present in Marlin.
+   --  Waits for queued motion to finish before writing. Use `M500 I` with no value to list modules that have savable
+   --  settings.
+   --
+   --  Marlin differences: This variant is specific to Prunt and is not present in Marlin.
 
    procedure List_Savable_Settings
      (Self_Ref : My_Modules.Module_Instance_Shared_Pointers.Ref;
       Planner  : Planner_Interface'Class;
       I        : Gcode_No_Value
-      --  When providing no value a listing of modules with savable settings will be emitted.
+      --  Flag with no value (`M500 I`) that requests a list of modules with savable settings.
       )
    with Annotate => (Prunt_Config, Gcode_Command, "M500");
-   --  List modules with savable settings.
+   --  Print the names of all modules that support saving runtime G-code settings to the log.
    --
-   --  This command is not present in Marlin.
+   --  Use any listed name with `M500 I"<name>"` to save only that module's settings.
+   --
+   --  Marlin differences: This variant is specific to Prunt and is not present in Marlin.
 
    protected type Module_Instance is new My_Modules.Module_Instance and Config_Saver with
       overriding

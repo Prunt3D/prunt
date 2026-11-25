@@ -138,53 +138,52 @@ package Prunt.Default_Modules.TMC2240_Drivers is
 private
 
    type User_Config_SpreadCycle_Derived is record
-      --  This option automatically calculates the optimal settings for the SpreadCycle chopper, which is a feature of
-      --  Trinamic drivers that provides smooth and quiet motor operation. This is the recommended mode for most users
-      --  when the phase inductance and resistance are known, these parameters may be found in your stepper motor's
-      --  datasheet. If these parameters can not be found then the default parameters in the 'Manual' mode may be used.
+      --  Automatically calculate optimal **SpreadCycle** chopper timings from your supply voltage and stepper motor's
+      --  datasheet values.
+      --
+      --  **Recommended** whenever you know your motor's phase inductance and resistance. If you don't have a
+      --  datasheet, switch to `Manual` and leave the default values.
 
       Input_Voltage : Voltage range 6.5 * volt .. 40.0 * volt := 24.0 * volt;
-      --  This is the voltage supplied to the stepper motor driver, not the voltage rating of the stepper motor itself.
-      --  It's crucial that this value is accurate. At startup, Prunt will measure the actual driver voltage and if it
-      --  differs from this setting by more than 10%, it will generate an error.
+      --  Power supply voltage feeding the motor driver (typically `12 V` or `24 V`—not the motor's rated voltage).
+      --
+      --  At startup, Prunt measures the actual driver supply voltage and stops with an error if it differs from this
+      --  setting by more than 10%.
 
       Phase_Inductance : Inductance range 0.000_000_1 * millihenry .. 1_000_000.0 * millihenry :=
         0.000_000_1 * millihenry;
-      --  This is the inductance of each of the motor's coils. You can find this value in your stepper motor's
-      --  datasheet. Make sure to check that the units in the datasheet are the same as the units here.
+      --  Inductance per coil from your stepper motor's datasheet, in millihenries (`mH`). Double-check the datasheet
+      --  units before entering this value.
 
       Phase_Resistance : Resistance range 0.000_000_1 * ohm .. 1_000_000.0 * ohm := 0.000_000_1 * ohm;
-      --  This is the resistance of each of the motor's coils. You can find this value in your stepper motor's
-      --  datasheet.
+      --  DC resistance per coil from your stepper motor's datasheet, in ohms (`Ω`).
    end record
    with Annotate => (Prunt_Config, User_Config);
 
    type User_Config_SpreadCycle_Manual is record
-      --  This section allows for manual configuration of the SpreadCycle chopper. These settings should only be
-      --  adjusted by advanced users who are familiar with Trinamic driver tuning and have access to an oscilloscope to
-      --  monitor the motor's current waveform. Incorrectly configured settings can lead to poor motor performance,
-      --  excessive noise, and overheating. For most users, the 'Derived' mode is strongly recommended. If the
-      --  parameters for the 'Derived' mode can not be found then the default values specified below may be used.
+      --  Set **SpreadCycle** hysteresis parameters manually.
+      --
+      --  **For most users:** Use `Derived` mode if you have your motor's datasheet, or keep the defaults below if you
+      --  don't. Manual tuning requires an oscilloscope and familiarity with the TMC2240 datasheet; poor values can
+      --  cause noisy motion, lost steps, or overheating.
+
+      --  TODO: Add a SpreadCycle coil-current waveform diagram showing HSTRT, HEND, TOFF, and TBL phases.
 
       HSTRT : User_Config_Integer range 1 .. 8 := 6;
-      --  This setting determines the start of the hysteresis for the SpreadCycle chopper. Refer to the
-      --  TMC2240 datasheet for a detailed explanation. The value here is the resultant value (1 to 8),
-      --  not the raw register value. The default is 6.
+      --  SpreadCycle hysteresis start value (`1` to `8`; default `6`). Enter the effective hysteresis value directly,
+      --  not the raw register encoding. See the TMC2240 datasheet for tuning details.
 
       HEND : User_Config_Integer range -3 .. 12 := -1;
-      --  This setting determines the end of the hysteresis for the SpreadCycle chopper. Refer to the TMC2240 datasheet
-      --  for a detailed explanation. The value here is the resultant value (-3 to 12), not the raw register value. The
-      --  default is -1.
+      --  SpreadCycle hysteresis end / offset value (`-3` to `12`; default `-1`). Enter the effective value directly,
+      --  not the raw register encoding. See the TMC2240 datasheet for tuning details.
    end record
    with Annotate => (Prunt_Config, User_Config);
 
    type User_Config_SpreadCycle_Kind is (Derived, Manual);
 
    type User_Config_SpreadCycle (Kind : User_Config_SpreadCycle_Kind := Derived) is record
-      --  This section allows you to choose between automatically calculated ('Derived') or manually configured
-      --  SpreadCycle settings. For the vast majority of users, 'Derived' is the best choice. Only select 'Manual' if
-      --  you are familiar with the tuning process for TMC2240 stepper drivers or if the parameters required for the
-      --  'Derived' mode can not be found.
+      --  Choose whether Prunt calculates SpreadCycle chopper timings automatically (**Derived**, recommended when
+      --  motor coil inductance and resistance are known) or uses **Manual** values.
 
       case Kind is
          when Derived =>
@@ -197,37 +196,33 @@ private
    with Annotate => (Prunt_Config, User_Config);
 
    type User_Config_Constant_Off_Time is record
-      --  This option allows for configuration of the Constant Off-Time chopper mode. There is no automatic tuning for
-      --  these parameters. It is strongly recommended to use the SpreadCycle chopper unless you have a specific reason
-      --  to use this mode.
+      --  Configure the legacy **Constant Off-Time** chopper mode (advanced).
+      --
+      --  There is no automatic tuning for this mode. Use **SpreadCycle** unless you have a specific reason to prefer
+      --  constant off-time chopping.
 
       DISFDCC : Boolean := False;
-      --  This setting disables the use of the current comparator to terminate the fast decay cycle. When enabled, the
-      --  fast decay cycle will end early if the negative current exceeds the previous positive current value. Refer to
-      --  the TMC2240 datasheet for more details.
+      --  Disable current-comparator termination of the fast-decay cycle (advanced). Leave disabled unless tuning with
+      --  the TMC2240 datasheet.
 
       OFFSET : User_Config_Integer range -3 .. 12 := -1;
-      --  This setting adjusts the sine wave offset. Refer to the TMC2240 datasheet for a detailed explanation. The
-      --  value here is the resultant value (-3 to 12), not the raw register value.
+      --  Sine-wave current offset (`-3` to `12`; default `-1`). Enter the effective value directly, not the raw
+      --  register encoding. See the TMC2240 datasheet for details.
 
       TFD : User_Config_Integer range 0 .. 15 := 5;
-      --  This setting controls the fast decay time. It sets both the FD3 and HSTRT_TFD210 bits in the CHOPCONF
-      --  register. Refer to the TMC2240 datasheet for more details.
+      --  Fast-decay time setting (`0` to `15`; default `5`), written to `FD3` and `HSTRT_TFD210` in `CHOPCONF`. See
+      --  the TMC2240 datasheet for details.
    end record
    with Annotate => (Prunt_Config, User_Config);
 
    type User_Config_CHM_Kind is (SpreadCycle, Constant_Off_Time);
 
    type User_Config_CHM (Kind : User_Config_CHM_Kind := SpreadCycle) is record
-      --  This setting selects the chopper mode for the stepper motor driver. The chopper is responsible for
-      --  controlling the current to the motor coils, which in turn affects the motor's performance, noise level, and
-      --  heat generation.
+      --  Choose the chopper mode that regulates coil current when **StealthChop2** is disabled or when motor speed
+      --  exceeds `TPWMTHRS` (unless overridden at high speed by `VHIGHCHM` above `THIGH`).
       --
-      --  SpreadCycle is the recommended mode for most applications. Constant Off-Time is a more traditional chopper
-      --  mode that may be useful in some specific situations, but it generally worse than SpreadCycle.
-      --
-      --  This setting is used when StealthChop2 is disabled, or when the motor's velocity exceeds the TPWMTHRS limit
-      --  for StealthChop2. The VHIGHCHM setting can also override this when the velocity exceeds the VHIGH limit.
+      --  **SpreadCycle** is recommended for almost all 3D printers: it delivers strong torque with smooth, low-noise
+      --  operation. **Constant Off-Time** is an older mode that generally performs worse.
 
       case Kind is
          when SpreadCycle =>
@@ -240,83 +235,88 @@ private
    with Annotate => (Prunt_Config, User_Config);
 
    type User_Config_StealthChop2_Enabled is record
-      --  This section contains the settings for StealthChop2. For most users, the settings, aside from TPWMTHRS,
-      --  should always be set to the default values with auto-tuning enabled.
+      --  Fine-tuning settings for **StealthChop2**. For almost all printers, only `TPWMTHRS` needs adjustment; leave
+      --  the remaining settings at their defaults with auto-tuning enabled.
 
       TPWMTHRS : Velocity range 0.0 * mm / s .. 1.0E100 * mm / s := 1.0E100 * mm / s;
-      --  This is the velocity threshold at which the driver will switch from StealthChop2 to the chopper mode selected
-      --  in the CHM section (usually SpreadCycle). This allows for quiet operation at low speeds and high-torque
-      --  operation at high speeds. The default value of 1E100 will cause StealthChop2 to always be active.
+      --  Speed threshold where the driver switches from quiet **StealthChop2** to the chopper mode chosen under `CHM`
+      --  (usually **SpreadCycle**) for higher torque at speed.
       --
-      --  While this motor's StallGuard4 output is the homing detector, this threshold is ignored and StealthChop2
-      --  stays active at every velocity, as StallGuard4 only works in StealthChop2.
+      --  The default (`1E100`) keeps StealthChop2 active at all speeds. Set to `0` if you want SpreadCycle during
+      --  normal printing while keeping StealthChop2 enabled for StallGuard4 homing (during StallGuard4 homing, this
+      --  threshold is ignored so StealthChop2 always stays active).
+
+      --  TODO: Add a velocity-band diagram showing how motor speed crosses TPWMTHRS (StealthChop2 -> CHM) and THIGH
+      --  (enabling VHIGHFS / VHIGHCHM), and noting how StallGuard2/4 homing temporarily overrides these bands.
 
       PWM_OFS : TMC_Types.Unsigned_8 := 29;
-      --  This setting defines the fixed part of the maximum PWM amplitude in StealthChop2. It's generally recommended
-      --  to leave this at the default value of 29 and enable PWM_AUTOSCALE to allow the driver to automatically tune
-      --  this value.
+      --  Fixed starting amplitude for StealthChop2 PWM (`0–255`; default `29`). Leave at `29` with `PWM AUTOSCALE`
+      --  enabled so the driver tunes this automatically.
 
       PWM_GRAD : TMC_Types.Unsigned_8 := 0;
-      --  This setting defines the velocity-dependent part of the maximum PWM amplitude in StealthChop2. It's
-      --  recommended to leave this at the default value of 0 and enable PWM_AUTOGRAD to allow the driver to
-      --  automatically tune this value.
+      --  Velocity-dependent StealthChop2 PWM amplitude (`0–255`; default `0`). Leave at `0` with `PWM AUTOGRAD`
+      --  enabled so the driver tunes this automatically.
 
       PWM_FREQ : TMC_Types.TMC2240.PWM_Freq_Type := Freq_683;
-      --  This setting determines the PWM frequency for StealthChop2. The duration is measured in half TMC clock cycles
-      --  (a half cycle is typically 40ns). A value of 683, resulting in a frequency of approximately 36kHz, is a good
-      --  starting point for most motors.
+      --  StealthChop2 PWM carrier frequency, expressed in half TMC clock cycles (about `40 ns` each). The default
+      --  `Freq 683` (~36 kHz, safely above human hearing) works well for most motors.
 
       PWM_AUTOSCALE : Boolean := True;
-      --  This enables automatic tuning of the PWM_OFS value. It is highly recommended to keep this enabled, as
-      --  disabling it cause current limits to not be correctly applied, potentially resulting in destruction of the
-      --  motor.
+      --  Automatically tune `PWM OFS` to maintain the configured motor current. **Keep enabled:** disabling this
+      --  prevents proper current limiting and can overheat or damage the motor or driver.
 
       PWM_AUTOGRAD : Boolean := True;
-      --  This enables automatic tuning of the PWM_GRAD value. It is highly recommended to keep this enabled, as
-      --  disabling it cause current limits to not be correctly applied, potentially resulting in destruction of the
-      --  motor.
+      --  Automatically tune `PWM GRAD` as speed changes. **Keep enabled:** disabling this prevents proper current
+      --  limiting and can overheat or damage the motor or driver.
 
       FREEWHEEL : TMC_Types.TMC2240.Freewheel_Type := Normal;
-      --  This setting determines the behavior of the motor coils when the motor is at a standstill and the hold
-      --  current (IHOLD) is set to 0. Refer to the TMC2240 datasheet for a detailed explanation of the different
-      --  freewheeling options. This setting is not relevant for most users.
+      --  Coil behaviour at standstill when hold current (`IHOLD`) is zero (advanced). Leave at `Normal` for standard
+      --  operation; see the TMC2240 datasheet for freewheeling and passive-braking modes.
 
       PWM_MEAS_SD_ENABLE : Boolean := False;
-      --  This setting enables the use of the slow decay phase on the low side of the H-bridge to measure the motor
-      --  current while in StealthChop2 mode.
+      --  Measure coil current during the low-side slow-decay phase in StealthChop2 (advanced). Leave disabled unless
+      --  specifically required by your motor setup.
 
       PWM_DIS_REG_STST : Boolean := False;
-      --  This setting disables StealthChop2 current regulation when the motor is at a standstill, instead the duty
-      --  cycle is reduced to a very low value.
+      --  Disable active StealthChop2 current regulation at standstill and drop to a minimal duty cycle (advanced).
+      --  Leave disabled for normal holding torque.
 
       PWM_REG : TMC_Types.Unsigned_4 := 4;
-      --  This setting controls the rate of change for the automatic PWM amplitude scaling in StealthChop2. The value
-      --  is measured in half increments, so a value of 4 corresponds to 2 increments per half wave.
+      --  How quickly automatic StealthChop2 PWM scaling adapts, in half-increments per half wave (`4` = 2 increments;
+      --  default `4`). Leave at default unless tuning with the TMC2240 datasheet.
 
       PWM_LIM : TMC_Types.Unsigned_4 := 12;
-      --  This setting limits the amplitude of the automatic PWM scaling when the driver switches from SpreadCycle to
-      --  StealthChop2. It limits the upper 4 bits of the PWM value.
+      --  Amplitude limit for StealthChop2 auto-scaling right after switching back from SpreadCycle (upper 4 bits;
+      --  default `12`). Helps avoid an audible jerk at the `TPWMTHRS` transition.
 
       MULTISTEP_FILT : Boolean := False;
-      --  This is a filtering feature for StealthChop2 with an undocumented implementation. On official Prunt hardware,
-      --  the generated step signals have extremely low jitter, so this filtering is not necessary and should be left
-      --  disabled.
+      --  Undocumented step-rate filter for StealthChop2. Prunt generates ultra-low-jitter step pulses, so this is
+      --  unnecessary and should be left disabled.
    end record
    with Annotate => (Prunt_Config, User_Config);
 
    type User_Config_StealthChop2_Kind is (Disabled, Enabled);
 
    type User_Config_StealthChop2 (Kind : User_Config_StealthChop2_Kind := Disabled) is record
-      --  This section allows you to enable or disable StealthChop2 for this driver. StealthChop2 is a feature of
-      --  TMC2240 stepper drivers that allows for extremely quiet stepper motor operation, especially at low speeds.
-      --  While it can make your printer nearly silent, it may also have less torque than SpreadCycle, especially at
-      --  higher speeds.
+      --  Enable **StealthChop2** for whisper-quiet stepper operation at low and moderate speeds.
       --
-      --  StealthChop2 must be enabled to use this motor for StallGuard4 homing. To use SpreadCycle for normal motion
-      --  while still using StallGuard4 for homing, enable StealthChop2 and lower TPWMTHRS.
+      --  StealthChop2 can produce slightly less peak torque than SpreadCycle at high speeds. You can combine both by
+      --  enabling StealthChop2 and lowering `TPWMTHRS` so the driver switches to SpreadCycle above a chosen speed.
+      --
+      --  **Sensorless homing note:** StealthChop2 must be enabled here if you use **StallGuard4** homing on this
+      --  motor (you can set `TPWMTHRS` to `0` if you still want SpreadCycle during normal moves).
+      --
+      --  StallGuard4 readings are only reliable once the driver has tuned StealthChop2 to the motor (`PWM AUTOSCALE`
+      --  and `PWM AUTOGRAD`). After power-up the tuning starts again from `PWM OFS` and `PWM GRAD`, and it needs up to
+      --  a few hundred full steps of StealthChop2 motion at a medium speed. If `TPWMTHRS` keeps normal moves out of
+      --  StealthChop2, for example at `0`, the first homing approach after power-up is where this happens, and a short
+      --  approach can reach the end before StallGuard4 is reliable. Start homing far enough from the end, or set `PWM
+      --  OFS` and `PWM GRAD` to the values the driver tunes for this motor (`PWM_OFS_AUTO` and `PWM_GRAD_AUTO` in the
+      --  TMC2240 datasheet) so that tuning starts close to them.
 
       case Kind is
          when Disabled =>
+            --  Always use the chopper mode selected in `CHM` (typically SpreadCycle).
             null;
 
          when Enabled =>
@@ -327,90 +327,94 @@ private
 
    type User_Config_TMC2240 is record
       Run_Current : Current range 0.125 * amp .. 3.0 * amp := 0.125 * amp;
-      --  This is the peak current that will be supplied to each coil of the stepper motor. Consult your stepper
-      --  motor's datasheet for the recommended current rating. Prunt will automatically select the smallest suitable
-      --  current range on the driver and use the GLOBALSCALER register to fine-tune the current.
+      --  Peak current (in amps) supplied to each motor coil. Check your stepper motor's datasheet and start slightly
+      --  below its rated peak current to keep the motor cool.
+      --
+      --  Note that some datasheets list **RMS** current instead of peak current (`peak ≈ RMS × 1.414`). Prunt
+      --  automatically chooses the best hardware current range and `GLOBALSCALER` value.
 
       IHOLD : Dimensionless range 0.03125 .. 1.0 := 1.0;
-      --  This setting determines the percentage of the run current that is used when the motor is not moving. A value
-      --  of 1.0 corresponds to 100% of the run current, while a value of 0.0 corresponds to 0%. The value has a
-      --  resolution of 1/32, but any value may be enetered here as it is automatically rounded.
+      --  Fraction of `Run Current` used to hold the motor still when idle (`1.0` = 100%, `0.5` = 50%). Lowering hold
+      --  current reduces motor heat when stationary, though keeping `1.0` can improve position accuracy on heavy axes.
+      --  Values are rounded down to a multiple of `1/32` automatically.
 
       IRUN : Dimensionless range 0.03125 .. 1.0 := 1.0;
-      --  This setting determines the percentage of the run current that is used when the motor is moving.  A value of
-      --  1.0 corresponds to 100% of the run current, while a value of 0.0 corresponds to 0%.  The value has a
-      --  resolution of 1/32, but any value may be enetered here as it is automatically rounded.
+      --  Fraction of `Run Current` used while the motor is moving (`1.0` = 100%). Usually left at `1.0` so `Run
+      --  Current` directly reflects your running current. Values are rounded down to a multiple of `1/32`
+      --  automatically.
 
       IRUN_During_Homing : Dimensionless range 0.03125 .. 1.0 := 1.0;
-      --  This setting allows you to specify a different IRUN value to be used during homing moves. This can be useful
-      --  for sensorless homing, where a lower current may be needed to reliably detect a stall. The value has a
-      --  resolution of 1/32, but any value may be enetered here as it is automatically rounded.
+      --  Fraction of `Run Current` used temporarily while this motor's StallGuard output is acting as the homing
+      --  detector (`1.0` = 100%, rounded down to a multiple of `1/32`).
       --
-      --  This value is only applied while this motor's StallGuard output is the homing detector.
+      --  Lowering this (for example, to `0.5–0.7`) softens endstop impact and often makes sensorless stall detection
+      --  more reliable. Ignored for physical endstop homing.
+      --
+      --  Must not be higher than `IRUN`, even on a motor that never homes with StallGuard, so lower this together with
+      --  `IRUN`.
 
       IHOLDDELAY : Time range 0.0 * ms .. 315.0 * ms := 315.0 * ms;
-      --  This is the time it takes for the driver to reduce the current from the run level to the hold level after the
-      --  stepper driver detects the motor has stopped (see FAST_STANDSTILL below) and after TPOWERDOWN (specified
-      --  below). The resolution of this setting is 21ms, but any value may be enetered here as it is automatically
-      --  rounded.
+      --  Ramp-down duration from running current (`IRUN`) to holding current (`IHOLD`) once the motor has been idle
+      --  for `TPOWERDOWN` after standstill detection. Smooth ramp-down avoids an audible clunk when current drops.
+      --  Rounded to `21 ms` steps automatically.
 
       IRUNDELAY : Time range 0.0 * ms .. 0.615 * ms := 0.0 * ms;
-      --  This is the time it takes for the driver to increase the current from the hold level to the run level when
-      --  the motor starts moving again. The resolution of this setting is 0.041ms, but any value may be enetered here
-      --  as it is automatically rounded.
+      --  Ramp-up duration from holding current (`IHOLD`) back to running current (`IRUN`) when motion resumes.
+      --  Rounded to `0.041 ms` steps automatically.
 
       TPOWERDOWN : Time range 0.0 * ms .. 5355.0 * ms := 5_355.0 * ms;
-      --  This is the delay after the motor stops before the driver begins to reduce the current to the hold level (as
-      --  defined by IHOLD). A minimum value of 42ms is required for the automatic tuning of StealthChop2 to work
-      --  correctly. The resolution of this setting is 21ms, but any value may be enetered here as it is automatically
-      --  rounded.
+      --  Delay after the motor stops moving before the driver starts reducing current from `IRUN` to `IHOLD`.
+      --
+      --  Keep this at `42 ms` or higher when using StealthChop2 so automatic tuning has time to run at standstill.
+      --  Rounded to `21 ms` steps automatically.
+
+      --  TODO: Add an interactive current-vs-time timeline diagram illustrating FAST_STANDSTILL, TPOWERDOWN,
+      --  IHOLDDELAY, IHOLD, IRUNDELAY, and IRUN as a motor stops and starts moving.
 
       THIGH : Velocity range 0.0 * mm / s .. 1.0E100 * mm / s := 1.0E100 * mm / s;
-      --  This velocity threshold is used to switch the driver into a high-velocity mode controlled by VHIGHFS and
-      --  VHIGHCHM. It also serves as an upper velocity limit for features CoolStep and StealthChop2, if they are
-      --  enabled.
+      --  High-speed threshold above which StealthChop2 and CoolStep turn off and optional high-speed modes
+      --  (`VHIGHFS`, `VHIGHCHM`) activate. The default (`1E100`) disables this threshold.
       --
-      --  This threshold is ignored while this motor's StallGuard output is the homing detector, as the high-velocity
-      --  mode would disable stall detection.
+      --  Ignored while this motor's StallGuard output is used for homing so stall detection remains active.
 
       SLOPE_CONTROL : TMC_Types.TMC2240.Slope_Control_Type := Slope_400V_Per_us;
-      --  This setting controls the slew rate of the driver's output. A higher slew rate can reduce power dissipation,
-      --  but may also increase electromagnetic interference (EMI). 400V/us is usually a good setting.
+      --  Output transistor switching speed (slew rate). Faster slopes reduce driver heat slightly, while slower
+      --  slopes reduce electrical noise (EMI). `400 V/µs` is a good default for most boards.
 
       TOFF : TMC_Types.TMC2240.TOFF_Type := Off_120;
-      --  This setting determines the duration of the slow decay (off-time) phase of the chopper cycle, measured in TMC
-      --  clock cycles (typically 80ns). A value of 120, combined with a TBL setting of 36, is a good starting point
-      --  that results in a theoretical maximum chopper frequency of around 40kHz.
+      --  Chopper slow-decay off-time in TMC clock cycles (~80 ns each; advanced). The default `Off 120` paired with
+      --  `Blank 36` gives a maximum chopper frequency around 40 kHz and works well for most motors.
 
       TBL : TMC_Types.TMC2240.TBL_Type := Blank_36;
-      --  This setting determines the blanking time for the current sense comparators, measured in TMC clock cycles
-      --  (typically 80ns).
+      --  Current-comparator blanking time in TMC clock cycles (~80 ns each; advanced). Filters switching spikes right
+      --  after MOSFET turn-on. Leave at `Blank 36` unless tuning with the TMC2240 datasheet.
 
       VHIGHFS : Boolean := False;
-      --  When this setting is enabled, the driver will switch to full-step mode (disabling microstepping) when the
-      --  velocity exceeds the THIGH threshold.
+      --  Switch from microstepping to full-step mode when speed exceeds `THIGH` (advanced). Usually left disabled.
 
       VHIGHCHM : Boolean := False;
-      --  When this setting is enabled, the driver will switch to the constant off-time chopper mode, set TFD to 0, and
-      --  approximately double the TOFF time when the velocity exceeds the THIGH threshold.
+      --  Switch to constant off-time chopper mode (with `TFD = 0` and doubled `TOFF`) when speed exceeds `THIGH`
+      --  (advanced). Usually left disabled.
 
       TPFD : TMC_Types.Unsigned_4 := 4;
-      --  This setting determines the duration of the passive fast decay phase after a change in the bridge polarity.
-      --  The duration, in TMC clock cycles (typically 80ns), is 128 multiplied by this value.
+      --  Passive fast-decay duration after a coil polarity reversal, equal to `128 × TPFD` TMC clock cycles (~80 ns
+      --  each; default `4`). Helps damp mid-band motor resonance. Leave at default unless tuning with the datasheet.
 
       MRES : TMC_Types.TMC2240.Microstep_Resolution_Type := MS_256;
-      --  This setting determines the microstep resolution for the driver. Higher microstep resolutions result in
-      --  smoother and quieter motor operation, but can limit the maximum achievable speed. 256 microsteps is the
-      --  highest resolution available.
+      --  Microstepping resolution of the driver (from full steps up to `256` microsteps per full step).
+      --
+      --  Higher microstepping gives smoother, quieter motion, while lower microstepping may be needed if your board's
+      --  step rate limits your top speed. `MS 256` is the recommended default on Prunt hardware.
 
       FAST_STANDSTILL : Boolean := False;
-      --  When enabled, the driver will wait for a shorter period of time (2^18 TMC clock cycles, typically 21ms) after
-      --  the last step signal before it begins to detect a standstill. When disabled, the wait time is 2^20 cycles
-      --  (typically 84ms).
+      --  Shorten the time the driver waits after the last step pulse before declaring the motor stationary: ~21 ms
+      --  when enabled (`2^18` clocks) instead of ~84 ms when disabled (`2^20` clocks).
 
       CHM : User_Config_CHM := (others => <>);
+      --  Chopper mode and tuning used when StealthChop2 is off or exceeded (`SpreadCycle` recommended).
 
       StealthChop2 : User_Config_StealthChop2 := (others => <>);
+      --  Quiet low-speed motor drive mode (also required for StallGuard4 sensorless homing).
    end record
    with Annotate => (Prunt_Config, User_Config);
 
@@ -527,183 +531,285 @@ private
    procedure Report_TMC_Debug
      (Planner : Planner_Interface'Class;
       I       : Gcode_Optional_No_Value;
+      --  Planned: re-initialize driver registers.
       X       : Gcode_Optional_No_Value;
+      --  Planned: include X-axis motors.
       Y       : Gcode_Optional_No_Value;
+      --  Planned: include Y-axis motors.
       Z       : Gcode_Optional_No_Value;
+      --  Planned: include Z-axis motors.
       E       : Gcode_Optional_No_Value;
+      --  Planned: include E-axis motors.
       V       : Gcode_Optional_No_Value;
+      --  Planned: include raw register dumps.
       S       : Gcode_Optional_Integer;
-      P       : Gcode_Optional_Integer)
+      --  Planned: enable (`S1`) or disable (`S0`) continuous debug output.
+      P       : Gcode_Optional_Integer
+      --  Planned: interval in milliseconds for continuous debug output.
+      )
    with Annotate => (Prunt_Config, Gcode_Command, "M122");
-   --  Report TMC diagnostics to the logger.
+   --  Not yet implemented. Currently prints a notice to the log without querying the drivers. Check live TMC2240
+   --  status on the Status page instead.
 
    procedure Report_TMC_Debug
      (Planner : Planner_Interface'Class;
       I       : Gcode_Optional_No_Value;
+      --  Planned: re-initialize the selected driver.
       N       : Gcode_Arguments.Argument_Integer;
-      --  Motor index selector.
+      --  Numeric motor index selector.
       V       : Gcode_Optional_No_Value;
+      --  Planned: include raw register dumps.
       S       : Gcode_Optional_Integer;
-      P       : Gcode_Optional_Integer)
+      --  Planned: enable (`S1`) or disable (`S0`) continuous debug output.
+      P       : Gcode_Optional_Integer
+      --  Planned: interval in milliseconds for continuous debug output.
+      )
    with Annotate => (Prunt_Config, Gcode_Command, "M122");
-   --  Report TMC diagnostics for a selected motor index.
+   --  Not yet implemented. Currently prints a notice to the log without querying the drivers. Check live TMC2240
+   --  status on the Status page instead.
 
    procedure Report_TMC_Debug
      (Planner : Planner_Interface'Class;
       I       : Gcode_Optional_No_Value;
+      --  Planned: re-initialize the selected driver.
       N       : Virtual_String;
-      --  Motor name selector.
+      --  Quoted motor name selector.
       V       : Gcode_Optional_No_Value;
+      --  Planned: include raw register dumps.
       S       : Gcode_Optional_Integer;
-      P       : Gcode_Optional_Integer)
+      --  Planned: enable (`S1`) or disable (`S0`) continuous debug output.
+      P       : Gcode_Optional_Integer
+      --  Planned: interval in milliseconds for continuous debug output.
+      )
    with Annotate => (Prunt_Config, Gcode_Command, "M122");
-   --  Report TMC diagnostics for a selected motor name.
+   --  Not yet implemented. Currently prints a notice to the log without querying the drivers. Check live TMC2240
+   --  status on the Status page instead.
 
    procedure Set_TMC_Stepping_Mode
      (Planner : Planner_Interface'Class;
       S       : Gcode_Optional_Integer;
+      --  Planned: `S1` for StealthChop2, `S0` for SpreadCycle.
       X       : Gcode_Optional_No_Value;
+      --  Planned: apply to X-axis motors.
       Y       : Gcode_Optional_No_Value;
+      --  Planned: apply to Y-axis motors.
       Z       : Gcode_Optional_No_Value;
+      --  Planned: apply to Z-axis motors.
       E       : Gcode_Optional_No_Value;
+      --  Planned: apply to E-axis motors.
       I       : Gcode_Optional_Integer;
-      T       : Gcode_Optional_Integer)
+      --  Planned: stepper index for multi-motor axes.
+      T       : Gcode_Optional_Integer
+      --  Planned: extruder index.
+      )
    with Annotate => (Prunt_Config, Gcode_Command, "M569");
-   --  Toggle TMC stepping mode.
+   --  Not yet implemented (raises an error if executed). Configure StealthChop2 and SpreadCycle under Configuration >
+   --  Motors & drivers instead.
 
    procedure Set_TMC_Stepping_Mode
      (Planner : Planner_Interface'Class;
       S       : Gcode_Optional_Integer;
+      --  Planned: `S1` for StealthChop2, `S0` for SpreadCycle.
       N       : Gcode_Arguments.Argument_Integer
-      --  Motor index selector.
+      --  Numeric motor index selector.
       )
    with Annotate => (Prunt_Config, Gcode_Command, "M569");
-   --  Toggle TMC stepping mode for a selected motor index.
+   --  Not yet implemented (raises an error if executed). Configure StealthChop2 and SpreadCycle under Configuration >
+   --  Motors & drivers instead.
 
    procedure Set_TMC_Stepping_Mode
      (Planner : Planner_Interface'Class;
       S       : Gcode_Optional_Integer;
+      --  Planned: `S1` for StealthChop2, `S0` for SpreadCycle.
       N       : Virtual_String
-      --  Motor name selector.
+      --  Quoted motor name selector.
       )
    with Annotate => (Prunt_Config, Gcode_Command, "M569");
-   --  Toggle TMC stepping mode for a selected motor name.
+   --  Not yet implemented (raises an error if executed). Configure StealthChop2 and SpreadCycle under Configuration >
+   --  Motors & drivers instead.
 
    procedure Set_TMC_Current
      (Planner : Planner_Interface'Class;
       E       : Gcode_Optional_Integer;
+      --  Planned: E-axis motor current.
       I       : Gcode_Optional_Integer;
+      --  Planned: stepper index for multi-motor axes.
       T       : Gcode_Optional_Integer;
+      --  Planned: extruder index.
       X       : Gcode_Optional_Integer;
+      --  Planned: X-axis motor current.
       Y       : Gcode_Optional_Integer;
-      Z       : Gcode_Optional_Integer)
+      --  Planned: Y-axis motor current.
+      Z       : Gcode_Optional_Integer
+      --  Planned: Z-axis motor current.
+      )
    with Annotate => (Prunt_Config, Gcode_Command, "M906");
-   --  Set TMC current values.
+   --  Not yet implemented (raises an error if executed). Set motor currents under Configuration > Motors & drivers
+   --  instead.
 
    procedure Report_TMC_OT_Prewarn (Planner : Planner_Interface'Class)
    with Annotate => (Prunt_Config, Gcode_Command, "M911");
-   --  Report TMC overtemperature prewarn state to the logger.
+   --  Not yet implemented. Currently prints a notice to the log without querying overtemperature prewarn flags. Check
+   --  driver status on the Status page instead.
 
    procedure Clear_TMC_OT_Prewarn
      (Planner : Planner_Interface'Class;
       I       : Gcode_Optional_Integer;
+      --  Planned: stepper index for multi-motor axes.
       X       : Gcode_Optional_No_Value;
+      --  Planned: clear X-axis motors.
       Y       : Gcode_Optional_No_Value;
+      --  Planned: clear Y-axis motors.
       Z       : Gcode_Optional_No_Value;
-      E       : Gcode_Optional_No_Value)
+      --  Planned: clear Z-axis motors.
+      E       : Gcode_Optional_No_Value
+      --  Planned: clear E-axis motors.
+      )
    with Annotate => (Prunt_Config, Gcode_Command, "M912");
-   --  Clear TMC overtemperature prewarn state.
+   --  Not yet implemented (raises an error if executed).
 
    procedure Clear_TMC_OT_Prewarn
      (Planner : Planner_Interface'Class;
       I       : Gcode_Optional_Integer;
+      --  Planned: stepper index.
       N       : Gcode_Arguments.Argument_Integer
-      --  Motor index selector.
+      --  Numeric motor index selector.
       )
    with Annotate => (Prunt_Config, Gcode_Command, "M912");
-   --  Clear TMC overtemperature prewarn state for a selected motor index.
+   --  Not yet implemented (raises an error if executed).
 
    procedure Clear_TMC_OT_Prewarn
      (Planner : Planner_Interface'Class;
       I       : Gcode_Optional_Integer;
+      --  Planned: stepper index.
       N       : Virtual_String
-      --  Motor name selector.
+      --  Quoted motor name selector.
       )
    with Annotate => (Prunt_Config, Gcode_Command, "M912");
-   --  Clear TMC overtemperature prewarn state for a selected motor name.
+   --  Not yet implemented (raises an error if executed).
 
    procedure Set_Hybrid_Threshold
      (Planner : Planner_Interface'Class;
       I       : Gcode_Optional_Integer;
+      --  Planned: stepper index.
       T       : Gcode_Optional_Integer;
+      --  Planned: extruder index.
       X       : Gcode_Optional_Integer;
+      --  Planned: X-axis hybrid threshold speed.
       Y       : Gcode_Optional_Integer;
+      --  Planned: Y-axis hybrid threshold speed.
       Z       : Gcode_Optional_Integer;
+      --  Planned: Z-axis hybrid threshold speed.
       A       : Gcode_Optional_Integer;
+      --  Planned: A-axis parameter (reserved for Marlin compatibility).
       B       : Gcode_Optional_Integer;
+      --  Planned: B-axis parameter (reserved for Marlin compatibility).
       C       : Gcode_Optional_Integer;
+      --  Planned: C-axis parameter (reserved for Marlin compatibility).
       U       : Gcode_Optional_Integer;
+      --  Planned: U-axis parameter (reserved for Marlin compatibility).
       V       : Gcode_Optional_Integer;
+      --  Planned: V-axis parameter (reserved for Marlin compatibility).
       W       : Gcode_Optional_Integer;
-      E       : Gcode_Optional_Integer)
+      --  Planned: W-axis parameter (reserved for Marlin compatibility).
+      E       : Gcode_Optional_Integer
+      --  Planned: E-axis hybrid threshold speed.
+      )
    with Annotate => (Prunt_Config, Gcode_Command, "M913");
-   --  Set TMC hybrid threshold speeds.
+   --  Not yet implemented (raises an error if executed). Set `TPWMTHRS` under Configuration > Motors & drivers
+   --  instead.
 
    procedure Set_TMC_Chopper_Timing
      (Planner : Planner_Interface'Class;
       O       : Gcode_Optional_Integer;
+      --  Planned: off-time (`TOFF`).
       P       : Gcode_Optional_Float;
+      --  Planned: hysteresis end (`HEND`).
       S       : Gcode_Optional_Integer;
+      --  Planned: hysteresis start (`HSTRT`).
       I       : Gcode_Optional_Integer;
+      --  Planned: stepper index.
       T       : Gcode_Optional_Integer;
+      --  Planned: extruder index.
       X       : Gcode_Optional_No_Value;
+      --  Planned: apply to X-axis motors.
       Y       : Gcode_Optional_No_Value;
+      --  Planned: apply to Y-axis motors.
       Z       : Gcode_Optional_No_Value;
+      --  Planned: apply to Z-axis motors.
       A       : Gcode_Optional_No_Value;
+      --  Planned: A-axis flag (reserved for Marlin compatibility).
       B       : Gcode_Optional_No_Value;
+      --  Planned: B-axis flag (reserved for Marlin compatibility).
       C       : Gcode_Optional_No_Value;
+      --  Planned: C-axis flag (reserved for Marlin compatibility).
       U       : Gcode_Optional_No_Value;
+      --  Planned: U-axis flag (reserved for Marlin compatibility).
       V       : Gcode_Optional_No_Value;
-      W       : Gcode_Optional_No_Value)
+      --  Planned: V-axis flag (reserved for Marlin compatibility).
+      W       : Gcode_Optional_No_Value
+      --  Planned: W-axis flag (reserved for Marlin compatibility).
+      )
    with Annotate => (Prunt_Config, Gcode_Command, "M919");
-   --  Set TMC chopper timing values.
+   --  Not yet implemented (raises an error if executed). Configure chopper timings under Configuration > Motors &
+   --  drivers instead.
 
    procedure Set_TMC_Chopper_Timing
      (Planner : Planner_Interface'Class;
       O       : Gcode_Optional_Integer;
+      --  Planned: off-time (`TOFF`).
       P       : Gcode_Optional_Float;
+      --  Planned: hysteresis end (`HEND`).
       S       : Gcode_Optional_Integer;
+      --  Planned: hysteresis start (`HSTRT`).
       N       : Gcode_Arguments.Argument_Integer
-      --  Motor index selector.
+      --  Numeric motor index selector.
       )
    with Annotate => (Prunt_Config, Gcode_Command, "M919");
-   --  Set TMC chopper timing for a selected motor index.
+   --  Not yet implemented (raises an error if executed). Configure chopper timings under Configuration > Motors &
+   --  drivers instead.
 
    procedure Set_TMC_Chopper_Timing
      (Planner : Planner_Interface'Class;
       O       : Gcode_Optional_Integer;
+      --  Planned: off-time (`TOFF`).
       P       : Gcode_Optional_Float;
+      --  Planned: hysteresis end (`HEND`).
       S       : Gcode_Optional_Integer;
+      --  Planned: hysteresis start (`HSTRT`).
       N       : Virtual_String
-      --  Motor name selector.
+      --  Quoted motor name selector.
       )
    with Annotate => (Prunt_Config, Gcode_Command, "M919");
-   --  Set TMC chopper timing for a selected motor name.
+   --  Not yet implemented (raises an error if executed). Configure chopper timings under Configuration > Motors &
+   --  drivers instead.
 
    procedure Set_TMC_Homing_Current
      (Planner : Planner_Interface'Class;
       I       : Gcode_Optional_Integer;
+      --  Planned: stepper index.
       X       : Gcode_Optional_Integer;
+      --  Planned: X-axis homing current.
       Y       : Gcode_Optional_Integer;
+      --  Planned: Y-axis homing current.
       Z       : Gcode_Optional_Integer;
+      --  Planned: Z-axis homing current.
       A       : Gcode_Optional_Integer;
+      --  Planned: A-axis parameter (reserved for Marlin compatibility).
       B       : Gcode_Optional_Integer;
+      --  Planned: B-axis parameter (reserved for Marlin compatibility).
       C       : Gcode_Optional_Integer;
+      --  Planned: C-axis parameter (reserved for Marlin compatibility).
       U       : Gcode_Optional_Integer;
+      --  Planned: U-axis parameter (reserved for Marlin compatibility).
       V       : Gcode_Optional_Integer;
-      W       : Gcode_Optional_Integer)
+      --  Planned: V-axis parameter (reserved for Marlin compatibility).
+      W       : Gcode_Optional_Integer
+      --  Planned: W-axis parameter (reserved for Marlin compatibility).
+      )
    with Annotate => (Prunt_Config, Gcode_Command, "M920");
-   --  Set TMC homing current values.
+   --  Not yet implemented (raises an error if executed). Set `IRUN During Homing` under Configuration > Motors &
+   --  drivers instead.
 
    type Homing_Registers is record
       GCONF      : TMC_Types.TMC2240.GCONF;

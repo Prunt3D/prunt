@@ -61,33 +61,35 @@ private
 
    procedure No_Operation (Planner : Planner_Interface'Class)
    with Annotate => (Prunt_Config, Gcode_Command, "G4");
-   --  Does nothing. This command is provided for compatibility with Marlin g-code.
+   --  Do nothing. Provided for compatibility with Marlin G-code files that emit a bare `G4`.
 
    procedure Dwell_Seconds
      (Planner : Planner_Interface'Class;
       S       : Dimensionless
-      --  Amount of time to dwell in seconds.
+      --  Time to pause in seconds (must be 0 or greater, for example `G4 S2.5`).
       )
    with Annotate => (Prunt_Config, Gcode_Command, "G4");
-   --  Dwell for a specified time in seconds.
+   --  Pause motion for a specified number of seconds.
    --
-   --  Negative times will cause an error to be emitted.
+   --  The printer comes to a complete stop, waits for `S` seconds, and then continues. `S0` stops and resumes
+   --  immediately. Negative values raise an error.
    --
-   --  This command differs from Marlin in that `S` and `P` can not be specified at the same time. In Marlin if both
-   --  `S` and `P` are specified then `P` will be silently ignored, however in Prunt it is an error to specify both.
+   --  Marlin differences: `S` and `P` cannot be combined in the same command. Marlin silently ignores `P` when both
+   --  are given, whereas Prunt reports an error.
 
    procedure Dwell_Milliseconds
      (Planner : Planner_Interface'Class;
       P       : Dimensionless
-      --  Amount of time to dwell in milliseconds.
+      --  Time to pause in milliseconds (must be 0 or greater, for example `G4 P500`).
       )
    with Annotate => (Prunt_Config, Gcode_Command, "G4");
-   --  Dwell for a specified time in milliseconds.
+   --  Pause motion for a specified number of milliseconds.
    --
-   --  Negative times will cause an error to be emitted.
+   --  The printer comes to a complete stop, waits for `P` milliseconds, and then continues. `P0` stops and resumes
+   --  immediately. Negative values raise an error.
    --
-   --  This command differs from Marlin in that `S` and `P` can not be specified at the same time. In Marlin if both
-   --  `S` and `P` are specified then `P` will be silently ignored, however in Prunt it is an error to specify both.
+   --  Marlin differences: `S` and `P` cannot be combined in the same command. Marlin silently ignores `P` when both
+   --  are given, whereas Prunt reports an error.
 
    protected type Module_Instance is new My_Modules.Module_Instance with
       overriding

@@ -155,67 +155,68 @@ package Prunt.Default_Modules.Motor_Drivers is
 private
 
    type User_Config_Motion_Units_Direct_Entry is record
-      --  Use this option if you already know the exact distance the printer's axis moves for each rotation of the
-      --  motor. This is the most straightforward way to configure your steppers, but it requires you to have already
-      --  calculated this value.
+      --  Enter the exact distance the axis moves per full revolution of the motor (similar to "rotation distance" in
+      --  Klipper). Use this if you already know the combined value for your drivetrain or have a custom mechanism.
 
       Distance_Per_Rotation : Length range 1.0E-100 * mm .. 1.0E100 * mm := 1.0E100 * mm;
-      --  This is the linear distance that the axis moves for a single rotation of the motor.
+      --  Linear distance (in mm) the axis or filament moves for one full 360° revolution of the motor shaft.
    end record
    with Annotate => (Prunt_Config, User_Config);
 
    type User_Config_Motion_Units_Lead_Screw is record
-      --  Use this option to calculate the distance per rotation for an axis that is driven by a lead screw.
+      --  Calculate movement distance automatically for a lead-screw driven axis (common on Z axes).
+
+      --  TODO: Add a diagram showing thread pitch vs lead on a single-start and 4-start lead screw, plus gear ratio
+      --  A:B (screw gear teeth : motor gear teeth) with a live calculated mm/rotation preview widget.
 
       Lead : Length range 1.0E-100 * mm .. 1.0E100 * mm := 1.0E100 * mm;
-      --  The lead of a screw is the linear distance the nut travels for one complete revolution of the screw. This is
-      --  often confused with pitch, which is the distance between adjacent threads. For a single-start screw, the lead
-      --  and pitch are the same. However, for multi-start screws, the lead is the pitch multiplied by the number of
-      --  starts. For example, a lead screw with a 2 mm pitch and 4 starts has a lead of 8 mm.
+      --  Distance the nut travels for one complete turn of the lead screw.
+      --
+      --  **Lead vs. pitch:** Pitch is the spacing between adjacent threads, while lead is `pitch × number of starts`.
+      --  For example, a common T8×8 lead screw has a 2 mm pitch and 4 starts, so its lead is `8 mm`.
 
       Gear_Ratio : Dimensionless_Ratio := (1.0, 1.0) with
         Annotate => (Prunt_Config, Min, 1.0E-100),
         Annotate => (Prunt_Config, Max, 1.0E100);
-      --  If there is a gear system between the motor and the lead screw, you need to specify the gear ratio here. The
-      --  format is A:B, where A is the number of teeth on the gear attached to the lead screw, and B is the number of
-      --  teeth on the gear attached to the motor. For a direct-drive system, where the motor is coupled directly to
-      --  the lead screw, the gear ratio is 1:1.
+      --  Gear or belt reduction between the motor and the lead screw, written as `driven : motor` (for example,
+      --  `40:20` if a 20-tooth motor pulley drives a 40-tooth screw pulley). Use `1:1` if the motor is coupled
+      --  directly to the screw.
    end record
    with Annotate => (Prunt_Config, User_Config);
 
    type User_Config_Motion_Units_Gear_With_Circumference is record
-      --  Use this option to calculate the distance per step for an axis driven by a belt and pulley system, where the
-      --  circumference of the pulley is known.
+      --  Calculate movement distance automatically for a roller, extruder drive gear, or pulley when you know its
+      --  effective circumference.
 
       Circumference : Length range 1.0E-100 * mm .. 1.0E100 * mm := 1.0E100 * mm;
-      --  This is the circumference of the pulley that drives the belt attached to the linearly moving part.
+      --  Circumference of the drive gear or pulley (`π × effective diameter`) that moves the belt or filament.
 
       Gear_Ratio : Dimensionless_Ratio := (1.0, 1.0) with
         Annotate => (Prunt_Config, Min, 1.0E-100),
         Annotate => (Prunt_Config, Max, 1.0E100);
-      --  If there is a gear system between the motor and the pulley, specify the gear ratio here. The format is A:B,
-      --  where A is the number of teeth on the gear attached to the pulley, and B is the number of teeth on the gear
-      --  attached to the motor. For a direct-drive system, the gear ratio is 1:1.
+      --  Gear reduction between the motor and the drive gear/pulley, written as `driven : motor` (for example, `50:10`
+      --  for a 5:1 geared extruder). Use `1:1` for direct drive.
    end record
    with Annotate => (Prunt_Config, User_Config);
 
    type User_Config_Motion_Units_Gear_With_Tooth_Count_And_Pitch is record
-      --  Use this option to calculate the distance per rotation for an axis driven by a belt and pulley system, using
-      --  the pulley's tooth count and the belt's pitch.
+      --  Calculate movement distance automatically for a belt-and-pulley axis from the pulley's tooth count and the
+      --  belt's tooth pitch (common on X and Y axes).
+
+      --  TODO: Add a diagram illustrating pulley tooth count, belt tooth pitch (e.g. 2 mm GT2), and gear ratio A:B,
+      --  with a live calculated mm/rotation preview widget.
 
       Tooth_Count : Dimensionless range 1.0E-100 .. 1.0E100 := 1.0E100;
-      --  This is the number of teeth on the pulley that drives the belt attached to the linearly moving part.
+      --  Number of teeth on the pulley that drives the belt (typically `16` or `20` on 3D printers).
 
       Tooth_Pitch : Length range 1.0E-100 * mm .. 1.0E100 * mm := 1.0E100 * mm;
-      --  This is the distance between the centres of two adjacent teeth on the belt. Common belt pitches in 3D
-      --  printers are 2mm (for GT2 belts) and 3mm (for GT3 belts).
+      --  Centre-to-centre distance between adjacent teeth on the belt (`2 mm` for GT2 belts, `3 mm` for GT3 belts).
 
       Gear_Ratio : Dimensionless_Ratio := (1.0, 1.0) with
         Annotate => (Prunt_Config, Min, 1.0E-100),
         Annotate => (Prunt_Config, Max, 1.0E100);
-      --  If there is a gear system between the motor and the pulley, specify the gear ratio here. The format is A:B,
-      --  where A is the number of teeth on the gear attached to the pulley, and B is the number of teeth on the gear
-      --  attached to the motor. For a direct-drive system, the gear ratio is 1:1.
+      --  Gear or belt reduction between the motor and the drive pulley, written as `driven : motor`. Use `1:1` when
+      --  the pulley is mounted directly on the motor shaft.
    end record
    with Annotate => (Prunt_Config, User_Config);
 
@@ -225,16 +226,15 @@ private
 
    type User_Config_Motion_Units (Kind : User_Config_Motion_Units_Kind := Direct_Entry) is record
       Units_Per_Rotation : Dimensionless range 1.0E-100 .. 1.0E100 := 1.0;
-      --  This is the number of motor driver units that the motor needs to complete one full 360-degree rotation. For
-      --  most common stepper motors, this value is 200, which corresponds to a 1.8-degree step angle. Some other
-      --  stepper motors have a 0.9-degree step angle, which means they have 400 steps per rotation.
+      --  Full steps per 360° revolution of the motor (do **not** multiply by microsteps—microstepping is configured
+      --  separately on the driver).
       --
-      --  It is usually safer to start with a lower value here if you are unsure of what your motor and driver requires
-      --  as a lower value will result in less rotation.
+      --  Most stepper motors are 1.8° (`200` steps/revolution) and 0.9° motors are `400` steps/revolution. If you are
+      --  unsure, start with `200`, since a lower value produces shorter, safer test moves.
 
       Reverse_Direction : Boolean := False;
-      --  If an axis moves in the opposite direction to what you expect (e.g., moving to the right when it should move
-      --  to the left), you can enable this setting to reverse the motor's direction.
+      --  Invert this motor's rotation direction. Enable this if jogging moves the axis the wrong way (or if your
+      --  extruder pulls filament backwards when told to extrude).
 
       case Kind is
          when Direct_Entry =>
@@ -254,13 +254,12 @@ private
 
    type User_Config_Motor is record
       Enabled : Boolean := False;
-      --  Enable this motor. If a motor is not enabled, it cannot be assigned to an axis and will remain powered down
-      --  if the motor supports a powered-down state.
+      --  Enable this motor channel so it can be assigned to an axis in
+      --  [Kinematics](config:Kinematics.Kinematics.Kinematics_Kind). Disabled motors stay unpowered.
 
       Motion_Units : User_Config_Motion_Units := (others => <>);
-      --  This section determines how Prunt calculates the distance an axis moves for each unit of motor driver
-      --  movement. You can either enter the value directly if you know it, or use one of the provided calculators for
-      --  common mechanisms like lead screws and belt-driven systems.
+      --  Define how far the mechanism moves per motor revolution. Enter the distance directly or pick a calculator
+      --  for lead screws, pulleys, or belt drives.
    end record
    with Annotate => (Prunt_Config, User_Config);
 
@@ -290,52 +289,62 @@ private
       Self_Ref : My_Modules.Module_Instance_Shared_Pointers.Ref;
       Planner  : Planner_Interface'Class;
       X        : Gcode_Optional_No_Value;
-      --  Enable every configured motor affecting the X axis.
+      --  Enable all configured motors that drive the X axis.
       Y        : Gcode_Optional_No_Value;
-      --  Enable every configured motor affecting the Y axis.
+      --  Enable all configured motors that drive the Y axis.
       Z        : Gcode_Optional_No_Value;
-      --  Enable every configured motor affecting the Z axis.
+      --  Enable all configured motors that drive the Z axis.
       E        : Gcode_Optional_No_Value
-      --  Enable every configured motor affecting the E axis.
+      --  Enable all configured motors that drive the E axis.
       )
    with Annotate => (Prunt_Config, Gcode_Command, "M17");
-   --  Enable the configured motors affecting the selected axes after queued motion stops. With no axis arguments,
-   --  enable every configured motor.
+   --  Power on stepper motors so they hold their position, after queued motion finishes.
+   --
+   --  If no axis flags are given (`M17`), every enabled motor is powered on. On coupled kinematics such as CoreXY or
+   --  Linear Delta, enabling one axis powers on every motor that drives it.
 
    procedure Disable_Steppers
      (This     : Module_Instance;
       Self_Ref : My_Modules.Module_Instance_Shared_Pointers.Ref;
       Planner  : Planner_Interface'Class;
       X        : Gcode_Optional_No_Value;
-      --  Disable every configured motor affecting the X axis.
+      --  Disable all configured motors that drive the X axis.
       Y        : Gcode_Optional_No_Value;
-      --  Disable every configured motor affecting the Y axis.
+      --  Disable all configured motors that drive the Y axis.
       Z        : Gcode_Optional_No_Value;
-      --  Disable every configured motor affecting the Z axis.
+      --  Disable all configured motors that drive the Z axis.
       E        : Gcode_Optional_No_Value
-      --  Disable every configured motor affecting the E axis.
+      --  Disable all configured motors that drive the E axis.
       )
    with Annotate => (Prunt_Config, Gcode_Command, "M18");
-   --  Disable the configured motors affecting the selected axes after queued motion stops. With no arguments, disable
-   --  every configured motor. Every X, Y or Z axis affected by a disabled motor is marked unhomed. E stays homed
-   --  because its origin is arbitrary and it has no homing procedure. A later move or homing move that needs a
-   --  disabled motor turns it back on first. If G-code is cancelled before queued motion stops, the motors stay on.
+   --  Power off stepper motors so axes can be moved freely by hand, after queued motion finishes.
+   --
+   --  If no axis flags are given (`M18`), every enabled motor is powered off. Any X, Y, or Z axis driven by a disabled
+   --  motor is marked unhomed and will need `G28` before moving again (E stays homed). Future moves or homing
+   --  commands automatically power motors back on when needed. If G-code is cancelled before queued moves finish, the
+   --  motors stay powered on.
+   --
+   --  Marlin differences: The `S` inactivity-timeout parameter is not supported here; use `M85` instead.
 
    procedure Disable_Steppers_M84
      (This     : Module_Instance;
       Self_Ref : My_Modules.Module_Instance_Shared_Pointers.Ref;
       Planner  : Planner_Interface'Class;
       X        : Gcode_Optional_No_Value;
-      --  Disable every configured motor affecting the X axis.
+      --  Disable all configured motors that drive the X axis.
       Y        : Gcode_Optional_No_Value;
-      --  Disable every configured motor affecting the Y axis.
+      --  Disable all configured motors that drive the Y axis.
       Z        : Gcode_Optional_No_Value;
-      --  Disable every configured motor affecting the Z axis.
+      --  Disable all configured motors that drive the Z axis.
       E        : Gcode_Optional_No_Value
-      --  Disable every configured motor affecting the E axis.
+      --  Disable all configured motors that drive the E axis.
       )
    with Annotate => (Prunt_Config, Gcode_Command, "M84");
-   --  Alias of `M18`.
+   --  Power off stepper motors (identical alias of `M18`).
+   --
+   --  If no axis flags are given (`M84`), every enabled motor is powered off and X, Y, and Z are marked unhomed.
+   --
+   --  Marlin differences: The `S` inactivity-timeout parameter is not supported here; use `M85` instead.
 
    type Axis_Selection is array (Axis_Name) of Boolean;
 

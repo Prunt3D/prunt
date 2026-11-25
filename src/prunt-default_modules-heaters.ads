@@ -110,27 +110,40 @@ private
    Wait_Period : constant Duration := 0.1;
 
    type User_Config_Heater_PID is record
-      --  Use PID control for this heater.
+      --  Smooth, accurate temperature control using a PID (Proportional–Integral–Derivative) loop. Recommended for
+      --  hotends and DC heated beds where rapid PWM switching is supported.
+
+      --  TODO: Add an interactive PID response diagram showing how P, I, and D affect warm-up speed, overshoot,
+      --  steady-state offset, and oscillation.
 
       Proportional_Scale : Dimensionless range 0.0 .. 1.0E100 := 0.0;
-      --  Scale for the proportional term.
+      --  Proportional gain (`Kp`). Drives heater power in proportion to how far the temperature is from the target.
+      --  Higher values heat up faster and respond more quickly to changes, but too high a value causes overshoot and
+      --  oscillation.
 
       Integral_Scale : Dimensionless range 0.0 .. 1.0E100 := 0.0;
-      --  Scale for the integral term.
+      --  Integral gain (`Ki`). Accumulates small remaining temperature error over time so the heater settles right on
+      --  the target instead of sitting slightly below it. Too high a value causes slow overshoot and ringing.
 
       Derivative_Scale : Dimensionless range 0.0 .. 1.0E100 := 0.0;
-      --  Scale for the derivative term.
+      --  Derivative gain (`Kd`). Slows the heater down as temperature approaches the target quickly, damping
+      --  overshoot. Too high a value amplifies sensor noise.
    end record
    with Annotate => (Prunt_Config, User_Config);
 
    type User_Config_Heater_Bang_Bang is record
-      --  Use bang-bang control for this heater. Bang-bang control turns on when the temperature drops below the
-      --  setpoint minus half the hysteresis value, and turns off when the temperature rises above the setpoint plus
-      --  half the hysteresis value.
+      --  Simple on/off temperature control. The heater turns fully on when the temperature drops below
+      --  `target - Hysteresis / 2` and turns fully off when it rises above `target + Hysteresis / 2`.
+      --
+      --  Useful for slow AC heated beds driven by mechanical relays or zero-crossing SSRs where fast PWM is not
+      --  appropriate.
+
+      --  TODO: Add a temperature-vs-time diagram illustrating the bang-bang deadband (target ± Hysteresis / 2) and
+      --  heater on/off switching cycles.
 
       Hysteresis : Temperature range 0.0 * celsius .. 1.0E100 * celsius := 0.0 * celsius;
-      --  This is the temperature range around the setpoint within which the heater will not change its state. A larger
-      --  hysteresis will result in less frequent switching, but larger temperature swings.
+      --  Total width of the temperature band around the target where the heater keeps its current on/off state.
+      --  Larger values switch the relay less often (reducing wear), while smaller values hold a tighter temperature.
    end record
    with Annotate => (Prunt_Config, User_Config);
 
@@ -139,7 +152,8 @@ private
    type User_Config_Heater_Control_Method_Kind is (PID, Bang_Bang) with Annotate => (Prunt_Config, User_Config);
 
    type User_Config_Heater_Control_Method (Kind : User_Config_Heater_Control_Method_Kind := PID) is record
-      --  Select how this heater is controlled.
+      --  Choose how Prunt regulates this heater's power: smooth **PID** control (recommended for most heaters) or
+      --  simple on/off **Bang Bang** control.
 
       case Kind is
          when PID =>
@@ -155,16 +169,21 @@ private
    with Annotate => (Prunt_Config, User_Config);
 
    type User_Config_Heater_Pause_Action (Kind : User_Config_Heater_Pause_Action_Kind := Keep_Target) is record
-      --  Select what happens to this heater while the printer is paused.
+      --  Choose what happens to this heater's target temperature while a print is paused. With a standby target,
+      --  resuming sets the target back to the one from before the pause and waits until the heater has heated up to
+      --  it. Setting a target on the status page during the pause replaces the one that resuming sets.
 
       case Kind is
          when Keep_Target =>
-            --  Leave the current heater target unchanged while paused.
+            --  Keep heating at the current target temperature while paused. Best for heated beds so the print does
+            --  not detach.
             null;
 
          when Set_Pause_Target =>
+            --  Switch to a lower standby temperature (or `0 °C` to turn off) while paused to prevent filament from
+            --  oozing or cooking in the nozzle.
             Target : Temperature range 0.0 * celsius .. 1.0E100 * celsius := 0.0 * celsius;
-            --  Heater target to use while paused.
+            --  Target temperature to hold while paused (`0 °C` turns the heater off).
       end case;
    end record
    with Annotate => (Prunt_Config, User_Config);
@@ -176,59 +195,78 @@ private
    type User_Config_Cold_Extrusion_Prevention_Kind is (Disabled, Enabled) with Annotate => (Prunt_Config, User_Config);
 
    type User_Config_Cold_Extrusion_Prevention (Kind : User_Config_Cold_Extrusion_Prevention_Kind := Disabled) is record
-      --  Require this heater to be hot before moving the extruder in either direction. Generally this should only be
-      --  enabled for hotends.
+      --  Prevent the extruder from moving (forward or retracting) while this heater is too cold, protecting your
+      --  extruder gears and hotend from trying to push solid filament.
+      --
+      --  Enable this only for hotend heaters, not heated beds or chambers.
 
       case Kind is
          when Disabled =>
+            --  Allow extruder motion regardless of this heater's temperature.
             null;
 
          when Enabled =>
             Minimum_Temperature : Temperature range 0.0 * celsius .. 1.0E100 * celsius := 170.0 * celsius;
-            --  Extruder motion raises an error below this measured temperature, except that a pause park leaves the
-            --  extruder where it is instead.
+            --  Lowest measured temperature at which the extruder is allowed to move (typically `170 °C` for PLA/PETG).
+            --  Commands that try to move E below this temperature raise an error; during a pause park, E simply stays
+            --  in place instead of faulting.
       end case;
    end record
    with Annotate => (Prunt_Config, User_Config);
 
    type User_Config_Heater (Kind : User_Config_Heater_Kind := Disabled) is record
-      --  This section contains the configuration for a single heater.
+      --  Settings and thermal-runaway safety limits for a single heater output.
 
       case Kind is
          when Disabled =>
-            --  Disable this heater. The output remains off and the heater cannot be used.
+            --  Keep this heater off and unavailable for use.
             null;
 
          when Enabled =>
             Thermistor : Thermistor_Name := Thermistor_Name'First;
-            --  Select the thermistor used to measure this heater's temperature.
+            --  Temperature sensor measuring this heater. Configure and enable the sensor under
+            --  [Thermistors](config:Thermistors.Thermistors) first.
 
             Safe_Below : Temperature range 0.0 * celsius .. 1.0E100 * celsius := 70.0 * celsius;
-            --  Temperature below which this heater is considered safe while switched off. The firmware raises an error
-            --  if the heater is above this temperature and not cooling down for an extended period when it should be.
+            --  Temperature below which the heater is considered cool and safe when switched off (`0 °C` target). If a
+            --  switched-off heater stays above this temperature without cooling down, the firmware raises a fault to
+            --  catch stuck-on MOSFETs or miswired heaters.
 
             Check_Gain_Time : Time range 0.0 * s .. 1.0E100 * s := 20.0 * s;
-            --  Time window used when checking that the heater is gaining temperature.
+            --  Time window used by thermal-runaway protection while heating up. If the heater is below target, its
+            --  temperature must climb by at least `Check Minimum Gain` within this many seconds to prove the heater
+            --  is working properly.
+            --
+            --  Increase this for slow, high-mass heated beds (for example, `60 s` or more).
 
             Check_Minimum_Gain : Temperature range 0.0 * celsius .. 1.0E100 * celsius := 2.0 * celsius;
-            --  Minimum temperature rise required within the gain time to reset the cumulative error counter.
+            --  Minimum temperature rise required within `Check Gain Time` while heating up to reset the thermal
+            --  fault check.
 
             Check_Maximum_Cumulative_Error : Temperature range 0.0 * celsius .. 1.0E100 * celsius := 120.0 * celsius;
-            --  Maximum accumulated temperature error allowed before the heater is treated as failed.
+            --  Maximum allowed sum of temperature error accumulated over time when the heater is outside
+            --  `Check Hysteresis` and not making progress toward the target.
+            --
+            --  Once the accumulated error exceeds this limit, the firmware treats the heater as failed (for example, a
+            --  detached thermistor or dead heater cartridge) and triggers an emergency stop. Higher values allow more
+            --  tolerance for slow heaters or big cooling-fan blasts, while lower values catch faults faster.
 
-            --  TODO: Above needs a better description.
+            --  TODO: Add a timeline diagram/animation illustrating thermal-runaway detection: temperature vs target,
+            --  the Check_Hysteresis band, Check_Minimum_Gain within Check_Gain_Time resetting the error counter, and
+            --  faulting when accumulated error reaches Check_Maximum_Cumulative_Error.
 
             Check_Hysteresis : Temperature range 0.0 * celsius .. 1.0E100 * celsius := 3.0 * celsius;
-            --  Temperature range around the target where the heater is considered on target for fault checking.
+            --  How close to the target temperature (`target ± Check Hysteresis`) the heater must be to count as "at
+            --  target". Used both by thermal fault checking and by wait commands (`M109 R`, `M190 R`, `M191 R`).
 
             Control_Method : User_Config_Heater_Control_Method := (others => <>);
-            --  Select the control method for this heater.
+            --  Temperature regulation algorithm for this heater (`PID` or `Bang Bang`).
 
             Cold_Extrusion_Prevention : User_Config_Cold_Extrusion_Prevention := (others => <>);
-            --  Configure the minimum measured temperature for extruder motion.
+            --  Block extruder movement when this heater is below a safe melting temperature.
 
             Pause_Action : User_Config_Heater_Pause_Action := (others => <>);
-            --  Select the target to use while paused. Targets changed for pause are restored during resume.
+            --  Whether to hold the current temperature or switch to a standby target while paused.
       end case;
    end record
    with Annotate => (Prunt_Config, User_Config);
@@ -239,27 +277,32 @@ private
    type User_Config_Default_Heater_Kind is (Disabled, Enabled) with Annotate => (Prunt_Config, User_Config);
 
    type User_Config_Default_Heater (Kind : User_Config_Default_Heater_Kind := Disabled) is record
-      --  Select the heater used for the related g-code commands.
+      --  Assign one of your enabled heaters to this role for G-code commands.
 
       case Kind is
          when Disabled =>
+            --  No heater is assigned to this role. G-code commands targeting it will raise an error.
             null;
 
          when Enabled =>
             Heater : Heater_Name := Heater_Name'First;
+            --  Enabled heater to control for this role.
       end case;
    end record
    with Annotate => (Prunt_Config, User_Config);
 
    type User_Config_Gcode_Defaults is record
       Hotend : User_Config_Default_Heater := (others => <>);
-      --  Heater used for hotend temperature g-code commands.
+      --  Heater controlled by hotend commands ([M104](gcode:Heaters.Set_Hotend_Temperature) and
+      --  [M109](gcode:Heaters.Wait_For_Hotend_Temperature_Heat)).
 
       Bed : User_Config_Default_Heater := (others => <>);
-      --  Heater used for bed temperature g-code commands.
+      --  Heater controlled by heated-bed commands ([M140](gcode:Heaters.Set_Bed_Temperature) and
+      --  [M190](gcode:Heaters.Wait_For_Bed_Temperature_Heat)).
 
       Chamber : User_Config_Default_Heater := (others => <>);
-      --  Heater used for chamber temperature g-code commands.
+      --  Heater controlled by heated-chamber commands ([M141](gcode:Heaters.Set_Chamber_Temperature) and
+      --  [M191](gcode:Heaters.Wait_For_Chamber_Temperature_Heat)).
    end record
    with Annotate => (Prunt_Config, User_Config);
 
@@ -335,120 +378,133 @@ private
      (Self_Ref : My_Modules.Module_Instance_Shared_Pointers.Ref;
       Planner  : Planner_Interface'Class;
       S        : Dimensionless;
-      --  Hotend target temperature in Celsius.
+      --  Target temperature in °C (for example, `M104 S210`, or `M104 S0` to turn off).
       T        : Gcode_Arguments.Argument_Integer := 0
-      --  Tool index. Only zero is supported; omitted selects tool zero.
+      --  Tool index (optional). Only omitted or `T0` is supported.
       )
    with Annotate => (Prunt_Config, Gcode_Command, "M104");
-   --  Set the hotend target temperature and continue without waiting for the hotend to reach the given temperature.
+   --  Set the hotend target temperature and keep running immediately without waiting for it to heat up or cool down.
    --
-   --  This command differs from Marlin in that the B, F, and I parameters are not available.
+   --  Use `S0` to turn the hotend off. To pause until the temperature is reached, use `M109`.
+   --
+   --  Marlin differences: The `B`, `F`, and `I` parameters are not supported.
 
    procedure Wait_For_Hotend_Temperature_Heat
      (Self_Ref : My_Modules.Module_Instance_Shared_Pointers.Ref;
       Planner  : Planner_Interface'Class;
       S        : Dimensionless;
-      --  Hotend target temperature in Celsius.
+      --  Target temperature in °C (for example, `M109 S210`).
       T        : Gcode_Arguments.Argument_Integer := 0
-      --  Tool index. Only zero is supported; omitted selects tool zero.
+      --  Tool index (optional). Only omitted or `T0` is supported.
       )
    with Annotate => (Prunt_Config, Gcode_Command, "M109");
-   --  Set the hotend target temperature and wait for the hotend to go over the given temperature. This only waits
-   --  for the hotend to heat up, it does not wait for the hotend to cool down.
+   --  Set the hotend target temperature and wait until it heats up to at least `S`.
    --
-   --  This command differs from Marlin in that the B, F, and I parameters are not available.
+   --  If the hotend is already at or above `S`, this command does not wait for it to cool down. Use `M109 R` to wait
+   --  for both heating and cooling.
+   --
+   --  Marlin differences: The `B`, `F`, and `I` parameters are not supported.
 
    procedure Wait_For_Hotend_Temperature_Heat_Or_Cool
      (Self_Ref : My_Modules.Module_Instance_Shared_Pointers.Ref;
       Planner  : Planner_Interface'Class;
       R        : Dimensionless;
-      --  Hotend target temperature in Celsius.
+      --  Target temperature in °C (for example, `M109 R180`).
       T        : Gcode_Arguments.Argument_Integer := 0
-      --  Tool index. Only zero is supported; omitted selects tool zero.
+      --  Tool index (optional). Only omitted or `T0` is supported.
       )
    with Annotate => (Prunt_Config, Gcode_Command, "M109");
-   --  Set the hotend target temperature and wait for the hotend to reach the given temperature. This applies to
-   --  heating or cooling.
+   --  Set the hotend target temperature and wait until it reaches `R` (within the heater's `Check Hysteresis` band),
+   --  whether heating up or cooling down.
    --
-   --  This command differs from Marlin in that the B, F, and I parameters are not available.
+   --  Marlin differences: The `B`, `F`, and `I` parameters are not supported.
 
    procedure Set_Bed_Temperature
      (Self_Ref : My_Modules.Module_Instance_Shared_Pointers.Ref;
       Planner  : Planner_Interface'Class;
       S        : Dimensionless
-      --  Bed target temperature in Celsius.
+      --  Target temperature in °C (for example, `M140 S60`, or `M140 S0` to turn off).
       )
    with Annotate => (Prunt_Config, Gcode_Command, "M140");
-   --  Set the bed target temperature and continue without waiting for the bed to reach the given temperature.
+   --  Set the heated bed target temperature and keep running immediately without waiting for it to heat up or cool
+   --  down.
    --
-   --  This command differs from Marlin in that the I parameter is not available.
+   --  Use `S0` to turn the bed off. To pause until the temperature is reached, use `M190`.
+   --
+   --  Marlin differences: The `I` parameter is not supported.
 
    procedure Set_Chamber_Temperature
      (Self_Ref : My_Modules.Module_Instance_Shared_Pointers.Ref;
       Planner  : Planner_Interface'Class;
       S        : Dimensionless
-      --  Chamber target temperature in Celsius.
+      --  Target temperature in °C (for example, `M141 S50`, or `M141 S0` to turn off).
       )
    with Annotate => (Prunt_Config, Gcode_Command, "M141");
-   --  Set the chamber target temperature and continue without waiting for the chamber to reach the given
-   --  temperature.
+   --  Set the chamber heater target temperature and keep running immediately without waiting for it to heat up or
+   --  cool down.
+   --
+   --  Use `S0` to turn the chamber heater off. To pause until the temperature is reached, use `M191`.
 
    procedure Wait_For_Bed_Temperature_Heat
      (Self_Ref : My_Modules.Module_Instance_Shared_Pointers.Ref;
       Planner  : Planner_Interface'Class;
       S        : Dimensionless;
-      --  Bed target temperature in Celsius.
+      --  Target temperature in °C (for example, `M190 S60`).
       T        : Dimensionless := 0.0
-      --  If present then spread out heating over this many seconds.
+      --  Optional ramp duration in seconds. Gradually raises the target from the current temperature to `S` over this
+      --  time (for example, `M190 S100 T300` to warm up gently over 5 minutes).
       )
    with Annotate => (Prunt_Config, Gcode_Command, "M190");
-   --  Set the bed target temperature and wait for the bed to go over the given temperature. This only waits for the
-   --  bed to heat up, it does not wait for the bed to cool down.
+   --  Set the heated bed target temperature and wait until it heats up to at least `S`.
    --
-   --  If the T parameter is present then heating will be performed as a linear interpolation over the given time
-   --  starting from the current temperature. If the temperature is already over the target temperature then no
-   --  interpolation will be performed.
+   --  If the bed is already at or above `S`, this command continues immediately without cooling or ramping. When `T`
+   --  is given and the bed is below `S`, Prunt linearly ramps the target temperature from the current temperature up
+   --  to `S` over `T` seconds.
    --
-   --  This command differs from Marlin in that the I parameter is not available and the T parameter is available
-   --  for heating as well as cooling.
+   --  Marlin differences: The `I` parameter is not supported, and `T` works for heating as well as cooling.
+
+   --  TODO: Add a temperature-vs-time diagram illustrating M190 linear temperature ramping with the T parameter vs
+   --  step heating without T.
 
    procedure Wait_For_Bed_Temperature_Heat_Or_Cool
      (Self_Ref : My_Modules.Module_Instance_Shared_Pointers.Ref;
       Planner  : Planner_Interface'Class;
       R        : Dimensionless;
-      --  Bed target temperature in Celsius.
+      --  Target temperature in °C (for example, `M190 R60`).
       T        : Dimensionless := 0.0
-      --  If present then spread out heating over this many seconds.
+      --  Optional ramp duration in seconds. Gradually moves the target from the current temperature to `R` over this
+      --  time (for example, `M190 R40 T600` to cool down slowly over 10 minutes).
       )
    with Annotate => (Prunt_Config, Gcode_Command, "M190");
-   --  Set the bed target temperature and wait for the bed to reach the given temperature. This applies to
-   --  heating or cooling.
+   --  Set the heated bed target temperature and wait until it reaches `R` (within the heater's `Check Hysteresis`
+   --  band), whether heating up or cooling down.
    --
-   --  If the T parameter is present then heating or cooling will be performed as a linear interpolation over the
-   --  given time starting from the current temperature.
+   --  When `T` is given, Prunt linearly ramps the target temperature from the current temperature to `R` over `T`
+   --  seconds before waiting for the bed to settle at `R`.
    --
-   --  This command differs from Marlin in that the I parameter is not available and the T parameter is available
-   --  for heating as well as cooling.
+   --  Marlin differences: The `I` parameter is not supported, and `T` works for both heating and cooling.
 
    procedure Wait_For_Chamber_Temperature_Heat
      (Self_Ref : My_Modules.Module_Instance_Shared_Pointers.Ref;
       Planner  : Planner_Interface'Class;
       S        : Dimensionless
-      --  Chamber target temperature in Celsius.
+      --  Target temperature in °C (for example, `M191 S50`).
       )
    with Annotate => (Prunt_Config, Gcode_Command, "M191");
-   --  Set the chamber target temperature and wait for the chamber to go over the given temperature. This only waits
-   --  for the chamber to heat up, it does not wait for the chamber to cool down.
+   --  Set the chamber heater target temperature and wait until it heats up to at least `S`.
+   --
+   --  If the chamber is already at or above `S`, this command does not wait for it to cool down. Use `M191 R` to wait
+   --  for both heating and cooling.
 
    procedure Wait_For_Chamber_Temperature_Heat_Or_Cool
      (Self_Ref : My_Modules.Module_Instance_Shared_Pointers.Ref;
       Planner  : Planner_Interface'Class;
       R        : Dimensionless
-      --  Chamber target temperature in Celsius.
+      --  Target temperature in °C (for example, `M191 R45`).
       )
    with Annotate => (Prunt_Config, Gcode_Command, "M191");
-   --  Set the chamber target temperature and wait for the chamber to reach the given temperature. This applies to
-   --  heating or cooling.
+   --  Set the chamber heater target temperature and wait until it reaches `R` (within the heater's `Check Hysteresis`
+   --  band), whether heating up or cooling down.
 
    type Dummy_Type is null record;
 

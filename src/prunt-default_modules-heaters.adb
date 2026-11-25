@@ -1027,7 +1027,7 @@ package body Prunt.Default_Modules.Heaters is
          raise Gcode_Bad_Inputs_Error
            with "The T parameter must be 0 or at least" & Duration'Image (Duration'Small) & ".";
       elsif T >= Dimensionless (Duration'Last) then
-         raise Gcode_Bad_Inputs_Error with "The T parameter must not be greater than" & Duration'Last'Image & ".";
+         raise Gcode_Bad_Inputs_Error with "The T parameter must be less than" & Duration'Last'Image & ".";
       end if;
 
       return Duration (T);

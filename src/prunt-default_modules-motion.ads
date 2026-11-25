@@ -109,94 +109,110 @@ private
 
    type User_Config_Pause_Park_Absolute_Z (Kind : User_Config_Pause_Park_Absolute_Z_Kind := Absolute_Z_Position) is
    record
-      --  Select whether absolute park mode uses an absolute Z position or a relative Z movement from the pause
-      --  position.
+      --  Choose how Z moves during an absolute pause park: either to a fixed **Absolute Z Position** or upward by a
+      --  **Relative Z Offset** from the current layer height.
 
       case Kind is
          when Absolute_Z_Position =>
             Z_Position : Length range -1.0E100 * mm .. 1.0E100 * mm := 0.0 * mm;
-            --  Absolute Z position to move to while paused.
+            --  Fixed Z height to park at while paused.
 
             Avoid_Lowering_Z : Boolean := True;
-            --  If the absolute Z target is below the pause Z position, leave Z at the pause position instead of
-            --  lowering it.
+            --  **Keep enabled to avoid crashing into tall prints.** If the nozzle is already higher than `Z Position`
+            --  when paused, leave Z where it is instead of lowering it into the part.
 
          when Relative_Z_Offset =>
             Z_Offset : Length range -1.0E100 * mm .. 1.0E100 * mm := 0.0 * mm;
-            --  Relative Z movement from the pause position.
+            --  Distance to lift Z relative to the paused layer height (for example, `+10 mm` to lift the nozzle clear
+            --  of the print).
       end case;
    end record
    with Annotate => (Prunt_Config, User_Config);
 
    type User_Config_Pause_Park_Relative_Park_Move is record
       Out_Of_Bounds_Behavior : User_Config_Pause_Park_Out_Of_Bounds_Behavior := Clip_To_Bounds;
-      --  Select what happens if applying the relative pause offsets would place any axis outside the configured
-      --  position limits.
+      --  What to do if adding these relative offsets would go past your configured
+      --  [Workspace Bounds](config:Kinematics.Kinematics.Workspace_Bounds): **Clip To Bounds** stops safely at the
+      --  edge of the workspace, while **Error If Out Of Bounds** fails the pause instead.
 
       X_Offset : Length range -1.0E100 * mm .. 1.0E100 * mm := 0.0 * mm;
-      --  Relative X movement from the pause position.
+      --  Relative X distance to move away from the pause point.
 
       Y_Offset : Length range -1.0E100 * mm .. 1.0E100 * mm := 0.0 * mm;
-      --  Relative Y movement from the pause position.
+      --  Relative Y distance to move away from the pause point.
 
       Z_Offset : Length range -1.0E100 * mm .. 1.0E100 * mm := 0.0 * mm;
-      --  Relative Z movement from the pause position.
+      --  Relative Z distance to lift from the pause point (typically a positive value such as `10 mm`).
 
       E_Offset : Length range -1.0E100 * mm .. 1.0E100 * mm := 0.0 * mm;
-      --  Relative E movement from the pause position. The return to the pause position moves E back by the same
-      --  amount. If the extrusion-only limit is enabled, the size of this offset must not exceed its maximum length.
+      --  Relative filament move when pausing—use a **negative** value (such as `-2 mm`) to retract filament and
+      --  prevent oozing. When resuming, E automatically moves back by the opposite amount (`+2 mm`).
+      --
+      --  If `Excessive Extrusion Prevention > Extrusion Only` is enabled, the magnitude of this offset cannot exceed
+      --  its `Maximum Length`.
 
       Feedrate : Velocity range 1.0E-100 * mm / s .. 1.0E100 * mm / s := 10.0 * mm / s;
-      --  Feedrate used for the pause park move.
+      --  Speed used when moving to the park position during a pause.
 
       Return_Feedrate : Velocity range 1.0E-100 * mm / s .. 1.0E100 * mm / s := 10.0 * mm / s;
-      --  Feedrate used to return to the pause position before resuming.
+      --  Speed used when returning from the park position back to the print during resume.
    end record
    with Annotate => (Prunt_Config, User_Config);
 
    type User_Config_Pause_Park_Absolute_Park_Move is record
       Out_Of_Bounds_Behavior : User_Config_Pause_Park_Out_Of_Bounds_Behavior := Clip_To_Bounds;
-      --  Select what happens if the runtime-dependent parts of the pause position would place any axis outside the
-      --  configured position limits.
+      --  What to do if a relative Z or E offset during parking would go past
+      --  [Workspace Bounds](config:Kinematics.Kinematics.Workspace_Bounds): **Clip To Bounds** stops safely at the
+      --  edge, while **Error If Out Of Bounds** fails the pause instead.
 
       X_Position : Length range -1.0E100 * mm .. 1.0E100 * mm := 0.0 * mm;
-      --  Absolute X position to move to while paused.
+      --  Fixed X coordinate to park the toolhead at while paused (for example, near a corner of the bed).
 
       Y_Position : Length range -1.0E100 * mm .. 1.0E100 * mm := 0.0 * mm;
-      --  Absolute Y position to move to while paused.
+      --  Fixed Y coordinate to park the toolhead at while paused.
 
       Z_Target : User_Config_Pause_Park_Absolute_Z := (others => <>);
-      --  Z movement to perform while paused.
+      --  How Z moves while parking (fixed height or relative lift).
 
       E_Offset : Length range -1.0E100 * mm .. 1.0E100 * mm := 0.0 * mm;
-      --  Relative E movement from the pause position. The return to the pause position moves E back by the same
-      --  amount. If the extrusion-only limit is enabled, the size of this offset must not exceed its maximum length.
+      --  Relative filament move when pausing—use a **negative** value (such as `-2 mm`) to retract filament and
+      --  prevent oozing. When resuming, E automatically moves back by the opposite amount (`+2 mm`).
+      --
+      --  If `Excessive Extrusion Prevention > Extrusion Only` is enabled, the magnitude of this offset cannot exceed
+      --  its `Maximum Length`.
 
       Feedrate : Velocity range 1.0E-100 * mm / s .. 1.0E100 * mm / s := 10.0 * mm / s;
-      --  Feedrate used for the pause park move.
+      --  Speed used when moving to the park position during a pause.
 
       Return_Feedrate : Velocity range 1.0E-100 * mm / s .. 1.0E100 * mm / s := 10.0 * mm / s;
-      --  Feedrate used to return to the pause position before resuming.
+      --  Speed used when returning from the park position back to the print during resume.
    end record
    with Annotate => (Prunt_Config, User_Config);
 
    type User_Config_Pause_Park (Kind : User_Config_Pause_Park_Kind := No_Park_Move) is record
-      --  Configure the optional movement performed when the printer is paused. X, Y and Z only move if all three are
-      --  homed and their motors are on. E only moves if its motor is on and no heater with cold extrusion prevention
-      --  is below its minimum temperature. An axis that does not move stays where it is.
+      --  Automatically move the toolhead out of the way (and optionally retract filament) whenever a print is paused,
+      --  then return to the exact pause point before resuming.
+      --
+      --  **Safety behaviour:** X, Y, and Z only move if all three are homed and powered on. E only moves if its motor
+      --  is powered on and every heater with cold-extrusion prevention is hot enough. Any axis that cannot safely move
+      --  stays where it is.
+
+      --  TODO: Add a diagram comparing Relative Park Move vs Absolute Park Move, illustrating Avoid_Lowering_Z and
+      --  Clip_To_Bounds inside the workspace.
 
       case Kind is
          when No_Park_Move =>
-            --  Do not move the toolhead while paused.
+            --  Stop in place without moving the toolhead or extruder when paused.
             null;
 
          when Relative_Park_Move =>
+            --  Move by fixed distances relative to wherever the print paused (for example, lift Z by +10 mm).
             Relative_Park_Move : User_Config_Pause_Park_Relative_Park_Move := (others => <>);
-            --  Relative movement to perform while paused.
 
          when Absolute_Park_Move =>
+            --  Move to a fixed XY parking spot (such as the front-left corner) with either a fixed Z height or a
+            --  relative Z lift.
             Absolute_Park_Move : User_Config_Pause_Park_Absolute_Park_Move := (others => <>);
-            --  Absolute movement to perform while paused.
       end case;
    end record
    with Annotate => (Prunt_Config, User_Config);
@@ -212,131 +228,152 @@ private
    type User_Config_Extrusion_Limit_Kind is (Disabled, Enabled) with Annotate => (Prunt_Config, User_Config);
 
    type User_Config_Extrusion_Only_Limit (Kind : User_Config_Extrusion_Limit_Kind := Disabled) is record
-      --  Limit positive extrusion per move when there is no XY travel, including moves that only change Z and E.
-      --  Retractions are unrestricted. The limit uses physical E movement after volume conversion and flow scaling.
+      --  Catch accidental massive purges or slicer bugs (such as forgetting `G92 E0` in absolute E mode) by capping
+      --  forward extrusion on moves that have **no XY travel** (including pure-E moves, Z+E moves, and `G11`
+      --  recoveries).
+      --
+      --  Retractions (negative E) are never blocked. Checked against actual filament length after volumetric
+      --  conversion and `M221` flow scaling.
 
       case Kind is
          when Disabled =>
+            --  Do not limit forward extrusion on stationary moves.
             null;
 
          when Enabled =>
             Maximum_Length : Length range 0.0 * mm .. 1.0E100 * mm := 50.0 * mm;
-            --  Maximum positive E movement without XY travel. Zero prevents all such extrusion.
+            --  Maximum forward filament length allowed in a single move with no XY travel (typically `50–100 mm`).
+            --  Setting `0` blocks all forward stationary extrusion.
       end case;
    end record
    with Annotate => (Prunt_Config, User_Config);
 
    type User_Config_Extrusion_Ratio_Limit (Kind : User_Config_Extrusion_Limit_Kind := Disabled) is record
-      --  Limit positive extrusion relative to XY travel. Retractions are unrestricted. Z movement does not count
-      --  towards XY travel. Arcs use their XY arc length, and extrusion uses physical E movement after volume
-      --  conversion and flow scaling.
+      --  Catch runaway extrusion during printing moves by capping how much forward filament can be pushed per
+      --  millimetre of XY travel.
+      --
+      --  Retractions (negative E) are never blocked. Z movement does not count as XY travel, arcs use their XY arc
+      --  length, and extrusion is checked after volumetric conversion and `M221` flow scaling.
 
       case Kind is
          when Disabled =>
+            --  Do not limit extrusion relative to XY travel distance.
             null;
 
          when Enabled =>
             Maximum_Ratio : Dimensionless range 0.0 .. 1.0E100 := 1.0;
-            --  Maximum mm of positive E movement per mm of XY travel. Moves without XY travel use the separate
-            --  extrusion-only limit.
+            --  Maximum millimetres of forward filament per millimetre of XY move (for example, `1.0` allows up to
+            --  1 mm of 1.75 mm filament per 1 mm of travel—far above normal printing, which is typically `0.03–0.15`,
+            --  so normal prints pass while corrupted commands are caught). Moves with zero XY travel use `Extrusion
+            --  Only` instead.
       end case;
    end record
    with Annotate => (Prunt_Config, User_Config);
 
    type User_Config_Excessive_Extrusion_Prevention is record
+      --  Safety guards that reject abnormally large forward extrusion commands before the extruder grinds filament or
+      --  floods the hotend (for example, from a missing `G92 E0` or corrupted G-code).
+
+      --  TODO: Add a diagram comparing Extrusion_Only (stationary/Z-only purge length limit) vs Extrusion_To_XY_Ratio
+      --  (filament length per mm of XY path), with a quick calculator showing typical extrusion ratios for common
+      --  nozzle widths and layer heights.
+
       Extrusion_Only : User_Config_Extrusion_Only_Limit := (others => <>);
-      --  Optional limit for extrusion without XY travel, including firmware recovery. The pause park E offset is
-      --  checked against it when the configuration is loaded, since the park or the return from it extrudes the size
-      --  of the offset.
+      --  Cap forward extrusion on moves with no XY travel (also checked against your `Pause Park` E offset at
+      --  startup).
 
       Extrusion_To_XY_Ratio : User_Config_Extrusion_Ratio_Limit := (others => <>);
-      --  Optional limit for extrusion during XY travel.
+      --  Cap forward extrusion per millimetre of XY travel on printing moves.
    end record
    with Annotate => (Prunt_Config, User_Config);
 
    type User_Config_Motion_Gcode is record
-      --  This section contains settings which impact G-code commands contained within the motion module.
+      --  Startup defaults and compatibility options for motion G-code commands (`G0`–`G92`, `M82`–`M83`,
+      --  `M200`–`M221`).
 
       Replace_G0_With_G1 : Boolean := False;
-      --  If set, replace all `G0` commands with `G1` during execution.
+      --  Treat every [G0](gcode:Motion.Rapid_Linear_Move) command identically to [G1](gcode:Motion.Linear_Move).
       --
-      --  `G0` and `G1` are both commands for linear movement. Technically, `G0` is for rapid, non-printing moves,
-      --  while `G1` is for controlled, printing moves. Some 3D printer firmwares treat `G0` and `G1` identically,
-      --  using the same feedrate for both. Other firmwares, including Prunt by default, use the maximum possible speed
-      --  for `G0` moves.
+      --  By default, Prunt runs `G0` rapid moves at the machine's maximum speed when no `F` is given, and does not
+      --  remember `G0`'s feedrate for later `G1` moves. Enable this if your slicer expects Marlin-style behaviour
+      --  where `G0` and `G1` share the same feedrate.
       --
-      --  If your slicer generates G-code that assumes `G0` moves will be performed at the same speed as `G1` moves,
-      --  you should enable this setting.
-      --
-      --  Note that this setting only affects the movement speed. Laser-based tools will always be disabled during `G0`
-      --  moves regardless of this setting.
+      --  This only affects movement speed; laser tools (when supported) will always stay off during `G0`.
 
       Default_G1_Feedrate : Velocity range 1.0E-100 * mm / s .. 1.0E100 * mm / s := 0.1 * mm / s;
-      --  Sets the default feedrate to use for `G1` before a `G1` command is executed with an `F` parameter.
+      --  Initial feedrate used by `G1`, `G2`, and `G3` at startup before any command specifies an `F` parameter. Kept
+      --  intentionally slow by default for safety.
 
       Default_Units : Linear_Units_Mode := Millimeter_Units_Mode;
-      --  Sets the input unit mode used before a `G20` or `G21` command is executed.
+      --  Initial linear units at startup before `G20` (inches) or `G21` (millimetres) is run. Standard 3D-printing
+      --  G-code uses millimetres.
 
       Default_Positioning : Positioning_Mode := Absolute_Positioning_Mode;
-      --  Sets the XYZ positioning mode used before a `G90` or `G91` command is executed.
+      --  Initial XYZ coordinate mode at startup before `G90` (absolute) or `G91` (relative) is run.
 
       Default_E_Positioning : E_Positioning_Mode := Follow_XYZ_Positioning_Mode;
-      --  Sets the E-axis positioning mode used before a `G90`, `G91`, `M82`, or `M83` command is executed.
+      --  Initial extruder (`E`) coordinate mode at startup before `G90`, `G91`, `M82`, or `M83` is run. `Follow XYZ`
+      --  matches standard Marlin/G-code behaviour.
 
       Default_G92_X_Offset : Length range -1.0E100 * mm .. 1.0E100 * mm := 0.0 * mm;
-      --  Initial logical X offset applied before a `G92` command is executed.
+      --  Initial `G92` logical X offset applied at startup before any `G92` command runs. Normally `0 mm`.
 
       Default_G92_Y_Offset : Length range -1.0E100 * mm .. 1.0E100 * mm := 0.0 * mm;
-      --  Initial logical Y offset applied before a `G92` command is executed.
+      --  Initial `G92` logical Y offset applied at startup before any `G92` command runs. Normally `0 mm`.
 
       Default_G92_Z_Offset : Length range -1.0E100 * mm .. 1.0E100 * mm := 0.0 * mm;
-      --  Initial logical Z offset applied before a `G92` command is executed.
+      --  Initial `G92` logical Z offset applied at startup before any `G92` command runs. Normally `0 mm`.
 
       Default_G92_E_Offset : Length range -1.0E100 * mm .. 1.0E100 * mm := 0.0 * mm;
-      --  Initial logical E offset applied before a `G92` command is executed. In volumetric mode, the numeric value
-      --  represents cubic millimeters.
+      --  Initial `G92` logical E offset applied at startup before any `G92` command runs (represents cubic millimetres
+      --  when volumetric extrusion is enabled). Normally `0 mm`.
 
       Default_Auto_Retract_Enabled : Boolean := False;
-      --  Sets whether automatic retract detection is enabled before an `M209` command is executed.
+      --  Automatically convert qualifying E-only retract/unretract moves into firmware retractions (`G10`/`G11`) from
+      --  startup, before `M209` is run.
 
       Default_Feedrate_Scale : Dimensionless range 1.0E-100 .. 1.0E100 := 1.0;
-      --  Sets the initial feedrate scale used before an `M220` command is executed. A value of 1.0 means 100%.
+      --  Initial print speed multiplier at startup before `M220` runs (`1.0` = 100%, `0.5` = 50%, `1.5` = 150%).
 
       Default_Flow_Scale : Dimensionless range 1.0E-100 .. 1.0E100 := 1.0;
-      --  Sets the initial E-axis flow scale used before an `M221` command is executed. A value of 1.0 means 100%.
+      --  Initial extrusion flow multiplier at startup before `M221` runs (`1.0` = 100%, `0.95` = 95%).
 
       Default_Volumetric_Enabled : Boolean := False;
-      --  Interpret E coordinates as volumes before an `M200` command is executed. Volumes use cubic millimeters
-      --  with `G21` and cubic inches with `G20`. Firmware retract settings remain lengths.
+      --  Interpret `E` coordinates in G-code as filament **volumes** (mm³ in `G21`, in³ in `G20`) instead of filament
+      --  lengths from startup, before `M200` runs. Firmware retract lengths remain linear lengths. Saved by
+      --  [M500](gcode:Config_Saving.Save_Settings).
 
       Default_Filament_Diameter : Length range 1.0E-100 * mm .. 1.0E100 * mm := 1.75 * mm;
-      --  Filament diameter used to convert E volumes to filament lengths. Saved by `M500`, together with whether
-      --  volumetric extrusion is enabled.
+      --  Filament diameter (typically `1.75 mm` or `2.85 mm`) used to convert volumes to filament lengths when
+      --  volumetric extrusion (`M200`) is enabled. Saved by [M500](gcode:Config_Saving.Save_Settings).
 
       Firmware_Retract_Length : Length range 0.0 * mm .. 1.0E100 * mm := 0.0 * mm;
-      --  Default length used by `G10` firmware retract moves.
+      --  Filament retraction distance used by [G10](gcode:Motion.Retract) (changed at runtime with `M207 S` and saved
+      --  by `M500`).
 
       Firmware_Retract_Feedrate : Velocity range 1.0E-100 * mm / s .. 1.0E100 * mm / s := 45.0 * mm / s;
-      --  Default feedrate used by `G10` firmware retract moves.
+      --  Retraction speed used by [G10](gcode:Motion.Retract) (changed at runtime with `M207 F` and saved by `M500`).
 
       Firmware_Retract_Z_Lift : Length range 0.0 * mm .. 1.0E100 * mm := 0.0 * mm;
-      --  Default Z lift used by `G10`.
+      --  Optional Z-hop lift height raised during [G10](gcode:Motion.Retract) and lowered back during
+      --  [G11](gcode:Motion.Recover) (changed at runtime with `M207 Z` and saved by `M500`).
 
       Firmware_Recover_Extra_Length : Length range -1.0E100 * mm .. 1.0E100 * mm := 0.0 * mm;
-      --  Default additional length recovered by `G11` after restoring the firmware retract length. This is added to
-      --  the retract distance. A negative value will cause the recovery distance to be shorter than the retraction
-      --  distance.
+      --  Extra filament pushed during [G11](gcode:Motion.Recover) on top of the retracted length (changed at runtime
+      --  with `M208 S` and saved by `M500`). Positive values prime extra filament; negative values recover less than
+      --  retracted.
 
       Firmware_Recover_Feedrate : Velocity range 1.0E-100 * mm / s .. 1.0E100 * mm / s := 8.0 * mm / s;
-      --  Default feedrate used by `G11` firmware recover moves.
+      --  Deretraction speed used by [G11](gcode:Motion.Recover) (changed at runtime with `M208 F` and saved by
+      --  `M500`).
 
       Auto_Retract_Min_Length : Length range 0.0 * mm .. 1.0E100 * mm := 0.1 * mm;
-      --  Minimum E-only move length converted to firmware retract/recover when `M209` is enabled. Volumetric E moves
-      --  use their equivalent filament length before flow scaling.
+      --  Shortest E-only move length converted to firmware retract/recover when auto-retract (`M209`) is enabled
+      --  (measured as equivalent filament length before flow scaling).
 
       Auto_Retract_Max_Length : Length range 0.0 * mm .. 1.0E100 * mm := 10.0 * mm;
-      --  Maximum E-only move length converted to firmware retract/recover when `M209` is enabled. Volumetric E moves
-      --  use their equivalent filament length before flow scaling.
+      --  Longest E-only move length converted to firmware retract/recover when auto-retract (`M209`) is enabled
+      --  (measured as equivalent filament length before flow scaling). Longer purges/loads are left untouched.
    end record
    with Annotate => (Prunt_Config, User_Config);
 
@@ -646,479 +683,520 @@ private
       Self_Ref : My_Modules.Module_Instance_Shared_Pointers.Ref;
       Planner  : Planner_Interface'Class;
       X        : Gcode_Optional_Float;
-      --  Absolute or relative X coordinate in the current units.
+      --  Target X coordinate (absolute or relative, in current units).
       Y        : Gcode_Optional_Float;
-      --  Absolute or relative Y coordinate in the current units.
+      --  Target Y coordinate (absolute or relative, in current units).
       Z        : Gcode_Optional_Float;
-      --  Absolute or relative Z coordinate in the current units.
+      --  Target Z coordinate (absolute or relative, in current units).
       E        : Gcode_Optional_Float;
-      --  Absolute or relative E coordinate in the current units (cubic units in volumetric mode).
+      --  Target E position (absolute or relative, in current units, or cubic units in volumetric mode).
       F        : Gcode_Optional_Float
-      --  Feedrate in current units per minute for this rapid move only.
+      --  Optional speed in current units per minute (applies to this `G0` move only unless `Replace G0 With G1` is
+      --  enabled).
       )
    with Annotate => (Prunt_Config, Gcode_Command, "G0");
-   --  Perform a non-print linear move. Axes which are not specified will not move. Moves at the maximum feedrate if
-   --  feedrate is not specified.
+   --  Perform a rapid straight-line travel move (for example, `G0 X100 Y50`). Omitted axes stay where they are.
    --
-   --  Prunt contains a setting `Replace G0 with G1` which will replace all `G0` commands with `G1` commands if set.
-   --  This emulates the behaviour seen in some other motion controllers, including Marlin. This setting is off by
-   --  default.
+   --  By default, `G0` moves at the machine's maximum speed whenever `F` is omitted, and does not change the stored
+   --  feedrate used by `G1`. Enable `Replace G0 With G1` under Configuration > Motion & travel if your slicer expects
+   --  `G0` to behave identically to `G1`.
    --
-   --  All specified axes must be homed and the target position must be within the limits defined in the printer
-   --  configuration or else an error will be raised.
+   --  Every moving X/Y/Z axis must be homed and the destination must lie inside `Workspace Bounds`, otherwise an error
+   --  is raised before motion starts. Coordinate mode is controlled by `G90`/`G91` (and `M82`/`M83` for E), and units
+   --  by `G20`/`G21`.
    --
-   --  The `G90`, `G91`, `M82`, and `M83` are used to switch between relative and absolute mode.
-   --
-   --  The `ABCUVW` parameters are not present as Prunt does not support these axes. The `S` parameter is not present
-   --  as laser tools are not yet supported. These parameters are present in Marlin.
+   --  Marlin differences: `A`, `B`, `C`, `U`, `V`, `W` axes and laser `S` power are not supported.
 
    procedure Linear_Move
      (This     : Module_Instance;
       Self_Ref : My_Modules.Module_Instance_Shared_Pointers.Ref;
       Planner  : Planner_Interface'Class;
       X        : Gcode_Optional_Float;
-      --  Absolute or relative X coordinate in the current units.
+      --  Target X coordinate (absolute or relative, in current units).
       Y        : Gcode_Optional_Float;
-      --  Absolute or relative Y coordinate in the current units.
+      --  Target Y coordinate (absolute or relative, in current units).
       Z        : Gcode_Optional_Float;
-      --  Absolute or relative Z coordinate in the current units.
+      --  Target Z coordinate (absolute or relative, in current units).
       E        : Gcode_Optional_Float;
-      --  Absolute or relative E coordinate in the current units (cubic units in volumetric mode).
+      --  Target E position (absolute or relative, in current units, or cubic units in volumetric mode).
       F        : Gcode_Optional_Float
-      --  Feedrate in current units per minute. Positive values update the stored feedrate immediately.
+      --  Speed in current units per minute (for example, `F3000` for 50 mm/s). Positive values become the new stored
+      --  feedrate for later `G1`/`G2`/`G3` moves.
       )
    with Annotate => (Prunt_Config, Gcode_Command, "G1");
-   --  Perform a linear move. Axes which are not specified will not move. Moves at the same feedrate as the last `G1`
-   --  command if feedrate is not specified.
+   --  Perform a controlled straight-line move (for example, `G1 X50 Y50 E1.2 F3000`). Omitted axes stay where they
+   --  are, and omitting `F` reuses the last stored feedrate.
    --
-   --  All specified axes must be homed and the target position must be within the limits defined in the printer
-   --  configuration or else an error will be raised.
+   --  Every moving X/Y/Z axis must be homed and the destination must lie inside `Workspace Bounds`, otherwise an error
+   --  is raised before motion starts. Coordinate mode is controlled by `G90`/`G91` (and `M82`/`M83` for E), and units
+   --  by `G20`/`G21`.
    --
-   --  The `G90`, `G91`, `M82`, and `M83` are used to switch between relative and absolute mode.
-   --
-   --  The `ABCUVW` parameters are not present as Prunt does not support these axes. The `S` parameter is not present
-   --  as laser tools are not yet supported. These parameters are present in Marlin.
+   --  Marlin differences: `A`, `B`, `C`, `U`, `V`, `W` axes and laser `S` power are not supported.
 
    procedure Clockwise_Arc_Move_Offset_Form
      (This     : Module_Instance;
       Self_Ref : My_Modules.Module_Instance_Shared_Pointers.Ref;
       Planner  : Planner_Interface'Class;
       X        : Gcode_Optional_Float;
-      --  Absolute or relative X endpoint in the current units.
+      --  Target X coordinate (absolute or relative, in current units).
       Y        : Gcode_Optional_Float;
-      --  Absolute or relative Y endpoint in the current units.
+      --  Target Y coordinate (absolute or relative, in current units).
       Z        : Gcode_Optional_Float;
-      --  Absolute or relative Z endpoint in the current units.
+      --  Target Z coordinate for helical arcs (absolute or relative, in current units).
       E        : Gcode_Optional_Float;
-      --  Absolute or relative E endpoint in the current units (cubic units in volumetric mode).
+      --  Target E position (absolute or relative, in current units, or cubic units in volumetric mode).
       F        : Gcode_Optional_Float;
-      --  Feedrate in current units per minute.
+      --  Speed in current units per minute. Positive values update the stored feedrate when accepted.
       I        : Gcode_Optional_Float;
-      --  Optional X offset from the starting point to the arc center, in the current units.
+      --  X offset from the starting point to the arc centre, in current units (always relative; defaults to `0`).
       J        : Gcode_Optional_Float
-      --  Optional Y offset from the starting point to the arc center, in the current units.
+      --  Y offset from the starting point to the arc centre, in current units (always relative; defaults to `0`).
       )
    with Annotate => (Prunt_Config, Gcode_Command, "G2");
-   --  Perform a clockwise circular or helical move in the XY plane. Axes whose endpoints are omitted do not move, and
-   --  the stored feedrate is used when F is omitted.
+   --  Move along a clockwise circular or helical arc in the XY plane defined by centre offsets `I` and `J` (for
+   --  example, `G2 X20 Y10 I10 J0`). An omitted axis ends where it started, although X and Y still travel around the
+   --  arc, and omitting `F` reuses the stored feedrate.
    --
-   --  I and J are center offsets from the starting XY position in the current units and remain relative in absolute
-   --  positioning mode. An omitted component is zero. At least one must be supplied and their combined offset must be
-   --  nonzero. Violating either requirement raises an error before motion is queued or the stored feedrate is changed.
+   --  At least one of `I` or `J` must be provided and the combined offset must be non-zero (`I` and `J` are always
+   --  relative to the starting XY point, even in `G90` absolute mode). If the destination XY equals the starting XY
+   --  (or both `X` and `Y` are omitted), Prunt traces one full 360° circle (or helix if Z/E changes).
    --
-   --  If the resolved endpoint XY equals the starting XY, including when X and Y are both omitted, the command makes
-   --  one full revolution. Any Z or E change is interpolated over that full helix.
+   --  If the start and end radii differ by more than `1E-6 mm`, Prunt follows a true circle at the starting radius to
+   --  the target angle (completing Z and E along the arc), then finishes with a short straight radial segment to the
+   --  exact endpoint. An endpoint directly at the centre or on the same radial ray as the start runs as a straight
+   --  line.
    --
-   --  A distinct endpoint at the center, or exactly on the same radial ray from the center as the start, has no
-   --  angular travel and is queued as one linear move to the exact XYZE endpoint.
-   --
-   --  Every other endpoint selects the arc's finishing angle. A start/end radius difference of at most 1.0E-6 mm is
-   --  accepted as circular. For a larger difference, Prunt first follows the starting-radius helix to the requested
-   --  finishing angle, then adds a radial line to the exact endpoint. An endpoint on the opposite radial ray therefore
-   --  produces a 180-degree arc, followed by a radial correction when its radius differs. Z and E reach their final
-   --  values during the helix and remain fixed during the correction.
-   --
-   --  TODO: Document handling of out-of-bounds conditions.
+   --  Every moving axis must be homed, and the **entire swept arc path** (not only the endpoints) plus any radial
+   --  correction must stay inside `Workspace Bounds`; otherwise an error is raised before queuing motion or changing
+   --  the stored feedrate.
+
+   --  TODO: Add an interactive G2/G3 arc diagram illustrating clockwise vs counter-clockwise arcs, I/J centre offsets
+   --  relative to the start point, +R (minor arc) vs -R (major arc) vs semicircle clamping, and radial endpoint
+   --  correction when start/end radii differ.
 
    procedure Clockwise_Arc_Move_Radius_Form
      (This     : Module_Instance;
       Self_Ref : My_Modules.Module_Instance_Shared_Pointers.Ref;
       Planner  : Planner_Interface'Class;
       X        : Gcode_Optional_Float;
-      --  Absolute or relative X endpoint in the current units.
+      --  Target X coordinate (absolute or relative, in current units).
       Y        : Gcode_Optional_Float;
-      --  Absolute or relative Y endpoint in the current units.
+      --  Target Y coordinate (absolute or relative, in current units).
       Z        : Gcode_Optional_Float;
-      --  Absolute or relative Z endpoint in the current units.
+      --  Target Z coordinate for helical arcs (absolute or relative, in current units).
       E        : Gcode_Optional_Float;
-      --  Absolute or relative E endpoint in the current units (cubic units in volumetric mode).
+      --  Target E position (absolute or relative, in current units, or cubic units in volumetric mode).
       F        : Gcode_Optional_Float;
-      --  Feedrate in current units per minute.
+      --  Speed in current units per minute. Positive values update the stored feedrate when accepted.
       R        : Dimensionless
-      --  Signed radius in the current units. Positive values select the minor arc; negative values select the major
-      --  arc.
+      --  Signed arc radius in current units (non-zero). Positive `R` selects the shorter arc (< 180°); negative `R`
+      --  selects the longer arc (> 180°).
       )
    with Annotate => (Prunt_Config, Gcode_Command, "G2");
-   --  Perform a clockwise circular or helical move in the XY plane. Axes whose endpoints are omitted do not move, and
-   --  the stored feedrate is used when F is omitted.
+   --  Move along a clockwise circular or helical arc in the XY plane defined by radius `R` (for example,
+   --  `G2 X20 Y10 R10`). An omitted axis ends where it started, although X and Y still travel around the arc, and
+   --  omitting `F` reuses the stored feedrate.
    --
-   --  R must be nonzero, at least one of X and Y must be supplied, and the resolved XY endpoint must differ from the
-   --  start. Violating any of these requirements raises an error before motion is queued or the stored feedrate is
-   --  changed. The distinct-XY requirement applies even when the command contains a Z or E change, so radius form
-   --  cannot produce a full circle or a pure Z/E move.
+   --  `R` must be non-zero, at least one of `X` or `Y` must be given, and the destination XY must differ from the
+   --  start (so radius form cannot draw a full 360° circle—use `I`/`J` offset form for full circles).
    --
-   --  When the absolute value of R exceeds half the endpoint chord, positive R selects the minor arc and negative R
-   --  selects the major arc. When it is no greater than half the chord, Prunt uses the chord midpoint and an effective
-   --  radius of half the chord, producing a semicircle. R's sign has no effect in that case.
+   --  Positive `R` chooses the minor arc (< 180°) and negative `R` chooses the major arc (> 180°). If `|R|` is less
+   --  than or equal to half the distance between start and end, Prunt draws an exact semicircle with radius equal to
+   --  half that distance (ignoring the sign of `R`).
    --
-   --  TODO: Document handling of out-of-bounds conditions.
+   --  Every moving axis must be homed, and the **entire swept arc path** (not only the endpoints) must stay inside
+   --  `Workspace Bounds`; otherwise an error is raised before queuing motion or changing the stored feedrate.
 
    procedure Counter_Clockwise_Arc_Move_Offset_Form
      (This     : Module_Instance;
       Self_Ref : My_Modules.Module_Instance_Shared_Pointers.Ref;
       Planner  : Planner_Interface'Class;
       X        : Gcode_Optional_Float;
-      --  Absolute or relative X endpoint in the current units.
+      --  Target X coordinate (absolute or relative, in current units).
       Y        : Gcode_Optional_Float;
-      --  Absolute or relative Y endpoint in the current units.
+      --  Target Y coordinate (absolute or relative, in current units).
       Z        : Gcode_Optional_Float;
-      --  Absolute or relative Z endpoint in the current units.
+      --  Target Z coordinate for helical arcs (absolute or relative, in current units).
       E        : Gcode_Optional_Float;
-      --  Absolute or relative E endpoint in the current units (cubic units in volumetric mode).
+      --  Target E position (absolute or relative, in current units, or cubic units in volumetric mode).
       F        : Gcode_Optional_Float;
-      --  Feedrate in current units per minute. A positive value updates the stored feedrate when the command is
-      --  accepted.
+      --  Speed in current units per minute. Positive values update the stored feedrate when accepted.
       I        : Gcode_Optional_Float;
-      --  Optional X offset from the starting point to the arc center, in the current units.
+      --  X offset from the starting point to the arc centre, in current units (always relative; defaults to `0`).
       J        : Gcode_Optional_Float
-      --  Optional Y offset from the starting point to the arc center, in the current units.
+      --  Y offset from the starting point to the arc centre, in current units (always relative; defaults to `0`).
       )
    with Annotate => (Prunt_Config, Gcode_Command, "G3");
-   --  Perform a counter-clockwise circular or helical move in the XY plane. Axes whose endpoints are omitted do not
-   --  move, and the stored feedrate is used when F is omitted.
+   --  Move along a counter-clockwise circular or helical arc in the XY plane defined by centre offsets `I` and `J`
+   --  (for example, `G3 X20 Y10 I10 J0`). An omitted axis ends where it started, although X and Y still travel around
+   --  the arc, and omitting `F` reuses the stored feedrate.
    --
-   --  I and J are center offsets from the starting XY position in the current units and remain relative in absolute
-   --  positioning mode. An omitted component is zero. At least one must be supplied and their combined offset must be
-   --  nonzero. Violating either requirement raises an error before motion is queued or the stored feedrate is changed.
+   --  At least one of `I` or `J` must be provided and the combined offset must be non-zero (`I` and `J` are always
+   --  relative to the starting XY point, even in `G90` absolute mode). If the destination XY equals the starting XY
+   --  (or both `X` and `Y` are omitted), Prunt traces one full 360° circle (or helix if Z/E changes).
    --
-   --  If the resolved endpoint XY equals the starting XY, including when X and Y are both omitted, the command makes
-   --  one full revolution. Any Z or E change is interpolated over that full helix.
+   --  If the start and end radii differ by more than `1E-6 mm`, Prunt follows a true circle at the starting radius to
+   --  the target angle (completing Z and E along the arc), then finishes with a short straight radial segment to the
+   --  exact endpoint. An endpoint directly at the centre or on the same radial ray as the start runs as a straight
+   --  line.
    --
-   --  A distinct endpoint at the center, or exactly on the same radial ray from the center as the start, has no
-   --  angular travel and is queued as one linear move to the exact XYZE endpoint.
-   --
-   --  Every other endpoint selects the arc's finishing angle. A start/end radius difference of at most 1.0E-6 mm is
-   --  accepted as circular. For a larger difference, Prunt first follows the starting-radius helix to the requested
-   --  finishing angle, then adds a radial line to the exact endpoint. An endpoint on the opposite radial ray therefore
-   --  produces a 180-degree arc, followed by a radial correction when its radius differs. Z and E reach their final
-   --  values during the helix and remain fixed during the correction.
-   --
-   --  TODO: Document handling of out-of-bounds conditions.
+   --  Every moving axis must be homed, and the **entire swept arc path** (not only the endpoints) plus any radial
+   --  correction must stay inside `Workspace Bounds`; otherwise an error is raised before queuing motion or changing
+   --  the stored feedrate.
 
    procedure Counter_Clockwise_Arc_Move_Radius_Form
      (This     : Module_Instance;
       Self_Ref : My_Modules.Module_Instance_Shared_Pointers.Ref;
       Planner  : Planner_Interface'Class;
       X        : Gcode_Optional_Float;
-      --  Absolute or relative X endpoint in the current units.
+      --  Target X coordinate (absolute or relative, in current units).
       Y        : Gcode_Optional_Float;
-      --  Absolute or relative Y endpoint in the current units.
+      --  Target Y coordinate (absolute or relative, in current units).
       Z        : Gcode_Optional_Float;
-      --  Absolute or relative Z endpoint in the current units.
+      --  Target Z coordinate for helical arcs (absolute or relative, in current units).
       E        : Gcode_Optional_Float;
-      --  Absolute or relative E endpoint in the current units (cubic units in volumetric mode).
+      --  Target E position (absolute or relative, in current units, or cubic units in volumetric mode).
       F        : Gcode_Optional_Float;
-      --  Feedrate in current units per minute. A positive value updates the stored feedrate when the command is
-      --  accepted.
+      --  Speed in current units per minute. Positive values update the stored feedrate when accepted.
       R        : Dimensionless
-      --  Signed radius in the current units. Positive values select the minor arc; negative values select the major
-      --  arc.
+      --  Signed arc radius in current units (non-zero). Positive `R` selects the shorter arc (< 180°); negative `R`
+      --  selects the longer arc (> 180°).
       )
    with Annotate => (Prunt_Config, Gcode_Command, "G3");
-   --  Perform a counter-clockwise circular or helical move in the XY plane. Axes whose endpoints are omitted do not
-   --  move, and the stored feedrate is used when F is omitted.
+   --  Move along a counter-clockwise circular or helical arc in the XY plane defined by radius `R` (for example,
+   --  `G3 X20 Y10 R10`). An omitted axis ends where it started, although X and Y still travel around the arc, and
+   --  omitting `F` reuses the stored feedrate.
    --
-   --  R must be nonzero, at least one of X and Y must be supplied, and the resolved XY endpoint must differ from the
-   --  start. Violating any of these requirements raises an error before motion is queued or the stored feedrate is
-   --  changed. The distinct-XY requirement applies even when the command contains a Z or E change, so radius form
-   --  cannot produce a full circle or a pure Z/E move.
+   --  `R` must be non-zero, at least one of `X` or `Y` must be given, and the destination XY must differ from the
+   --  start (so radius form cannot draw a full 360° circle—use `I`/`J` offset form for full circles).
    --
-   --  When the absolute value of R exceeds half the endpoint chord, positive R selects the minor arc and negative R
-   --  selects the major arc. When it is no greater than half the chord, Prunt uses the chord midpoint and an effective
-   --  radius of half the chord, producing a semicircle. R's sign has no effect in that case.
+   --  Positive `R` chooses the minor arc (< 180°) and negative `R` chooses the major arc (> 180°). If `|R|` is less
+   --  than or equal to half the distance between start and end, Prunt draws an exact semicircle with radius equal to
+   --  half that distance (ignoring the sign of `R`).
    --
-   --  TODO: Document handling of out-of-bounds conditions.
+   --  Every moving axis must be homed, and the **entire swept arc path** (not only the endpoints) must stay inside
+   --  `Workspace Bounds`; otherwise an error is raised before queuing motion or changing the stored feedrate.
 
    procedure Retract
      (This     : Module_Instance;
       Self_Ref : My_Modules.Module_Instance_Shared_Pointers.Ref;
       Planner  : Planner_Interface'Class;
-      S        : Gcode_Optional_Integer)
+      S        : Gcode_Optional_Integer
+      --  Swap-retract flag (optional). Only omitted or `S0` is supported because Prunt currently supports a single
+      --  extruder.
+      )
    with Annotate => (Prunt_Config, Gcode_Command, "G10");
-   --  Perform a retraction move with the values specified by the last `M207` command. Multiple `G10` commands without
-   --  a `G11` command between them are ignored.
+   --  Retract filament (and optionally Z-hop upward) using the distance, speed, and Z lift set in Configuration or by
+   --  `M207`.
    --
-   --  `S` is accepted for Marlin compatibility, but only omitted or `S0` is supported because Prunt currently has one
-   --  extruder and no swap retract.
+   --  Repeated `G10` commands while already retracted are safely ignored until `G11` recovers.
+
+   --  TODO: Add an animation/diagram showing the G10 firmware retract (E pull-back + optional Z lift) and G11 recover
+   --  (Z lower + E push-forward plus extra recovery length).
 
    procedure Recover
      (This     : Module_Instance;
       Self_Ref : My_Modules.Module_Instance_Shared_Pointers.Ref;
       Planner  : Planner_Interface'Class)
    with Annotate => (Prunt_Config, Gcode_Command, "G11");
-   --  Perform a recovery move with the values specified by the last `M207` and `M208` commands. Multiple `G11`
-   --  commands without a `G10` command between them are ignored.
+   --  Undo a previous `G10` firmware retraction by lowering any Z lift and pushing filament back forward using the
+   --  speed and extra-length settings from Configuration or `M207`/`M208`.
+   --
+   --  Repeated `G11` commands when not currently retracted are safely ignored.
 
    procedure Inch_Units
      (This     : Module_Instance;
       Self_Ref : My_Modules.Module_Instance_Shared_Pointers.Ref;
       Planner  : Planner_Interface'Class)
    with Annotate => (Prunt_Config, Gcode_Command, "G20");
-   --  Set motion input units to inches. Only motion-module coordinates and feedrates are affected.
+   --  Switch motion G-code coordinates and feedrates to **inches** (and cubic inches for E in volumetric mode). Only
+   --  affects motion commands; configuration values and non-motion commands remain in their own units.
 
    procedure Millimeter_Units
      (This     : Module_Instance;
       Self_Ref : My_Modules.Module_Instance_Shared_Pointers.Ref;
       Planner  : Planner_Interface'Class)
    with Annotate => (Prunt_Config, Gcode_Command, "G21");
-   --  Set motion input units to millimeters. Only motion-module coordinates and feedrates are affected.
+   --  Switch motion G-code coordinates and feedrates to **millimetres** (and cubic millimetres for E in volumetric
+   --  mode). Standard mode for 3D-printing slicers.
 
    procedure Save_Current_Position
      (This     : Module_Instance;
       Self_Ref : My_Modules.Module_Instance_Shared_Pointers.Ref;
       Planner  : Planner_Interface'Class;
       S        : Gcode_Integer_Or_No_Value
-      --  Slot to save the current position to. Bare `S` uses slot zero.
+      --  Memory slot number to save into (for example, `G60 S1`). Bare `S` (`G60 S`) saves to slot `0`.
       )
    with Annotate => (Prunt_Config, Gcode_Command, "G60");
-   --  Save the current physical `XYZ` position and logical `E` position to a stored-position slot. The saved `Z`
-   --  leaves out any active firmware retraction Z hop, so it is the height that `G11` would lower the nozzle to.
+   --  Save the current physical XYZ position and logical E position into a numbered memory slot so you can return to
+   --  it later with `G61` or `G60 Q`.
+   --
+   --  Any active `G10` firmware-retraction Z hop is subtracted from the saved Z so restoring later brings the nozzle
+   --  back to the true print height.
 
    procedure Delete_Stored_Position
      (This     : Module_Instance;
       Self_Ref : My_Modules.Module_Instance_Shared_Pointers.Ref;
       Planner  : Planner_Interface'Class;
       D        : Gcode_Integer_Or_No_Value
-      --  Slot to delete, or bare `D` to delete all slots.
+      --  Memory slot number to clear (for example, `G60 D1`), or bare `D` (`G60 D`) to clear every slot.
       )
    with Annotate => (Prunt_Config, Gcode_Command, "G60");
-   --  Delete one or all stored-position slots.
+   --  Delete one saved position slot (`G60 D<slot>`) or clear all saved positions (`G60 D`).
 
    procedure Move_To_Stored_Position
      (This     : Module_Instance;
       Self_Ref : My_Modules.Module_Instance_Shared_Pointers.Ref;
       Planner  : Planner_Interface'Class;
       Q        : Gcode_Integer_Or_No_Value;
-      --  Slot to restore using `G61` behavior. Bare `Q` uses slot zero.
+      --  Memory slot number to restore (for example, `G60 Q1`). Bare `Q` (`G60 Q`) restores slot `0`.
       F        : Gcode_Optional_Float;
-      --  Optional restore feedrate in current units per minute.
+      --  Optional move speed in current units per minute.
       X        : Gcode_Optional_Float_Or_No_Value;
-      --  Optional X restore offset in current units. Bare `X` means zero offset.
+      --  Restore X with an optional offset in current units (`X` alone = `0` offset).
       Y        : Gcode_Optional_Float_Or_No_Value;
-      --  Optional Y restore offset in current units. Bare `Y` means zero offset.
+      --  Restore Y with an optional offset in current units (`Y` alone = `0` offset).
       Z        : Gcode_Optional_Float_Or_No_Value;
-      --  Optional Z restore offset in current units. Bare `Z` means zero offset.
+      --  Restore Z with an optional offset in current units (`Z` alone = `0` offset).
       E        : Gcode_Optional_Float_Or_No_Value
-      --  Optional E restore offset in current units (cubic units in volumetric mode). Bare `E` means zero offset.
+      --  Restore logical E with an optional offset in current units (cubic units in volumetric mode; `E` alone = `0`).
       )
    with Annotate => (Prunt_Config, Gcode_Command, "G60");
-   --  Move to a stored position using `G61` behavior.
+   --  Move back to a position previously saved with `G60 S` (behaves identically to `G61`).
 
    procedure Report_Stored_Positions
      (This     : Module_Instance;
       Self_Ref : My_Modules.Module_Instance_Shared_Pointers.Ref;
       Planner  : Planner_Interface'Class)
    with Annotate => (Prunt_Config, Gcode_Command, "G60");
-   --  Report all stored positions, with `E` in the current logical units (cubic units in volumetric mode).
+   --  Print all currently saved position slots to the log, in the current units (with `E` in cubic units if volumetric
+   --  mode is active).
 
    procedure Return_To_Saved_Position
      (This     : Module_Instance;
       Self_Ref : My_Modules.Module_Instance_Shared_Pointers.Ref;
       Planner  : Planner_Interface'Class;
       F        : Gcode_Optional_Float;
-      --  Optional restore feedrate in current units per minute.
+      --  Optional move speed in current units per minute.
       S        : Gcode_Optional_Integer_Or_No_Value;
-      --  Slot to restore. Omitted or bare `S` uses slot zero.
+      --  Memory slot number to restore (for example, `G61 S1`). Omitted or bare `S` uses slot `0`.
       X        : Gcode_Optional_Float_Or_No_Value;
-      --  Optional X restore offset in current units. Bare `X` means zero offset.
+      --  Restore X with an optional offset in current units (`X` alone = `0` offset).
       Y        : Gcode_Optional_Float_Or_No_Value;
-      --  Optional Y restore offset in current units. Bare `Y` means zero offset.
+      --  Restore Y with an optional offset in current units (`Y` alone = `0` offset).
       Z        : Gcode_Optional_Float_Or_No_Value;
-      --  Optional Z restore offset in current units. Bare `Z` means zero offset.
+      --  Restore Z with an optional offset in current units (`Z` alone = `0` offset).
       E        : Gcode_Optional_Float_Or_No_Value
-      --  Optional E restore offset in current units (cubic units in volumetric mode). Bare `E` means zero offset.
+      --  Restore logical E with an optional offset in current units (cubic units in volumetric mode; `E` alone = `0`).
       )
    with Annotate => (Prunt_Config, Gcode_Command, "G61");
-   --  Restore a saved position. `XYZ` move to the saved physical position, so `G92` offsets set after `G60` do not
-   --  change where they return to. `E` is set to the saved logical position without moving the extruder, so a
-   --  following absolute `E` move continues from the `E` coordinate at `G60`. If no axes are specified, all axes are
-   --  restored. If axes are specified, only those axes are restored and the others do not move. A restored `Z` has the
-   --  firmware retraction Z hop active at `G61` added to it, so a following `G11` lowers the nozzle to the saved `Z`.
+   --  Return to a position previously saved with `G60 S` (for example, `G61 S0 X Y` to restore only X and Y).
+   --
+   --  If no axis letters are given, all axes are restored; if any axis letters are given, only those axes are
+   --  restored. X, Y, and Z move back to their saved physical coordinates (unaffected by `G92` offsets added after
+   --  `G60`), and any currently active `G10` Z hop is added to Z so a later `G11` lands on the saved height.
+   --
+   --  Restoring `E` updates the logical E coordinate without spinning the extruder motor, so subsequent absolute `E`
+   --  moves continue cleanly from the saved E value.
 
    procedure Absolute_Positioning
      (This     : Module_Instance;
       Self_Ref : My_Modules.Module_Instance_Shared_Pointers.Ref;
       Planner  : Planner_Interface'Class)
    with Annotate => (Prunt_Config, Gcode_Command, "G90");
-   --  Use absolute positioning for `XYZ` and `E`, clearing `M82`/`M83` E-axis overrides.
+   --  Interpret `X`, `Y`, `Z`, and `E` coordinates as **absolute** positions measured from the origin (for example,
+   --  `G1 X50` always moves to `X = 50`). Also clears any `M82`/`M83` override on E.
+
+   --  TODO: Add a concise diagram illustrating Absolute (G90) vs Relative (G91) positioning, independent E mode
+   --  (M82/M83), and how G92 shifts the logical coordinate origin without moving the toolhead.
 
    procedure Relative_Positioning
      (This     : Module_Instance;
       Self_Ref : My_Modules.Module_Instance_Shared_Pointers.Ref;
       Planner  : Planner_Interface'Class)
    with Annotate => (Prunt_Config, Gcode_Command, "G91");
-   --  Use relative positioning for `XYZ` and `E`, clearing `M82`/`M83` E-axis overrides.
+   --  Interpret `X`, `Y`, `Z`, and `E` coordinates as **relative** distances from the current position (for example,
+   --  `G1 Z10` moves Z up by 10 units from wherever it is). Also clears any `M82`/`M83` override on E.
 
    procedure Set_Virtual_Position
      (This     : Module_Instance;
       Self_Ref : My_Modules.Module_Instance_Shared_Pointers.Ref;
       Planner  : Planner_Interface'Class;
       X        : Gcode_Optional_Float;
-      --  New logical X coordinate in current units.
+      --  New logical X coordinate for the current position, in current units.
       Y        : Gcode_Optional_Float;
-      --  New logical Y coordinate in current units.
+      --  New logical Y coordinate for the current position, in current units.
       Z        : Gcode_Optional_Float;
-      --  New logical Z coordinate in current units.
+      --  New logical Z coordinate for the current position, in current units.
       E        : Gcode_Optional_Float
-      --  New logical E coordinate in current units (cubic units in volumetric mode).
+      --  New logical E coordinate for the current position, in current units (cubic units in volumetric mode).
       )
    with Annotate => (Prunt_Config, Gcode_Command, "G92");
-   --  Set logical g-code position without physical motion.
+   --  Redefine the printer's current logical coordinates without moving any motors (most commonly `G92 E0` to zero the
+   --  extruder counter between layers or after a purge line).
    --
-   --  Prunt also moves the machine's `E` coordinate into the `E` offset by itself: once it is 1 m from zero, the next
-   --  motion command that starts from a stop resets it to zero, which leaves the logical `E` position unchanged.
+   --  To preserve full numerical precision during very long prints, a motion command that starts while the machine is
+   --  stopped first shifts the internal E counter back to `0` if it is 1 m or more from zero in either direction,
+   --  absorbing the difference into the `G92` E offset, so logical E does not change. A move that would take it more
+   --  than 500 m from zero stops to do the same. This only happens while `Workspace Bounds` leaves E unbounded (the
+   --  default), and a shift that cannot be queued at once waits for a later stop.
 
    procedure E_Axis_Absolute
      (This     : Module_Instance;
       Self_Ref : My_Modules.Module_Instance_Shared_Pointers.Ref;
       Planner  : Planner_Interface'Class)
    with Annotate => (Prunt_Config, Gcode_Command, "M82");
-   --  Override E axis to absolute positioning until `G90` or `G91`.
+   --  Set the extruder (`E`) to **absolute** positioning independently of X, Y, and Z. Stays active until `G90`,
+   --  `G91`, or `M83` is run.
 
    procedure E_Axis_Relative
      (This     : Module_Instance;
       Self_Ref : My_Modules.Module_Instance_Shared_Pointers.Ref;
       Planner  : Planner_Interface'Class)
    with Annotate => (Prunt_Config, Gcode_Command, "M83");
-   --  Override E axis to relative positioning until `G90` or `G91`.
+   --  Set the extruder (`E`) to **relative** positioning independently of X, Y, and Z (common in modern slicers,
+   --  paired with `G90` for XYZ). Stays active until `G90`, `G91`, or `M82` is run.
 
    procedure Volumetric_Settings
      (This     : Module_Instance;
       Self_Ref : My_Modules.Module_Instance_Shared_Pointers.Ref;
       Planner  : Planner_Interface'Class;
       D        : Gcode_Optional_Float_Or_No_Value;
-      --  Filament diameter in current linear units. A positive diameter enables volumetric extrusion; zero or a
-      --  bare D disables it while retaining the configured diameter.
+      --  Filament diameter in current linear units (for example, `M200 D1.75`). Positive `D` turns volumetric mode on;
+      --  `D0` or bare `D` turns volumetric mode off while keeping the stored diameter.
       S        : Gcode_Optional_Integer_Or_No_Value;
-      --  Enable with S1 or a bare S, or disable with S0. Overrides a positive D; D0 always disables.
+      --  Explicitly turn volumetric mode on (`S1` or bare `S`) or off (`S0`). Overrides positive `D`, while `D0`
+      --  always turns volumetric mode off.
       T        : Gcode_Arguments.Argument_Integer := 0
-      --  Tool index. Only zero is supported; omitted selects tool zero.
+      --  Tool index (optional). Only omitted or `T0` is supported.
       )
    with Annotate => (Prunt_Config, Gcode_Command, "M200");
-   --  Set or report volumetric extrusion settings. No D or S reports the current settings. In volumetric mode, E
-   --  coordinates specify volumes converted to filament lengths using the diameter and M221 flow scale.
+   --  Enable, disable, configure, or report **volumetric extrusion** (where `E` values represent filament volume in
+   --  mm³/in³ instead of filament length).
    --
-   --  Saved by `M500`.
+   --  Calling `M200` with neither `D` nor `S` prints the current volumetric mode and filament diameter to the log.
+   --  Prunt converts E volumes to filament length using the configured diameter and `M221` flow scale. Changes can be
+   --  saved with `M500`.
 
    procedure Retraction_Settings
      (This     : Module_Instance;
       Self_Ref : My_Modules.Module_Instance_Shared_Pointers.Ref;
       Planner  : Planner_Interface'Class;
       F        : Gcode_Optional_Float;
-      --  Retract feedrate in current units per minute.
+      --  Retraction speed in current units per minute (for example, `F2700` for 45 mm/s).
       S        : Gcode_Optional_Float;
-      --  Firmware retract length in current units.
+      --  Filament length to retract on `G10`, in current linear units (for example, `S0.8`).
       Z        : Gcode_Optional_Float
-      --  Z lift in current units.
+      --  Optional Z-hop lift height on `G10`, in current linear units (for example, `Z0.4`).
       )
    with Annotate => (Prunt_Config, Gcode_Command, "M207");
-   --  Set or report firmware retract settings. No arguments reports the current settings.
+   --  Configure or report firmware retraction settings used by `G10` (for example, `M207 S0.8 F2700 Z0.4`).
    --
-   --  Saved by `M500`.
+   --  Calling `M207` with no parameters prints the current settings to the log. Only parameters you specify are
+   --  changed. Changes can be saved with `M500`.
 
    procedure Recover_Settings
      (This     : Module_Instance;
       Self_Ref : My_Modules.Module_Instance_Shared_Pointers.Ref;
       Planner  : Planner_Interface'Class;
       F        : Gcode_Optional_Float;
-      --  Recover feedrate in current units per minute.
+      --  Deretraction speed in current units per minute (for example, `F1800` for 30 mm/s).
       S        : Gcode_Optional_Float
-      --  Additional recover length in current units.
+      --  Extra filament length added on top of the retracted distance during `G11`, in current linear units (can be
+      --  negative to recover less).
       )
    with Annotate => (Prunt_Config, Gcode_Command, "M208");
-   --  Set or report firmware recover settings. No arguments reports the current settings.
+   --  Configure or report firmware recovery (deretraction) settings used by `G11` (for example, `M208 S0 F1800`).
    --
-   --  Saved by `M500`.
+   --  Calling `M208` with no parameters prints the current settings to the log. Only parameters you specify are
+   --  changed. Changes can be saved with `M500`.
 
    procedure Set_Auto_Retract
      (This     : Module_Instance;
       Self_Ref : My_Modules.Module_Instance_Shared_Pointers.Ref;
       Planner  : Planner_Interface'Class;
-      S        : Gcode_Optional_Integer)
+      S        : Gcode_Optional_Integer
+      --  `S1` (or `1`–`999`) to enable automatic retract detection, `S0` to disable, or omit to report current state.
+      )
    with Annotate => (Prunt_Config, Gcode_Command, "M209");
-   --  Set or report automatic retract detection. With `S1` to `S999`, qualifying E-only moves are converted to
-   --  firmware retractions. Use `S0` to disable.
+   --  Enable, disable, or report **automatic firmware retraction** (converting ordinary slicer E-only retract and
+   --  unretract moves between `Auto Retract Min Length` and `Auto Retract Max Length` into `G10`/`G11` firmware
+   --  retractions).
+   --
+   --  Calling `M209` with no parameters prints the current state to the log. Not saved by `M500`.
 
    procedure Set_Feedrate_Percentage
      (This     : Module_Instance;
       Self_Ref : My_Modules.Module_Instance_Shared_Pointers.Ref;
       Planner  : Planner_Interface'Class;
       S        : Dimensionless
-      --  New feedrate percentage.
+      --  Speed multiplier as a percentage (for example, `M220 S100` for normal speed, `S50` for half speed, `S150` for
+      --  150%).
       )
    with Annotate => (Prunt_Config, Gcode_Command, "M220");
-   --  Set feedrate percentage.
+   --  Scale the feedrate of upcoming `G0`, `G1`, `G2` and `G3` moves, and of `G61` moves without `F`, by a percentage
+   --  (for example, `M220 S80` to slow down to 80%). A `G0` without `F` still moves at the maximum speed, and firmware
+   --  retraction (`G10`, `G11` and automatic retraction) keeps its own feedrates.
+   --
+   --  Machine kinematic limits are still respected. Not saved by `M500`.
 
    procedure Backup_Feedrate_Percentage
      (This     : Module_Instance;
       Self_Ref : My_Modules.Module_Instance_Shared_Pointers.Ref;
       Planner  : Planner_Interface'Class;
-      B        : Gcode_No_Value)
+      B        : Gcode_No_Value
+      --  Flag with no value (`M220 B`) that saves the current feedrate percentage into the backup slot.
+      )
    with Annotate => (Prunt_Config, Gcode_Command, "M220");
-   --  Backup the current feedrate percentage.
+   --  Save the current feedrate percentage so you can temporarily change speed and later restore it with `M220 R`.
 
    procedure Restore_Feedrate_Percentage
      (This     : Module_Instance;
       Self_Ref : My_Modules.Module_Instance_Shared_Pointers.Ref;
       Planner  : Planner_Interface'Class;
-      R        : Gcode_No_Value)
+      R        : Gcode_No_Value
+      --  Flag with no value (`M220 R`) that restores the feedrate percentage previously saved by `M220 B`.
+      )
    with Annotate => (Prunt_Config, Gcode_Command, "M220");
-   --  Restore the backed-up feedrate percentage.
+   --  Restore the feedrate percentage previously saved with `M220 B`.
 
    procedure Report_Feedrate_Percentage
      (This     : Module_Instance;
       Self_Ref : My_Modules.Module_Instance_Shared_Pointers.Ref;
       Planner  : Planner_Interface'Class)
    with Annotate => (Prunt_Config, Gcode_Command, "M220");
-   --  Report feedrate percentage.
+   --  Print the current feedrate override percentage to the log.
 
    procedure Set_Flow_Percentage
      (This     : Module_Instance;
       Self_Ref : My_Modules.Module_Instance_Shared_Pointers.Ref;
       Planner  : Planner_Interface'Class;
       S        : Dimensionless;
-      --  New flow percentage for future E deltas.
+      --  Extrusion multiplier as a percentage (for example, `M221 S100` for normal flow, `S95` for 95%).
       T        : Gcode_Arguments.Argument_Integer := 0
-      --  Tool index. Only zero is supported; omitted selects tool zero.
+      --  Tool index (optional). Only omitted or `T0` is supported.
       )
    with Annotate => (Prunt_Config, Gcode_Command, "M221");
-   --  Set flow percentage.
+   --  Scale the extrusion amount of all upcoming moves by a percentage (for example, `M221 S95` to reduce flow by 5%).
+   --
+   --  Applies to future E displacements without shifting the logical E coordinate. Not saved by `M500`.
 
    procedure Report_Flow_Percentage
      (This     : Module_Instance;
       Self_Ref : My_Modules.Module_Instance_Shared_Pointers.Ref;
       Planner  : Planner_Interface'Class;
-      T        : Gcode_Arguments.Argument_Integer := 0)
+      T        : Gcode_Arguments.Argument_Integer := 0
+      --  Tool index (optional). Only omitted or `T0` is supported.
+      )
    with Annotate => (Prunt_Config, Gcode_Command, "M221");
-   --  Report flow percentage. T selects the extruder; only omitted or T0 is supported.
+   --  Print the current extrusion flow override percentage to the log.
 
    procedure Wait_For_Motion (Planner : Planner_Interface'Class)
    with Annotate => (Prunt_Config, Gcode_Command, "M400");
-   --  Finish the current motion block and come to a complete stop.
+   --  Wait until all queued moves have physically finished and the printer has come to a complete stop.
    --
-   --  This is mostly provided for compatibility as a zero second pause command will do the same thing. Prunt already
-   --  runs commands in the order they appear in files instead of running them out-of-order like other motion planners,
-   --  so using this for synchronization is unnecessary.
+   --  Provided mainly for compatibility with Marlin G-code (`G4 S0` has the same effect). Prunt already executes
+   --  non-motion commands in strict G-code order, so `M400` is normally not needed for synchronization.
 
    type Motion_Estimation_State is new Estimation_State with record
       Config           : User_Config;

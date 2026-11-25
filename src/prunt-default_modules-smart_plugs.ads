@@ -74,23 +74,35 @@ private
    type User_Config_Plug_Kind is (Disabled, Enabled) with Annotate => (Prunt_Config, User_Config);
 
    type User_Config_Plug (Kind : User_Config_Plug_Kind := Disabled) is record
-      --  Smart plugs are controlled from the web UI, even while the board is disconnected.
-      --  Changes apply on server restart. Applying changed settings releases the old watchdog and switches it off.
+      --  Control a networked smart plug directly from the Prunt web interface, even while the controller board is
+      --  powered off or disconnected.
+      --
+      --  Changes take effect after a server restart. Applying changed settings releases the previous watchdog and
+      --  turns the plug off.
 
       case Kind is
          when Disabled =>
+            --  Do not manage a smart plug.
             null;
 
          when Enabled =>
             Host : Virtual_String := "";
-            --  IPv4 address or DNS hostname, optionally with a port. For example, 10.1.1.29.
+            --  IPv4 address or hostname of the smart plug, with an optional `:port` (for example, `10.1.1.29` or
+            --  `printer-plug.local:80`). Do not include `http://`, URL paths, or credentials.
 
             Provider : Prunt.Smart_Plugs.Provider_Kind := Prunt.Smart_Plugs.Tasmota;
-            --  Plug firmware. Tasmota uses its local HTTP command API and relay 1.
+            --  Firmware running on the smart plug. **Tasmota** communicates over its local HTTP command API and
+            --  controls relay 1.
 
             Watchdog_Seconds : Watchdog_Seconds_Type := 60;
-            --  Auto-off timeout on the plug. Prunt refreshes it every five seconds after a manual power-on.
-            --  A server stop, lost connection, or late refresh requires another manual power-on.
+            --  Auto-off safety timer configured on the smart plug (in seconds).
+            --
+            --  Once you manually turn the plug on from the web UI, Prunt refreshes this timer every 5 seconds. If the
+            --  Prunt server stops, loses network contact, or fails to refresh in time, the plug automatically cuts
+            --  power and stays off until you manually turn it back on.
+
+            --  TODO: Add a timeline diagram showing the 5-second watchdog heartbeat refreshing the plug's auto-off
+            --  countdown, and cutting power automatically if Prunt goes offline.
       end case;
    end record
    with Annotate => (Prunt_Config, User_Config);
@@ -116,10 +128,19 @@ private
    is ((Reason => "Turning the smart plug off", Ends_Run => True, others => <>));
    --  The controller shuts down here, so nothing after it runs.
 
-   procedure Power_Off_Smart_Plug (Planner : Planner_Interface'Class; P : Gcode_No_Value)
+   procedure Power_Off_Smart_Plug
+     (Planner : Planner_Interface'Class;
+      P       : Gcode_No_Value
+      --  Flag with no value (`M81 P`) that selects smart-plug shutdown instead of board power-supply shutdown.
+      )
    with Annotate => (Prunt_Config, Gcode_Command, "M81");
-   --  Safely shut down the board, then turn off the configured smart plug. The board still shuts down if the plug is
-   --  disabled or unavailable.
+   --  Wait for queued moves to finish, safely shut down the controller board, and then turn off the configured smart
+   --  plug.
+   --
+   --  Useful at the end of a print to power down the entire printer automatically. Even if the smart plug is disabled
+   --  or unreachable, the board still shuts down cleanly.
+   --
+   --  Marlin differences: The `P` flag for smart-plug shutdown is specific to Prunt.
 
    protected type Module_Instance is new My_Modules.Module_Instance with
       overriding

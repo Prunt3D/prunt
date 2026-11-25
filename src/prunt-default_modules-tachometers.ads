@@ -77,10 +77,13 @@ private
 
    type User_Config_Tachometer is record
       Enabled : Boolean := False;
-      --  Enable this tachometer. Disabled tachometers remain available in the schema but report 0 RPM.
+      --  Enable RPM measurement on this tachometer input. When disabled, the input always reports `0 RPM`.
 
       Pulses_Per_Revolution : Dimensionless range 1.0E-100 .. 1.0E100 := 1.0;
-      --  Number of tachometer pulses produced per full revolution.
+      --  Number of electrical pulses the fan's tachometer wire outputs per full rotation.
+      --
+      --  Most standard 3-wire and 4-wire PC/3D-printer fans produce `2` pulses per revolution, so if your reported RPM
+      --  reads twice as high as expected, set this to `2`.
    end record
    with Annotate => (Prunt_Config, User_Config);
 
@@ -138,21 +141,23 @@ private
 
    procedure Report_Tachometers (This : Module_Instance; Planner : Planner_Interface'Class)
    with Annotate => (Prunt_Config, Gcode_Command, "M123");
-   --  Report tachometer readings to the log immediately. This will not interrupt readings that are being reported
-   --  on an interval.
+   --  Print the current RPM reading of every enabled tachometer to the log after queued motion finishes.
+   --
+   --  Does not interrupt or change any periodic reporting configured with `M123 S`.
 
    procedure Set_Tachometer_Auto_Report
      (This     : Module_Instance;
       Self_Ref : My_Modules.Module_Instance_Shared_Pointers.Ref;
       Planner  : Planner_Interface'Class;
       S        : Dimensionless
-      --  Interval in seconds between reports. `S0` disables auto-reporting.
+      --  Time between tachometer reports in seconds (for example, `M123 S2`). Use `S0` to turn off auto-reporting.
       )
    with Annotate => (Prunt_Config, Gcode_Command, "M123");
-   --  Report tachometer readings to the log repeatedly with a given interval. If this command has been called
-   --  previously then this will override the previous interval rather than using both.
+   --  Automatically print enabled tachometer RPM readings to the log at a regular interval.
    --
-   --  This command differs from Marlin in that the `S` parameter may be a real number instead of just an integer.
+   --  Calling this command again replaces the previous interval. Use `M123 S0` to stop periodic reports.
+   --
+   --  Marlin differences: `S` accepts decimal numbers as well as integers.
 
    task type Status_Updater is
       entry Start (Config : User_Config; Speed_Status_Setters_In : Tachometer_Speed_Status_Setters);

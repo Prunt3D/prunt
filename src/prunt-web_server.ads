@@ -324,7 +324,9 @@ private
       --  Add Client to the receivers and queue its greeting with the server start time.
 
       entry Remove (Client : Prunt_Client_Access);
-      --  Remove Client from the receivers and return once the server task is not sending to it.
+      --  Remove Client from the receivers and return once the server task is not sending to it. Client may never have
+      --  been registered, as the socket server also finalizes a client whose upgrade failed before
+      --  WebSocket_Initialize, such as one whose echoed Sec-WebSocket-Protocol header overran the output buffer.
 
       procedure Broadcast (Message : String);
       --  Queue Message, which must not be empty, for every receiver, or drop it when there are none.

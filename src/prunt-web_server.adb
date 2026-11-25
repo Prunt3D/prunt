@@ -1781,6 +1781,7 @@ package body Prunt.Web_Server is
       begin
          Receivers.Exclude (Client);
          Ungreeted.Exclude (Client);
+         --  Exclude rather than Delete, as Client may never have been registered.
 
          if Sending_To = Client then
             --  The socket server disables the client before calling WebSocket_Finalize, which ends a send that is

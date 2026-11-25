@@ -170,12 +170,28 @@ package body Config_Parser is
       Token       : Token_Reference := Start_Token;
       Result      : Virtual_String := "";
       Last_Was_LF : Boolean := False;
+
+      function Skip_Whitespace_Without_Blank_Line return Boolean is
+         Line_Feeds : Natural := 0;
+      begin
+         while Token not in No_Token and then Kind (Data (Token)) in Ada_Whitespace loop
+            for C of Text (Token) loop
+               if C = Wide_Wide_Character'Val (10) then
+                  Line_Feeds := Line_Feeds + 1;
+               end if;
+            end loop;
+            Token := Next (Token);
+         end loop;
+
+         return Line_Feeds < 2;
+      end Skip_Whitespace_Without_Blank_Line;
    begin
       Token := Next (Token);
 
-      while Token not in No_Token and then Kind (Data (Token)) in Ada_Whitespace loop
-         Token := Next (Token);
-      end loop;
+      --  A blank line separates developer comments (such as TODO notes) from the item's user-facing description.
+      if not Skip_Whitespace_Without_Blank_Line then
+         return Result;
+      end if;
 
       while Token not in No_Token and then Kind (Data (Token)) in Ada_Comment loop
          declare
@@ -203,9 +219,7 @@ package body Config_Parser is
          end;
          Token := Next (Token);
 
-         while Token not in No_Token and then Kind (Data (Token)) in Ada_Whitespace loop
-            Token := Next (Token);
-         end loop;
+         exit when not Skip_Whitespace_Without_Blank_Line;
       end loop;
 
       return Result;

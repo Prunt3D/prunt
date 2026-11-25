@@ -70,10 +70,15 @@ package Prunt.Default_Modules.Machine_Name is
 private
 
    type User_Config_Machine_Name is record
-      --  This section contains identity information for your machine.
+      --  Identify this printer in the web interface and in G-code safety checks.
 
       Name : Virtual_String := "Printer";
-      --  The machine name reported by M550 and used by M16 checks.
+      --  Name of this printer, shown in the Status view and checked by
+      --  [M16](gcode:Machine_Name.Expected_Printer_Check) so you don't accidentally run G-code sliced for a different
+      --  machine.
+      --
+      --  Can also be changed at runtime with [M550](gcode:Machine_Name.Set_Machine_Name) and saved with
+      --  [M500](gcode:Config_Saving.Save_Settings).
    end record
    with Annotate => (Prunt_Config, User_Config);
 
@@ -121,35 +126,40 @@ private
      (This    : Module_Instance;
       Planner : Planner_Interface'Class;
       P       : Virtual_String
-      --  Expected machine name.
+      --  Expected machine name, wrapped in quotes (for example, `M16 P"Voron 2.4"`).
       )
    with Annotate => (Prunt_Config, Gcode_Command, "M16");
-   --  Halt if the machine name does not match the provided string. The machine name can be set in the configuration
-   --  page or via M550.
+   --  Verify that this file is running on the intended printer, halting with an error if the configured machine name
+   --  does not match `P` exactly.
    --
-   --  This command has the same function as M16 in Marlin but the format is slightly different. Specifically, the
-   --  string to match against must be wrapped in quotation marks and must come after the `P` parameter letter.
+   --  Add this near the start of your slicer's start G-code to prevent running files meant for another printer. Set
+   --  the printer's name in Configuration or with `M550`.
+   --
+   --  Marlin differences: The expected name must follow the `P` parameter and be wrapped in quotation marks (for
+   --  example, `M16 P"Printer"` rather than `M16 Printer`).
 
    procedure Set_Machine_Name
      (This     : Module_Instance;
       Self_Ref : My_Modules.Module_Instance_Shared_Pointers.Ref;
       Planner  : Planner_Interface'Class;
       P        : Virtual_String
-      --  Machine name to set.
+      --  New machine name, wrapped in quotes (for example, `M550 P"Voron 2.4"`).
       )
    with Annotate => (Prunt_Config, Gcode_Command, "M550");
-   --  Set the machine name. Saved by M500. This can also be set in the configuration page. A name fixed by a
-   --  configuration override cannot be changed.
+   --  Change the printer's name at runtime.
    --
-   --  This command has the same function as M550 in Marlin but the format is slightly different. Specifically,
-   --  there is no loose string form.
+   --  Changes can be saved with `M500`, unless the name is locked by a configuration override. You can also edit the
+   --  machine name directly on the Configuration page.
+   --
+   --  Marlin differences: The name must be given as a quoted string after `P` (`M550 P"My Printer"`); unquoted names
+   --  are not accepted.
 
    procedure Report_Machine_Name
      (This     : Module_Instance;
       Self_Ref : My_Modules.Module_Instance_Shared_Pointers.Ref;
       Planner  : Planner_Interface'Class)
    with Annotate => (Prunt_Config, Gcode_Command, "M550");
-   --  Report the current machine name to the log.
+   --  Print the current machine name to the log.
 
    type Machine_Name_Estimation_State is new Estimation_State with record
       Name : Virtual_String;

@@ -183,11 +183,12 @@ private
    function First_User_Visible_Input_Switch return Input_Switch_Name;
 
    type User_Config_Homing_Set_To_Value is record
-      --  This homing method doesn't involve any physical movement. When the homing procedure is initiated, it simply
-      --  sets the current position of the axis to the specified value.
+      --  Mark this axis as homed immediately at `Position` without moving the motor. `G28` then moves the axis to
+      --  `Move To After` at `Slow Approach Velocity`, unless that is `Position`. Useful for axes that have no endstop
+      --  or are positioned manually before homing.
 
       Position : Length range -1.0E100 * mm .. 1.0E100 * mm := 0.0 * mm;
-      --  The position to which the axis will be set when homed.
+      --  Coordinate assigned to the axis's current physical location when `G28` runs.
    end record
    with Annotate => (Prunt_Config, User_Config);
 
@@ -213,13 +214,17 @@ private
      Annotate => (Prunt_Config, User_Config);
 
    type User_Config_Homing_StallGuard2 is record
-      --  StallGuard2 is used with SpreadCycle. The homing module temporarily installs these settings before motion
-      --  and restores the driver's normal settings after homing succeeds, fails, or is cancelled.
+      --  Sensorless homing using TMC2240 **StallGuard2** (works in SpreadCycle mode). Prunt temporarily applies
+      --  these settings before homing—disabling StealthChop2 and ignoring `THIGH`—and restores the driver's normal
+      --  settings automatically once homing finishes, fails, or is cancelled.
       --
-      --  While homing, StealthChop2 is disabled and the selected motor's THIGH setting is ignored.
-      --
-      --  StallGuard homing uses a single approach at the fast approach velocity. There is no slow second approach,
-      --  because stalls are detected less reliably at low velocities and a second stall adds no precision.
+      --  On Cartesian and CoreXY machines, StallGuard homing uses a single pass at `Fast Approach Velocity` with no
+      --  slow second pass, because stall detection is less reliable at low speeds and a second impact does not improve
+      --  accuracy. Linear Delta homing still makes its second pass at `Slow Approach Velocity` with every detector, so
+      --  a tower's threshold must detect the stall at both approach velocities.
+
+      --  TODO: Add a visual sensitivity bar diagram contrasting StallGuard2 (-64 = most sensitive, 63 = least
+      --  sensitive) vs StallGuard4 (0 = least sensitive, 255 = most sensitive).
 
       Motor : Motor_Name := First_StallGuard_Motor with
         Annotate =>
@@ -227,28 +232,34 @@ private
            Options_Expr,
            "[for M in Motor_Name "
            & "when TMC2240_Drivers_Module.Motor_Hardware (M).Kind = TMC2240_UART_Kind => +(M'Image)]");
-      --  Motor whose StallGuard2 output stops the homing move. The motor must drive the axis or delta tower being
-      --  homed.
+      --  TMC2240 motor whose stall output stops this homing move. Must be a motor that drives this axis (or delta
+      --  tower).
 
       Threshold : User_Config_Integer range -64 .. 63 := -64;
-      --  StallGuard2 trigger threshold. Higher values make stall detection less sensitive. Start conservatively and
-      --  tune this value with the homing current and the fast approach velocity.
+      --  Stall detection sensitivity (`-64` to `63`). **Lower values are more sensitive; higher values are less
+      --  sensitive** (the opposite direction from StallGuard4).
+      --
+      --  Start at a sensitive value (`-64`) or, on Cartesian and CoreXY machines, run the **StallGuard Calibration**
+      --  setup wizard to tune this together with `IRUN During Homing` and `Fast Approach Velocity`.
 
       Enable_Filter : Boolean := False;
-      --  Enable filtering. This can improve precision, but reduces the measurement frequency to once every four full
-      --  steps.
+      --  Average StallGuard2 readings over 4 full steps. Can reduce false triggers from vibration, at the cost of
+      --  slightly slower stall response.
    end record
    with Annotate => (Prunt_Config, User_Config);
 
    type User_Config_Homing_StallGuard4 is record
-      --  StallGuard4 is used with StealthChop. The homing module temporarily installs these settings before motion
-      --  and restores the driver's normal settings after homing succeeds, fails, or is cancelled.
+      --  Sensorless homing using TMC2240 **StallGuard4** (works in StealthChop2 mode). Prunt temporarily applies
+      --  these settings before homing—keeping the driver in StealthChop2 at all speeds by ignoring `TPWMTHRS` and
+      --  `THIGH`—and restores normal settings automatically once homing finishes, fails, or is cancelled.
       --
-      --  StealthChop2 must be enabled in the selected motor's driver settings. While homing, the driver stays in
-      --  StealthChop2 at every velocity, regardless of that motor's TPWMTHRS and THIGH settings.
+      --  **Requirement:** `StealthChop2` must be enabled for the selected motor under
+      --  [TMC2240 Drivers](config:TMC2240_Drivers.Motors).
       --
-      --  StallGuard homing uses a single approach at the fast approach velocity. There is no slow second approach,
-      --  because stalls are detected less reliably at low velocities and a second stall adds no precision.
+      --  On Cartesian and CoreXY machines, StallGuard homing uses a single pass at `Fast Approach Velocity` with no
+      --  slow second pass, because stall detection is less reliable at low speeds and a second impact does not improve
+      --  accuracy. Linear Delta homing still makes its second pass at `Slow Approach Velocity` with every detector, so
+      --  a tower's threshold must detect the stall at both approach velocities.
 
       Motor : Motor_Name := First_StallGuard_Motor with
         Annotate =>
@@ -256,94 +267,116 @@ private
            Options_Expr,
            "[for M in Motor_Name "
            & "when TMC2240_Drivers_Module.Motor_Hardware (M).Kind = TMC2240_UART_Kind => +(M'Image)]");
-      --  Motor whose StallGuard4 output stops the homing move. The motor must drive the axis or delta tower being
-      --  homed.
+      --  TMC2240 motor whose stall output stops this homing move. Must be a motor that drives this axis (or delta
+      --  tower).
 
       Threshold : User_Config_Integer range 0 .. 255 := 255;
-      --  StallGuard4 trigger threshold. Higher values make stall detection more sensitive. Start conservatively and
-      --  tune this value with the homing current and the fast approach velocity.
+      --  Stall detection sensitivity (`0` to `255`). **Higher values are more sensitive; lower values are less
+      --  sensitive** (the opposite direction from StallGuard2).
+      --
+      --  Start at a sensitive value (`255`) or, on Cartesian and CoreXY machines, run the **StallGuard Calibration**
+      --  setup wizard to tune this together with `IRUN During Homing` and `Fast Approach Velocity`.
 
       Enable_Filter : Boolean := False;
-      --  Enable filtering. This can improve precision, but reduces the measurement frequency to once every four full
-      --  steps.
+      --  Average StallGuard4 readings over 4 full steps. Can reduce false triggers from vibration, at the cost of
+      --  slightly slower stall response.
    end record
    with Annotate => (Prunt_Config, User_Config);
 
    type User_Config_Homing_Detector (Kind : User_Config_Homing_Detector_Kind := Disabled) is record
-      --  Select the detector used to terminate a homing approach.
+      --  Choose what signals that the axis has reached its home position: a physical endstop switch or sensorless
+      --  TMC2240 StallGuard detection.
 
       case Kind is
          when Disabled =>
-            --  No detector has been configured. Detector-based homing cannot run until another option is selected.
+            --  No detector selected yet. Choose an endstop switch or StallGuard option before running `G28`.
             null;
 
          when Input_Switch =>
-            --  Stop on a physical input configured by the Input Switches module.
+            --  Stop when a physical endstop switch (configured under [Input Switches](config:Input_Switches.Switches))
+            --  triggers.
             Switch : Input_Switch_Name := First_User_Visible_Input_Switch with
               Annotate =>
                 (Prunt_Config,
                  Options_Expr,
                  "[for S in Input_Switch_Name "
                  & "when Input_Switches_Module.Input_Switch_Hardware (S).Visible_To_User => +(S'Image)]");
-            --  Physical endstop input. Its normally-closed setting determines the triggered state.
+            --  Physical endstop input to monitor. Make sure the switch is enabled and its Normally Open / Normally
+            --  Closed setting matches your wiring.
 
          when StallGuard2 =>
-            --  Stop when the selected motor's StallGuard2 output reports a stall.
+            --  Stop when the chosen TMC2240 driver detects a motor stall in SpreadCycle mode.
             StallGuard2_Parameters : User_Config_Homing_StallGuard2 := (others => <>);
 
          when StallGuard4 =>
-            --  Stop when the selected motor's StallGuard4 output reports a stall.
+            --  Stop when the chosen TMC2240 driver detects a motor stall in StealthChop2 mode.
             StallGuard4_Parameters : User_Config_Homing_StallGuard4 := (others => <>);
       end case;
    end record
    with Annotate => (Prunt_Config, User_Config);
 
    type User_Config_Homing_Motion is record
-      --  Settings for homing sequences. The machine approaches quickly, executes a bounded tail when a detector stops
-      --  the move, backs off far enough to release every detector, and approaches again at the slower velocity. During
-      --  delta homing all three towers approach simultaneously and each motor monitors its configured detector.
+      --  Speeds and safety distances used during a homing move.
       --
-      --  An axis that homes to a StallGuard detector stops after the fast approach. It does not back off and approach
-      --  again.
+      --  **Physical endstop sequence:** If the switch is already pressed, back off first; approach at `Fast Approach
+      --  Velocity` and decelerate smoothly within `Maximum Overtravel`; back off by `Backoff Distance` until the
+      --  switch releases; then perform a second precision pass at `Slow Approach Velocity`.
+      --
+      --  **Sensorless (StallGuard) sequence:** On Cartesian and CoreXY machines, stops after the single fast pass (no
+      --  backoff and slow second pass).
+      --
+      --  **Linear Delta sequence:** All three towers move upward together and each monitors its own detector. They
+      --  always make both passes, with the backoff and release check between them, StallGuard detectors included.
+
+      --  TODO: Add a step-by-step animation/diagram of the homing sequence showing Fast Approach, Maximum Overtravel
+      --  deceleration tail, Backoff Distance, Slow Approach, Home Position, and Move To After (comparing Input Switch
+      --  two-pass homing vs StallGuard single-pass homing).
 
       Fast_Approach_Velocity : Velocity range 0.000_001 * mm / s .. 1.0E100 * mm / s := 50.0 * mm / s;
-      --  Requested velocity for the first detector approach. Normal kinematic limits still apply, so the actual
-      --  velocity may be lower. For delta homing this is the upward Cartesian-Z velocity shared by all three towers.
+      --  Speed for the initial search toward the endstop (capped by your normal kinematic limits). For sensorless
+      --  homing on Cartesian and CoreXY machines this is the only approach speed; for linear-delta printers it is the
+      --  shared upward Z speed of all three towers in their first pass.
 
       Slow_Approach_Velocity : Velocity range 0.000_001 * mm / s .. 1.0E100 * mm / s := 5.0 * mm / s;
-      --  Requested velocity for the second, more precise detector approach and for backoff and post-home moves.
-      --  Normal kinematic limits still apply. StallGuard detectors have no second approach, so for them this is only
-      --  the backoff and post-home velocity.
+      --  Speed for the second, high-precision endstop touch, as well as backoff and `Move To After` moves (capped by
+      --  normal kinematic limits). For StallGuard homing on Cartesian and CoreXY machines (which skips the slow pass),
+      --  this only sets the backoff and post-home speed. Linear-delta towers make their second pass at this speed with
+      --  StallGuard detectors too.
 
       Maximum_Overtravel : Length range 0.000_001 * mm .. 1.0E100 * mm := 1.0 * mm;
-      --  Maximum distance the machine may continue towards the endstop after it triggers. Set this no greater than the
-      --  distance the endstop and machine can safely travel beyond the trigger point. The same limit is used for both
-      --  approaches.
+      --  Maximum distance the axis is allowed to keep moving past the trigger point while decelerating to a stop.
+      --
+      --  Set this **no larger** than the extra travel your endstop switch and mechanics can safely absorb past the
+      --  trigger point—for example, `1–2 mm` for a microswitch, or a small value for a rigid hard stop. Prunt
+      --  automatically caps the approach speed if needed so it can always stop within this distance.
 
       Backoff_Distance : Length range 0.000_001 * mm .. 1.0E100 * mm := 2.0 * mm;
-      --  Distance moved away from the detector after the fast pass and, when necessary, before the fast pass. Every
-      --  detector must be inactive at the end of this move or homing fails. StallGuard detectors back off only before
-      --  the fast pass, when the detector is already active.
+      --  Distance moved away from the endstop to release it before the slow pass (and before the fast pass if the
+      --  switch is already triggered when homing starts). If the detector is still triggered after backing off, homing
+      --  fails safely. StallGuard homing on Cartesian and CoreXY machines only uses this before the fast pass if the
+      --  stall signal is already active.
 
       Fast_Maximum_Travel : Length range 0.000_001 * mm .. 1.0E100 * mm := 400.0 * mm;
-      --  Maximum physical travel allowed while searching for a detector during the fast pass. Homing fails if any
-      --  participating detector has not triggered within this distance.
+      --  Safety travel limit for the fast approach. Set slightly larger than your axis's full travel length; if the
+      --  detector does not trigger within this distance, Prunt stops with a homing error instead of grinding forever.
 
    end record
    with Annotate => (Prunt_Config, User_Config);
 
    type User_Config_Homing_To_Detector is record
-      --  Home a non-delta axis with the shared fast-approach, backoff, and slow-approach sequence.
+      --  Move the axis toward an endstop switch or physical stop until the configured detector triggers.
 
       Detector : User_Config_Homing_Detector := (others => <>);
-      --  Detector used by the motors participating in this axis. A physical input is shared by those motors, while
-      --  sensorless homing uses the selected detector motor's DIAG0 input, which may be shared with other drivers.
+      --  Endstop switch or TMC2240 StallGuard detector that stops the homing move.
 
       Move_Towards_Negative_Infinity : Boolean := True;
-      --  Select the approach direction.
+      --  Direction the axis moves to find the endstop. Enable to home toward the **minimum** end (e.g., `0 mm`), or
+      --  disable to home toward the **maximum** end (e.g., `300 mm`).
 
       Home_Position : Length range -1.0E100 * mm .. 1.0E100 * mm := 0.0 * mm;
-      --  Known axis position at the detector trigger point. It may lie outside the normal travel limits.
+      --  Exact axis coordinate at the point where the detector triggers (for example, `0 mm` at a minimum endstop or
+      --  `300 mm` at a maximum endstop). May lie outside the normal printable
+      --  [Workspace Bounds](config:Kinematics.Kinematics.Workspace_Bounds).
    end record
    with Annotate => (Prunt_Config, User_Config);
 
@@ -351,32 +384,33 @@ private
    with Annotate => (Prunt_Config, User_Config);
 
    type User_Config_Homing_Method (Kind : User_Config_Homing_Method_Kind := Disabled) is record
-      --  This section allows you to select the homing method for this axis. Homing is the process of moving the axes
-      --  to a known, fixed position so that the machine knows the location of the toolhead.
+      --  Choose how this axis establishes its known position when [G28](gcode:Homing.Auto_Home) runs.
 
       case Kind is
          when Disabled =>
-            --  Homing is not yet configured for this axis. Movement on this axis will be disabled until a homing
-            --  method is selected and configured.
+            --  Homing is not configured for this axis yet. Normal moves on this axis are blocked until you choose a
+            --  homing method.
             null;
 
          when Set_To_Value =>
-            --  Mark the current axis position as a configured value without moving toward a detector.
+            --  Treat the axis's current location as a fixed coordinate. The axis only moves afterwards, to
+            --  `Move To After`, when that differs from `Position`.
             Set_To_Value : User_Config_Homing_Set_To_Value;
 
          when Home_To_Detector =>
-            --  Perform a standard homing sequence.
+            --  Move toward an endstop switch or sensorless stall stop to find the axis's exact position.
             Home_To_Detector : User_Config_Homing_To_Detector;
       end case;
    end record
    with Annotate => (Prunt_Config, User_Config);
 
    type User_Config_Homing_Prereq_Must_Be_At_Position is record
-      --  This axis must be homed prior to the parent axis and it must be at a specified position.
+      --  Require this other axis to be homed and parked at `Position` before homing the current axis.
 
       Position : Length range -1.0E100 * mm .. 1.0E100 * mm := 0.0 * mm;
-      --  The position to move this axis to before homing the parent axis. This position must be within the machine's
-      --  travel limits.
+      --  Coordinate to move the prerequisite axis to before homing begins. Must lie inside
+      --  [Workspace Bounds](config:Kinematics.Kinematics.Workspace_Bounds). With a circular workspace, it is checked
+      --  as `Move To After` is, with an unhomed X or Y taken to be at `0`.
    end record
    with Annotate => (Prunt_Config, User_Config);
 
@@ -384,21 +418,22 @@ private
    with Annotate => (Prunt_Config, User_Config);
 
    type User_Config_Homing_Prereq (Kind : User_Config_Homing_Prereq_Kind := No_Requirement) is record
-      --  This setting defines the required state of the selected axis before the parent axis can be homed. For
-      --  example, you might require the Z-axis to be at a certain height before homing the X and Y axes to prevent
-      --  the nozzle from crashing into the bed.
+      --  Require another axis to be homed—or moved to a specific safe coordinate—before this axis homes.
+      --
+      --  **Common uses:** Move Z to a safe height before homing X/Y so the nozzle clears bed clips, or move X and Y to
+      --  the centre of the bed before homing Z with a bed probe.
 
       case Kind is
          when No_Requirement =>
-            --  There are no requirements for this axis during homing.
+            --  This axis can be in any state while the parent axis homes.
             null;
 
          when Must_Be_Homed =>
-            --  This axis must be homed prior to the parent axis, but the position does not matter.
+            --  Home this axis first if it is not already homed, without moving it to a specific position.
             null;
 
          when Must_Be_At_Position =>
-            --  Home this prerequisite axis and move it to the configured position before homing the parent axis.
+            --  Home this axis if needed and move it to the specified coordinate before homing the parent axis.
             Must_Be_At_Position : User_Config_Homing_Prereq_Must_Be_At_Position;
       end case;
    end record
@@ -410,20 +445,28 @@ private
      Annotate => (Prunt_Config, User_Config);
 
    type User_Config_Axis_Homing is record
-      --  This section contains the homing procedure configuration for a single axis.
+      --  Homing settings for a single axis.
 
       Homing_Method : User_Config_Homing_Method := (others => <>);
-      --  Select the homing method and configure its parameters.
+      --  Choose whether this axis homes to an endstop/StallGuard detector or sets a fixed coordinate at its current
+      --  location.
 
       Motion : User_Config_Homing_Motion := (others => <>);
-      --  Motion profile used by Home_To_Detector.
+      --  Approach speeds, backoff, and safety limits used when `Homing Method` is set to `Home To Detector`. With
+      --  `Set To Value`, only `Slow Approach Velocity` is used: it is the speed of the move to `Move To After`.
 
       Move_To_After : Length range -1.0E100 * mm .. 1.0E100 * mm := 0.0 * mm;
-      --  Immediately after the homing procedure for this axis is complete, the axis will move to this position. This
-      --  position must be within the machine's travel limits, or homing fails.
+      --  Coordinate the axis moves to immediately after homing finishes (at `Slow Approach Velocity`). Must lie inside
+      --  [Workspace Bounds](config:Kinematics.Kinematics.Workspace_Bounds) or homing fails—this is also how you pull
+      --  back into the workspace when `Home Position` sits outside it.
+      --
+      --  With a circular workspace, this check treats an unhomed X or Y as being at `0`, because its real position is
+      --  unknown, so the move can still leave the circle when that axis is away from the centre. Even a plain `G28`
+      --  homes one of X and Y before the other. Keep the `Move To After` of X and Y near `0`, or leave the other axis
+      --  near the centre before homing.
 
       Prerequisites : User_Config_Homing_Prereq_Array := [others => <>];
-      --  Define the required state of each other axis before this axis can be homed.
+      --  Require other axes to be homed or moved to safe positions before this axis homes.
    end record
    with Annotate => (Prunt_Config, User_Config);
 
@@ -434,50 +477,54 @@ private
      Annotate => (Prunt_Config, User_Config);
 
    type User_Config_Linear_Delta_Homing is record
-      --  Homing settings used only with linear-delta kinematics. A G28 request for any of X, Y, or Z homes all three
-      --  towers together: fast approach, backoff, slow approach, coordinate reset, and an optional final Z move.
+      --  Grouped three-tower homing for **Linear Delta** printers. Running `G28` (even with `X`, `Y`, or `Z`) always
+      --  homes all three towers upward together, resets coordinates, and moves to `Move To After`. The towers make a
+      --  fast pass, back off by `Backoff Distance`, and make a second pass at `Slow Approach Velocity`, whatever their
+      --  detectors, so a StallGuard tower touches its end twice.
       --
-      --  Warning: while one tower is stopping, the other towers continue towards their detectors. Large endstop-hit
-      --  offsets therefore increase the temporary XY excursion during homing and can move the toolhead outside the
-      --  configured workspace. Only configure offsets that are mechanically safe for the complete homing movement.
-      --  Towers sharing an input also move individually during their final detector passes, which introduces an
-      --  additional lateral excursion.
+      --  **Warning:** When one tower reaches its endstop first, the other towers keep moving up until they hit theirs.
+      --  Large `Endstop Hit Offset X/Y` values (or towers sharing one switch input, which adds individual slow passes)
+      --  cause sideways effector movement during homing that can swing outside the workspace. Only use offsets that
+      --  are mechanically safe across the entire homing travel.
+
+      --  TODO: Add a top-down and side-view diagram of linear-delta homing showing Towers A/B/C, Home_Z,
+      --  Endstop_Hit_Offset_X/Y, and the lateral effector swing when towers trigger at different heights.
 
       Endstop_Hit_Offset_X : Length range -1.0E100 * mm .. 1.0E100 * mm := 0.0 * mm;
-      --  Nozzle X offset from the workspace centre when all three tower detectors are at their trigger points. A
-      --  circular workspace is always centred on X=0, Y=0.
+      --  Nozzle X offset from the bed centre (`X = 0`) when all three tower carriages sit right at their endstop
+      --  trigger points.
 
       Endstop_Hit_Offset_Y : Length range -1.0E100 * mm .. 1.0E100 * mm := 0.0 * mm;
-      --  Nozzle Y offset from the workspace centre when all three tower detectors are at their trigger points. A
-      --  circular workspace is always centred on X=0, Y=0.
+      --  Nozzle Y offset from the bed centre (`Y = 0`) when all three tower carriages sit right at their endstop
+      --  trigger points.
 
       Home_Z : Length range -1.0E100 * mm .. 1.0E100 * mm := 0.0 * mm;
-      --  Nozzle Z coordinate when all three tower detectors are at their trigger points. The retained deceleration
-      --  tail moves beyond this point; its endpoint is calculated from the planned profile and is not assigned Home_Z.
+      --  Nozzle Z height when all three tower carriages sit right at their endstop trigger points (the deceleration
+      --  overtravel tail moves slightly above this point and is accounted for automatically).
 
       Tower_A : User_Config_Homing_Detector := (others => <>);
-      --  Select the homing detector for tower A. Towers may share an input; motors using that input stop together.
+      --  Homing detector for tower A (front-left). Towers may share a switch input; motors sharing an input stop
+      --  together and then perform individual slow passes.
 
       Tower_B : User_Config_Homing_Detector := (others => <>);
-      --  Select the homing detector for tower B. Towers may share an input; motors using that input stop together.
+      --  Homing detector for tower B (front-right). Towers may share a switch input.
 
       Tower_C : User_Config_Homing_Detector := (others => <>);
-      --  Select the homing detector for tower C. Towers may share an input; motors using that input stop together.
+      --  Homing detector for tower C (rear). Towers may share a switch input.
 
       Motion : User_Config_Homing_Motion := (others => <>);
-      --  Motion profile shared by all three towers. The motors approach together and start the same retained
-      --  deceleration tail when their configured detectors trigger. Motors sharing an input start their tails
-      --  together, then receive individual slow passes after the shared signal has been released. A failure on any
-      --  tower leaves X, Y, and Z unhomed.
+      --  Shared approach speeds, backoff, and safety limits for all three towers. If any tower fails to trigger or
+      --  release its detector, X, Y, and Z remain unhomed.
 
       Move_To_After : Length range -1.0E100 * mm .. 1.0E100 * mm := 0.0 * mm;
-      --  Cartesian Z position to move to after successful homing. It must lie within the configured Z limits.
+      --  Z height to move to after homing succeeds. Must lie within the configured Z limits in
+      --  [Workspace Bounds](config:Kinematics.Kinematics.Workspace_Bounds).
    end record
    with Annotate => (Prunt_Config, User_Config);
 
    type User_Config_Homing_Configuration is record
-      --  The available options will change based on the selected kinematics mode. Set the kinematics mode for your
-      --  printer before configuring these settings.
+      --  Configure how your printer finds its home position. The available options change automatically to match the
+      --  layout chosen in [Kinematics](config:Kinematics.Kinematics.Kinematics_Kind), so configure kinematics first.
 
       Axes : User_Config_Axis_Homing_Array := [others => <>] with
         Annotate =>
@@ -487,7 +534,7 @@ private
            Kinematics_Module.Kinematics_Kind_Config_Path,
            "Cartesian",
            "Core_XY");
-      --  Configure X, Y, and Z separately. This is displayed for Cartesian and CoreXY kinematics.
+      --  Per-axis homing settings for X, Y, and Z (shown for Cartesian and CoreXY machines).
 
       Linear_Delta_Homing : User_Config_Linear_Delta_Homing := (others => <>) with
         Annotate => (Prunt_Config, Experimental),
@@ -497,9 +544,8 @@ private
            Kinematics_Module.Module_Instance'Tag,
            Kinematics_Module.Kinematics_Kind_Config_Path,
            "Linear_Delta");
-      --  Configure grouped three-tower homing. This is displayed for linear-delta kinematics. Bare G28, G28 X,
-      --  G28 Y, and G28 Z all run the complete grouped procedure; individual Cartesian axes cannot be homed
-      --  separately.
+      --  Grouped three-tower homing settings (shown for Linear Delta machines). Any `G28` command (`G28`, `G28 X`,
+      --  `G28 Y`, or `G28 Z`) homes all three towers together.
    end record
    with Annotate => (Prunt_Config, User_Config);
 
@@ -692,18 +738,22 @@ private
       Self_Ref : My_Modules.Module_Instance_Shared_Pointers.Ref;
       Planner  : Planner_Interface'Class;
       X        : Gcode_Optional_No_Value;
-      --  If included then the X axis will be homed.
+      --  Flag with no value (`G28 X`) to home the X axis.
       Y        : Gcode_Optional_No_Value;
-      --  If included then the Y axis will be homed.
+      --  Flag with no value (`G28 Y`) to home the Y axis.
       Z        : Gcode_Optional_No_Value
-      --  If included then the Z axis will be homed.
+      --  Flag with no value (`G28 Z`) to home the Z axis.
       )
    with Annotate => (Prunt_Config, Gcode_Command, "G28");
-   --  Home the specified axes using the method and parameters specified in the configuration. If no axes are specified
-   --  then all homing axes are homed.
+   --  Home the selected axes (or all axes when no flags are given, e.g. `G28`) using the detectors, speeds, and
+   --  prerequisites configured under Homing.
    --
-   --  The `ABCUVW` parameters from Marlin are not present as Prunt does not support these axes. The `LOR` parameters
-   --  are not present but are planned for a future version. These parameters are present in Marlin.
+   --  On Cartesian and CoreXY machines you can home individual axes (for example, `G28 X Y`); any prerequisite axes
+   --  are homed or positioned automatically first. On Linear Delta machines, any `G28` command homes all three towers
+   --  together.
+   --
+   --  Marlin differences: The `A`, `B`, `C`, `U`, `V`, `W` axis flags are not supported, and the `L`, `O`, and `R`
+   --  options are not yet implemented.
 
    protected type Module_Instance is new My_Modules.Module_Instance and Module_Instance_Interface with
       procedure Initialize

@@ -99,20 +99,22 @@ private
 
    procedure Power_On (Planner : Planner_Interface'Class)
    with Annotate => (Prunt_Config, Gcode_Command, "M80");
-   --  Turn on the power supply.
+   --  Turn on the printer's main power supply after queued motion finishes.
 
    procedure Report_Power_State
      (Planner : Planner_Interface'Class;
       S       : Gcode_No_Value
-      --  Select the power-state reporting variant.
+      --  Flag with no value (`M80 S`) that reports the power supply state instead of turning power on.
       )
    with Annotate => (Prunt_Config, Gcode_Command, "M80");
-   --  Report the power supply state.
+   --  Print whether the printer's main power supply is currently on or off to the log.
 
    procedure Power_Off (Planner : Planner_Interface'Class)
    with Annotate => (Prunt_Config, Gcode_Command, "M81");
-   --  Turn off the power supply. The X, Y and Z axes are marked unhomed first. If G-code is cancelled before queued
-   --  motion stops, the supply stays on.
+   --  Turn off the printer's main power supply after queued motion finishes.
+   --
+   --  Because turning off power can release the stepper motors, X, Y, and Z are marked unhomed before power is cut.
+   --  If G-code is cancelled before queued moves finish, the power supply stays on.
 
    protected type Module_Instance is new My_Modules.Module_Instance with
       overriding

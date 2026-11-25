@@ -181,6 +181,8 @@ package body Prunt.Default_Modules.Internal_Status_Reporter.Test is
          Check_Accepted ("M154 S9223372036.854774", Duration'Last - 0.000_01, Duration'Last);
          --  Dimensionless (Duration'Last), which rounds up past Duration'Last.
          Check_Rejected ("M154 S9223372036.854776");
+         --  Duration'Last itself, which parses to the same Dimensionless.
+         Check_Rejected ("M154 S9223372036.854775807");
          Check_Rejected ("M154 S1000000000000");
          --  The updater must still be running after the long intervals.
          Check_Accepted ("M154 S0", 0.0, 0.0);

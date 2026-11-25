@@ -75,11 +75,14 @@ package Prunt.Default_Modules.Machine_Idle_Timeout is
 private
 
    type User_Config_Machine_Idle_Timeout is record
-      --  Configure the inactivity shutdown timer.
+      --  Automatic safety shutdown when the printer sits idle without moving.
 
       Timeout : Time range 0.0 * s .. 1.0E12 * s := 0.0 * s;
-      --  Maximum time without queued or executing moves before Prunt reports a recoverable error. Set this to zero to
-      --  disable inactivity shutdown. M85 S changes this value at runtime, and M500 persists the change.
+      --  Maximum time the machine may sit with no queued or running moves before Prunt stops with a recoverable
+      --  error. Set to `0` to disable the idle timeout.
+      --
+      --  Can be changed at runtime with [M85](gcode:Machine_Idle_Timeout.Set_Inactivity_Shutdown) and saved with
+      --  [M500](gcode:Config_Saving.Save_Settings).
    end record
    with Annotate => (Prunt_Config, User_Config);
 
@@ -131,19 +134,21 @@ private
       Self_Ref : My_Modules.Module_Instance_Shared_Pointers.Ref;
       Planner  : Planner_Interface'Class;
       S        : Dimensionless
-      --  Maximum motion-idle time in seconds. `S0` disables the timeout.
+      --  Idle timeout in seconds (for example, `M85 S600` for 10 minutes). Use `S0` to disable the timeout.
       )
    with Annotate => (Prunt_Config, Gcode_Command, "M85");
-   --  Set the maximum time the machine may remain without queued or executing moves. When the timeout expires, Prunt
-   --  reports a recoverable error. Motion restarts the timer. Use `S0` to disable the timeout. Saved by M500. A
-   --  timeout fixed by a configuration override cannot be changed.
+   --  Set how long the printer can sit idle without queued or running motion before shutting down with a recoverable
+   --  error.
+   --
+   --  Any new move resets the timer. Use `M85 S0` to disable the timeout. Changes can be saved with `M500`, unless
+   --  the timeout is locked by a configuration override.
 
    procedure Report_Inactivity_Shutdown
      (This     : Module_Instance;
       Self_Ref : My_Modules.Module_Instance_Shared_Pointers.Ref;
       Planner  : Planner_Interface'Class)
    with Annotate => (Prunt_Config, Gcode_Command, "M85");
-   --  Report the current inactivity timeout to the log.
+   --  Print the current inactivity timeout setting to the log.
 
    task type Inactivity_Watchdog is
       entry Start;

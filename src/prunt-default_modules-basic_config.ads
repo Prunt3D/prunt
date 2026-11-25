@@ -59,11 +59,11 @@ package Prunt.Default_Modules.Basic_Config is
 private
 
    type User_Config_Prunt is record
-      --  This section contains general settings for Prunt.
+      --  General settings for Prunt.
 
       Enabled : Boolean := False;
-      --  This is the main switch to enable or disable all functionality of your machine. Enable this after configuring
-      --  all other settings.
+      --  Master switch for your printer. Leave this off while you set up your motors, heaters, thermistors, and
+      --  kinematics, then turn it on once everything is configured and double-checked.
    end record
    with Annotate => (Prunt_Config, User_Config);
 

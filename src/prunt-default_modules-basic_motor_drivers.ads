@@ -66,8 +66,11 @@ private
 
    type User_Config_Basic_Motor is record
       Microsteps : Dimensionless range 1.0 .. 1.0E100 := 1.0;
-      --  This setting does not change the settings if the motor driver. It should be set to match the external
-      --  settings of the driver.
+      --  Number of microsteps per full step configured externally on this driver (for example via DIP switches or
+      --  jumpers).
+      --
+      --  Prunt cannot change a basic driver's microstepping over software, so this value must match the hardware
+      --  setting for movement distances to be accurate.
    end record
    with Annotate => (Prunt_Config, User_Config);
 

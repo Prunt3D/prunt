@@ -71,21 +71,31 @@ package Prunt.Default_Modules.Fans is
 private
 
    type User_Config_Fan_Dynamic_Duty_Cycle is record
-      --  Allow this fan to be controlled while the printer is running with M106 and M107.
+      --  Control this fan's speed from G-code using [M106](gcode:Fans.Set_Fan_Speed_For_Default_Fan) and
+      --  [M107](gcode:Fans.Turn_Off_Default_Fan) (typically used for part-cooling or auxiliary fans).
 
       Disable_Below : PWM_Scale := 0.0;
-      --  Turn the fan fully off when the requested duty cycle is below this threshold.
+      --  Minimum duty cycle (`0.0` to `1.0`) needed to keep the fan spinning. If a requested speed scales to a duty
+      --  cycle below this value, Prunt turns the fan completely off (`0.0`) instead so the motor doesn't stall or
+      --  buzz.
 
       Maximum_Duty_Cycle : PWM_Scale := 1.0;
-      --  Duty cycle used when g-code requests 100% fan power.
+      --  Actual duty cycle (`0.0` to `1.0`) sent to the fan when G-code requests 100% speed (`M106 S255`). All
+      --  requested speeds scale proportionally from `0` up to this cap.
+      --
+      --  For example, setting this to `0.8` limits a noisy or oversized fan to 80% power at `S255`, and 40% at `S128`.
+
+      --  TODO: Add an interactive graph/widget mapping M106 S (0..255) to the resulting PWM duty cycle, showing the
+      --  linear ramp up to Maximum_Duty_Cycle and the zero cutoff below Disable_Below.
    end record
    with Annotate => (Prunt_Config, User_Config);
 
    type User_Config_Fan_Always_On is record
-      --  Keep this fan running whenever Prunt is connected to the machine.
+      --  Run this fan continuously at a fixed speed whenever Prunt is connected (typically used for hotend heatsink
+      --  or electronics cooling fans). Trying to control an always-on fan with `M106` or `M107` raises an error.
 
       Duty_Cycle : PWM_Scale := 1.0;
-      --  Fixed duty cycle for the fan.
+      --  Fixed speed for the fan, from `0.0` (off) to `1.0` (full speed).
    end record
    with Annotate => (Prunt_Config, User_Config);
 
@@ -93,7 +103,8 @@ private
    with Annotate => (Prunt_Config, User_Config);
 
    type User_Config_Fan_Control_Method (Kind : User_Config_Fan_Control_Method_Kind := Always_On) is record
-      --  Select how this fan is controlled.
+      --  Choose whether this fan's speed is controlled by G-code (`Dynamic Duty Cycle`) or stays on continuously
+      --  (`Always On`).
 
       case Kind is
          when Dynamic_Duty_Cycle =>
@@ -108,33 +119,36 @@ private
    type User_Config_Fan_Fixed_Switching is record
       PWM_Frequency : Frequency range 0.0 * hertz .. 1.0E100 * hertz := 30.0 * hertz with
         Annotate => (Prunt_Config, Max, "Fan_Hardware (Index_?).Maximum_PWM_Frequency");
-      --  Set the PWM frequency. Low frequencies such as 30 Hz are often best for 2-wire fans, while 4-wire PWM fans
-      --  usually require much higher values such as 25000 Hz.
+      --  How fast the fan output switches on and off to regulate speed.
       --
-      --  Setting this value to 0 Hz will still allow the fan to turn on and off, but there will be no PWM, it will
-      --  just be on or off.
+      --  **Typical values:** `30 Hz` works well for most 2-wire and 3-wire fans (higher frequencies often make them
+      --  whine or stall at low speeds). 4-wire PWM fans usually expect `25000 Hz` (25 kHz) on their PWM pin.
+      --
+      --  Setting this to `0 Hz` disables PWM dimming and switches the fan strictly on or off.
    end record
    with Annotate => (Prunt_Config, User_Config);
 
    type User_Config_Fan_Low_Side_Switching is record
       PWM_Frequency : Frequency range 0.0 * hertz .. 1.0E100 * hertz := 30.0 * hertz with
         Annotate => (Prunt_Config, Max, "Fan_Hardware (Index_?).Maximum_Low_Side_PWM_Frequency");
-      --  Set the PWM frequency. Low frequencies such as 30 Hz are often best for 2-wire fans, while 4-wire PWM fans
-      --  usually require much higher values such as 25000 Hz.
+      --  How fast the fan output switches on and off to regulate speed.
       --
-      --  Setting this value to 0 Hz will still allow the fan to turn on and off, but there will be no PWM, it will
-      --  just be on or off.
+      --  **Typical values:** `30 Hz` works well for most 2-wire and 3-wire fans (higher frequencies often make them
+      --  whine or stall at low speeds). 4-wire PWM fans usually expect `25000 Hz` (25 kHz) on their PWM pin.
+      --
+      --  Setting this to `0 Hz` disables PWM dimming and switches the fan strictly on or off.
    end record
    with Annotate => (Prunt_Config, User_Config);
 
    type User_Config_Fan_High_Side_Switching is record
       PWM_Frequency : Frequency range 0.0 * hertz .. 1.0E100 * hertz := 30.0 * hertz with
         Annotate => (Prunt_Config, Max, "Fan_Hardware (Index_?).Maximum_High_Side_PWM_Frequency");
-      --  Set the PWM frequency. Low frequencies such as 30 Hz are often best for 2-wire fans, while 4-wire PWM fans
-      --  usually require much higher values such as 25000 Hz.
+      --  How fast the fan output switches on and off to regulate speed.
       --
-      --  Setting this value to 0 Hz will still allow the fan to turn on and off, but there will be no PWM, it will
-      --  just be on or off.
+      --  **Typical values:** `30 Hz` works well for most 2-wire and 3-wire fans (higher frequencies often make them
+      --  whine or stall at low speeds). 4-wire PWM fans usually expect `25000 Hz` (25 kHz) on their PWM pin.
+      --
+      --  Setting this to `0 Hz` disables PWM dimming and switches the fan strictly on or off.
    end record
    with Annotate => (Prunt_Config, User_Config);
 
@@ -144,7 +158,13 @@ private
    type User_Config_Fan_Low_Or_High_Side_Switching
      (Kind : User_Config_Fan_Low_Or_High_Side_Switching_Kind := Low_Side_Switching)
    is record
-      --  Select whether the fan is switched on the low or high side.
+      --  Choose whether the board switches the fan's negative wire (**Low Side**) or positive wire (**High Side**).
+      --
+      --  **Low Side Switching** is standard for most 2-wire fans. **High Side Switching** keeps the fan's ground
+      --  connected continuously, which is often needed for 3-wire fans with a tachometer signal.
+
+      --  TODO: Add a wiring diagram comparing low-side switching (MOSFET on ground), high-side switching (switch on
+      --  +V keeping ground solid for a tachometer), and 4-wire PWM fan wiring.
 
       case Kind is
          when Low_Side_Switching =>
@@ -157,13 +177,14 @@ private
    with Annotate => (Prunt_Config, User_Config);
 
    type User_Config_Fan (Fixed_Kind : Fan_Hardware_Kind := Fixed_Switching_Kind) is record
-      --  This section contains the configuration for a single fan.
+      --  Settings for a single fan output.
 
       Invert_PWM_Output : Boolean := False;
-      --  Invert the PWM signal. This may be required depending on how the fan is wired.
+      --  Flip the PWM signal so higher requested speeds produce a lower duty cycle on the pin. Enable this if your
+      --  fan runs at full speed when commanded off and stops when commanded to 100%.
 
       Control_Method : User_Config_Fan_Control_Method := (others => <>);
-      --  Select how this fan is controlled.
+      --  Choose whether this fan is controlled by G-code or runs continuously.
 
       case Fixed_Kind is
          when Fixed_Switching_Kind =>
@@ -183,7 +204,9 @@ private
 
    type User_Config_Gcode_Defaults is record
       Default_Fan : Fan_Name := Fan_Name'First;
-      --  Fan to use for M106 and M107 if no fan is specified.
+      --  Fan controlled by [M106](gcode:Fans.Set_Fan_Speed_For_Default_Fan) and
+      --  [M107](gcode:Fans.Turn_Off_Default_Fan) when no `P` parameter is given (normally your main part-cooling
+      --  fan).
    end record
    with Annotate => (Prunt_Config, User_Config);
 
@@ -227,65 +250,80 @@ private
      (This    : Module_Instance;
       Planner : Planner_Interface'Class;
       S       : Dimensionless := 255.0
-      --  Fan speed from 0 to 255 where 255 is full speed. Uses full speed if not specified.
+      --  Fan speed from `0` (off) to `255` (full speed), including decimal values (for example, `M106 S127.5`).
+      --  Defaults to `255` if omitted.
       )
    with Annotate => (Prunt_Config, Gcode_Command, "M106");
-   --  Set the speed of the default fan. The speed is scaled according to the maximum speed configured for the selected
-   --  fan. It is an error to attempt to set the speed of a fan that is configured to be always on.
+   --  Set the speed of the default fan (configured under Fans > Gcode Defaults).
    --
-   --  This command differs from Marlin in that the `I` and `T` parameters are not available. Additionally, the `S`
-   --  parameter allows for a real number instead of just an integer.
+   --  The speed is scaled by the fan's configured `Maximum Duty Cycle`, and turns off completely if the result falls
+   --  below `Disable Below`. Attempting to control a fan configured as `Always On` raises an error.
+   --
+   --  Marlin differences: The `I` and `T` parameters are not supported, and `S` accepts decimal numbers as well as
+   --  integers.
 
    procedure Set_Fan_Speed
      (This    : Module_Instance;
       Planner : Planner_Interface'Class;
       P       : Gcode_Arguments.Argument_Integer;
-      --  Fan index.
+      --  Numeric fan index defined by the board (for example, `M106 P0 S200`).
       S       : Dimensionless := 255.0
-      --  Fan speed from 0 to 255 where 255 is full speed. Uses full speed if not specified.
+      --  Fan speed from `0` (off) to `255` (full speed), including decimal values. Defaults to `255` if omitted.
       )
    with Annotate => (Prunt_Config, Gcode_Command, "M106");
-   --  Set the speed of a fan by index number. The speed is scaled according to the maximum speed configured for the
-   --  selected fan. It is an error to attempt to set the speed of a fan that is configured to be always on.
+   --  Set the speed of a specific fan by its numeric index.
    --
-   --  This command differs from Marlin in that the `I` and `T` parameters are not available. Additionally, the `S`
-   --  parameter allows for a real number instead of just an integer.
+   --  The speed is scaled by the fan's configured `Maximum Duty Cycle`, and turns off completely if the result falls
+   --  below `Disable Below`. Attempting to control a fan configured as `Always On` raises an error.
+   --
+   --  Marlin differences: The `I` and `T` parameters are not supported, and `S` accepts decimal numbers as well as
+   --  integers.
 
    procedure Set_Fan_Speed
      (This    : Module_Instance;
       Planner : Planner_Interface'Class;
       P       : Virtual_String;
-      --  Fan name.
+      --  Fan name wrapped in quotes (for example, `M106 P"FAN_1" S200`).
       S       : Dimensionless := 255.0
-      --  Fan speed from 0 to 255 where 255 is full speed. Uses full speed if not specified.
+      --  Fan speed from `0` (off) to `255` (full speed), including decimal values. Defaults to `255` if omitted.
       )
    with Annotate => (Prunt_Config, Gcode_Command, "M106");
-   --  Set the speed of a fan by name. The speed is scaled according to the maximum speed configured for the selected
-   --  fan. It is an error to attempt to set the speed of a fan that is configured to be always on.
+   --  Set the speed of a specific fan by its configured name.
    --
-   --  This command variant is not present in Marlin.
+   --  The speed is scaled by the fan's configured `Maximum Duty Cycle`, and turns off completely if the result falls
+   --  below `Disable Below`. Attempting to control a fan configured as `Always On` raises an error.
+   --
+   --  Marlin differences: Selecting a fan by quoted name is specific to Prunt and is not present in Marlin.
 
    procedure Turn_Off_Default_Fan (This : Module_Instance; Planner : Planner_Interface'Class)
    with Annotate => (Prunt_Config, Gcode_Command, "M107");
-   --  Turn the default fan off. It is an error to attempt to turn off a fan that is configured to be always on.
+   --  Turn off the default fan (configured under Fans > Gcode Defaults).
+   --
+   --  Raises an error if the default fan is configured as `Always On`.
 
    procedure Turn_Off_Fan
      (This    : Module_Instance;
       Planner : Planner_Interface'Class;
       P       : Gcode_Arguments.Argument_Integer
-      --  Fan index.
+      --  Numeric fan index defined by the board (for example, `M107 P0`).
       )
    with Annotate => (Prunt_Config, Gcode_Command, "M107");
-   --  Turn a fan off by index number. It is an error to attempt to turn off a fan that is configured to be always on.
+   --  Turn off a specific fan by its numeric index.
+   --
+   --  Raises an error if the selected fan is configured as `Always On`.
 
    procedure Turn_Off_Fan
      (This    : Module_Instance;
       Planner : Planner_Interface'Class;
       P       : Virtual_String
-      --  Fan name.
+      --  Fan name wrapped in quotes (for example, `M107 P"FAN_1"`).
       )
    with Annotate => (Prunt_Config, Gcode_Command, "M107");
-   --  Turn a fan off by name. It is an error to attempt to turn off a fan that is configured to be always on.
+   --  Turn off a specific fan by its configured name.
+   --
+   --  Raises an error if the selected fan is configured as `Always On`.
+   --
+   --  Marlin differences: Selecting a fan by quoted name is specific to Prunt and is not present in Marlin.
 
    protected type Module_Instance is new My_Modules.Module_Instance with
       procedure Initialize (Config_In : User_Config; Status_Emitter_In : Status_Manager.Status_Emitter);

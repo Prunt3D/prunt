@@ -23,6 +23,7 @@ with Ada.Directories;
 with Ada.Strings;                use Ada.Strings;
 with Ada.Strings.Fixed;          use Ada.Strings.Fixed;
 with Ada.Text_IO;                use Ada.Text_IO;
+with Langkit_Support.Text;
 with Libadalang.Analysis;        use Libadalang.Analysis;
 with Libadalang.Common;          use Libadalang.Common;
 with Libadalang.Doc_Utils;
@@ -58,6 +59,8 @@ procedure Package_Subprogram_Audit is
          return To_String (Node.As_Base_Subp_Body.F_Subp_Spec.P_Name.Text);
       elsif Node.Kind in Ada_Generic_Subp_Instantiation then
          return To_String (Node.As_Generic_Subp_Instantiation.F_Subp_Name.Text);
+      elsif Node.Kind in Ada_Generic_Subp_Decl then
+         return To_String (Node.As_Generic_Subp_Decl.F_Subp_Decl.F_Subp_Spec.P_Name.Text);
       else
          raise Program_Error with "Unexpected subprogram node: " & Node.Kind_Name;
       end if;
@@ -76,6 +79,76 @@ procedure Package_Subprogram_Audit is
          & Subprogram_Name (Node));
    end Report;
 
+   function Has_Documentation (Decl : Basic_Decl) return Boolean is
+      function Has_Comment_Text return Boolean;
+      --  Returns whether the comment block which Get_Documentation reads after Decl has a line with text in it which
+      --  is not an annotation ("--%...").
+
+      function Line_Breaks (Token : Token_Reference) return Natural;
+      --  Returns the number of line feeds in Token.
+
+      function Has_Comment_Text return Boolean is
+         Token : Token_Reference := Next (Decl.Token_End);
+      begin
+         --  As Get_Documentation, skip a single line break before the block and stop at a blank line.
+         if Token /= No_Token and then Kind (Data (Token)) = Ada_Whitespace and then Line_Breaks (Token) = 1 then
+            Token := Next (Token);
+         end if;
+
+         if Token = No_Token or else Kind (Data (Token)) /= Ada_Comment then
+            return False;
+         end if;
+
+         while Token /= No_Token loop
+            case Kind (Data (Token)) is
+               when Ada_Whitespace =>
+                  exit when Line_Breaks (Token) > 1;
+
+               when Ada_Comment =>
+                  declare
+                     Comment : constant Langkit_Support.Text.Text_Type := Text (Token);
+                     Content : Langkit_Support.Text.Text_Type renames Comment (Comment'First + 2 .. Comment'Last);
+                  begin
+                     if Content'Length > 0
+                       and then Content (Content'First) /= '%'
+                       and then (for some C of Content => C not in ' ' | Wide_Wide_Character'Val (9))
+                     then
+                        return True;
+                     end if;
+                  end;
+
+               when others =>
+                  exit;
+            end case;
+
+            Token := Next (Token);
+         end loop;
+
+         return False;
+      end Has_Comment_Text;
+
+      function Line_Breaks (Token : Token_Reference) return Natural is
+         Result : Natural := 0;
+      begin
+         for C of Text (Token) loop
+            if C = Wide_Wide_Character'Val (10) then
+               Result := Result + 1;
+            end if;
+         end loop;
+
+         return Result;
+      end Line_Breaks;
+   begin
+      return Libadalang.Doc_Utils.Get_Documentation (Decl).Doc.Length > 0;
+   exception
+      when Property_Error =>
+         --  Get_Documentation rejects some well-formed comments, such as one with a line that holds a single character
+         --  at the block's indentation, but also a blank comment line or a lone "--%" line, neither of which is
+         --  documentation. Letting the exception escape would stop the audit of every remaining file, so the comment
+         --  block is checked here for text instead.
+         return Has_Comment_Text;
+   end Has_Documentation;
+
    procedure Audit_Spec_Part (Unit : Analysis_Unit; Part : Declarative_Part'Class) is
    begin
       if Part.Is_Null then
@@ -83,8 +156,12 @@ procedure Package_Subprogram_Audit is
       end if;
 
       for Node of Part.F_Decls loop
-         if Node.Kind in Ada_Classic_Subp_Decl | Ada_Base_Subp_Body | Ada_Generic_Subp_Instantiation
-           and then Libadalang.Doc_Utils.Get_Documentation (Node.As_Basic_Decl).Doc.Length = 0
+         --  The documentation of a generic subprogram follows its whole declaration, so it is looked up on the outer
+         --  Generic_Subp_Decl. Its inner Generic_Subp_Internal holds the specification and any aspects but ends before
+         --  the semicolon, so no comment follows it directly.
+         if Node.Kind
+            in Ada_Classic_Subp_Decl | Ada_Base_Subp_Body | Ada_Generic_Subp_Instantiation | Ada_Generic_Subp_Decl
+           and then not Has_Documentation (Node.As_Basic_Decl)
          then
             Report (Unit, Node, "package-level subprogram has no documentation");
          end if;

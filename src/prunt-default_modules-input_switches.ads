@@ -89,11 +89,22 @@ private
 
    type User_Config_Input_Switch is record
       Enabled : Boolean := False;
-      --  Enable this input switch. Disabled switches remain unavailable to modules such as homing even if the
-      --  hardware exposes them.
+      --  Enable this switch input so it can be monitored in Status and used by features such as
+      --  [Homing](config:Homing.Homing).
 
       Kind : User_Config_Switch_Kind := Normally_Open;
-      --  Select whether the switch is normally open or normally closed in its resting state.
+      --  Wiring polarity of the switch when it is **not** pressed:
+      --
+      --  **Normally Open (NO):** Circuit is open at rest and closes when triggered.
+      --
+      --  **Normally Closed (NC):** Circuit is closed at rest and opens when triggered. NC is recommended for endstops
+      --  because a broken or unplugged wire immediately reads as triggered instead of letting the axis crash.
+      --
+      --  You can check each switch's live state on the Status page or by running
+      --  [M119](gcode:Input_Switches.Report_Endstop_States).
+
+      --  TODO: Add a simple wiring and state diagram comparing Normally Open (NO) vs Normally Closed (NC) switches,
+      --  showing what happens when pressed and when a wire disconnects.
    end record
    with Annotate => (Prunt_Config, User_Config);
 
@@ -102,7 +113,6 @@ private
      Annotate => (Prunt_Config, Tabbed),
      Annotate => (Prunt_Config, Present_When, "Input_Switch_Hardware (Index_?).Visible_To_User"),
      Annotate => (Prunt_Config, User_Config);
-   --  Switches hidden from the user have no configuration and keep the default, disabled, settings.
 
    type User_Config is record
       Switches : User_Config_Input_Switch_Array := [others => <>] with
@@ -133,7 +143,10 @@ private
 
    procedure Report_Endstop_States (This : Module_Instance; Planner : Planner_Interface'Class)
    with Annotate => (Prunt_Config, Gcode_Command, "M119");
-   --  Report configured input switch states to the logger.
+   --  Print the current state (triggered or open) of every enabled input switch to the log after queued motion
+   --  finishes.
+   --
+   --  Useful for verifying endstop wiring and Normally Open / Normally Closed settings before homing.
 
    task type Status_Updater is
       entry Start (Config : User_Config; Status_Emitter : Status_Manager.Status_Emitter);

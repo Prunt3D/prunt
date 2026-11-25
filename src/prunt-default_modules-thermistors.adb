@@ -486,7 +486,7 @@ package body Prunt.Default_Modules.Thermistors is
       --  nearest Dimensionless above Duration'Last, hence >= rather than >.
       if S >= Dimensionless (Duration'Last) then
          raise Gcode_Bad_Inputs_Error
-           with "Temperature auto-report interval must not be greater than " & Duration'Last'Image;
+           with "Temperature auto-report interval must be less than" & Duration'Last'Image & ".";
       end if;
 
       Planner.Flush (Temperature_Auto_Report_Event'(Module_Instance_Ref => Self_Ref, Interval => Duration (S)));

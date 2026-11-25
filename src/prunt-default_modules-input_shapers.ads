@@ -78,65 +78,87 @@ package Prunt.Default_Modules.Input_Shapers is
 private
 
    type User_Config_Input_Shaping_No_Shaper is record
-      --  Leave this axis unshaped.
+      --  Do not apply input shaping or pressure advance to this axis.
       null;
    end record
    with Annotate => (Prunt_Config, User_Config);
 
    type User_Config_Input_Shaping_ZV is record
-      --  Apply a zero-vibration shaper to this axis. Increase the derivative count for ZVD, ZVDD, or ZVDDD.
+      --  Cancel ringing (ghosting) on this axis with a **Zero Vibration (ZV)** input shaper. ZV introduces very little
+      --  corner smoothing, and increasing `Number Of Derivatives` (to ZVD, ZVDD, or ZVDDD) widens the frequency range
+      --  it cancels at the cost of slightly more smoothing.
+
+      --  TODO: Add an interactive residual-vibration-vs-frequency plot widget comparing ZV, ZVD, ZVDD, and ZVDDD
+      --  curves for the entered Shaper_Frequency and Damping_Ratio.
 
       Shaper_Frequency : Frequency range 1.0E-10 * hertz .. 1.0E100 * hertz := 1.0 * hertz;
-      --  Resonant frequency to target. This value is specific to the selected shaper kind and is not copied when
-      --  switching to another kind.
+      --  Resonant frequency of this axis (in Hz), typically found from a ringing test print or accelerometer
+      --  measurement. Stored separately for each shaper type (not copied when switching to `EI`).
 
       Damping_Ratio : Prunt.Input_Shapers.Shaper_Damping_Ratio range 0.001 .. 0.999 := 0.1;
-      --  Estimated damping ratio of the axis. This value is specific to the selected shaper kind and is not copied
-      --  when switching to another kind.
+      --  Estimated mechanical damping ratio of the axis (`0.1` is a standard default for most 3D printers). Stored
+      --  separately for each shaper type.
 
       Number_Of_Derivatives : Prunt.Input_Shapers.Zero_Vibration_Deriviatives_Count := 0;
-      --  Number of derivatives to include: 0 = ZV, 1 = ZVD, 2 = ZVDD, 3 = ZVDDD.
+      --  Robustness against frequency error: `0` = **ZV** (sharpest corners, narrowest frequency band), `1` = **ZVD**
+      --  (good general balance), `2` = **ZVDD**, `3` = **ZVDDD** (widest band, most smoothing).
    end record
    with Annotate => (Prunt_Config, User_Config);
 
    type User_Config_Input_Shaping_EI is record
-      --  Apply an extra-insensitive shaper to this axis.
+      --  Cancel ringing (ghosting) with an **Extra Insensitive (EI)** input shaper. By allowing a tiny residual
+      --  vibration right at the target frequency, EI suppresses ringing over a much wider band of frequencies than
+      --  ZV—helpful when resonance shifts with print weight or bed position.
+
+      --  TODO: Add an interactive residual-vibration-vs-frequency plot widget comparing EI, 2HEI, and 3HEI curves for
+      --  the entered Shaper_Frequency, Damping_Ratio, and Residual_Vibration_Level.
 
       Shaper_Frequency : Frequency range 1.0E-10 * hertz .. 1.0E100 * hertz := 1.0 * hertz;
-      --  Resonant frequency to target. This value is specific to the selected shaper kind and is not copied when
-      --  switching to another kind.
+      --  Resonant frequency of this axis (in Hz). Stored separately for each shaper type (not copied when switching to
+      --  `ZV`).
 
       Damping_Ratio : Prunt.Input_Shapers.Shaper_Damping_Ratio range 0.001 .. 0.999 := 0.1;
-      --  Estimated damping ratio of the axis. This value is specific to the selected shaper kind and is not copied
-      --  when switching to another kind.
+      --  Estimated mechanical damping ratio of the axis (`0.1` is a standard default for most 3D printers). Stored
+      --  separately for each shaper type.
 
       Residual_Vibration_Level : Prunt.Input_Shapers.Residual_Vibration_Level range 0.001 .. 0.999 := 0.05;
-      --  Residual vibration target for the EI family. Other motion controllers usually hard-code this to 0.05.
+      --  Fraction of residual vibration allowed at the target frequency (`0.05` = 5%, which matches the hard-coded
+      --  value used by Klipper and most other controllers). Higher values widen the frequency tolerance slightly.
 
       Number_Of_Humps : Prunt.Input_Shapers.Extra_Insensitive_Humps_Count := 1;
-      --  Number of humps to use: 1 = EI, 2 = 2HEI, 3 = 3HEI.
+      --  Broadness of vibration suppression: `1` = **EI** (recommended starting point), `2` = **2HEI**, `3` = **3HEI**
+      --  (widest suppression band, most corner smoothing).
    end record
    with Annotate => (Prunt_Config, User_Config);
 
    type User_Config_Input_Shaping_Pressure_Advance is record
-      --  Apply pressure advance with optional smoothing.
+      --  Compensate for filament compression and nozzle pressure lag (typically used on the **E** axis) to produce
+      --  crisp corners and cleaner seams without blobs or gaps.
       --
-      --  Pressure advance requires an independently mapped axis and cannot be used on CoreXY X or Y. This is due to
-      --  the fact that pressure advance uses a catch-up mechanism when a motor speed limit would be exceeded rather
-      --  than slowing down other axes, which would require extra code to handle. If you really need pressure advance
-      --  on the X or Y axis on CoreXY then contact us and we can add support for it.
+      --  Because pressure advance uses a catch-up mechanism when a motor hits its speed limit instead of slowing down
+      --  other axes, it is only supported on axes with independent motors (so it cannot be enabled on CoreXY X or Y).
+
+      --  TODO: Add an interactive diagram/animation showing commanded vs actual extruder position and velocity during
+      --  acceleration and deceleration, demonstrating Pressure_Advance_Time, Pressure_Advance_Smooth_Time,
+      --  Smooth_Added_Part_Only, and Smoothing_Levels.
 
       Pressure_Advance_Time : Time range -1.0E100 * s .. 1.0E100 * s := 0.0 * s;
-      --  Advance time added based on this axis velocity.
+      --  Amount of extra filament pushed (in seconds of current extrusion speed) to build nozzle pressure while
+      --  accelerating, and pulled back while decelerating. Typical values are `0.02–0.06 s` for direct-drive extruders
+      --  and `0.2–0.8 s` for Bowden extruders. Set to `0` to disable pressure advance.
 
       Pressure_Advance_Smooth_Time : Time range 0.0 * s .. 0.2 * s := 0.0 * s;
-      --  Length of the triangular smoothing window applied either to the added component or to the full output.
+      --  Duration of the smoothing filter applied to pressure-advance extruder moves (typically `0.02–0.04 s`).
+      --  Smoothing softens sudden extruder speed spikes at corners so the extruder doesn't skip steps or grind
+      --  filament. Set to `0` to disable smoothing.
 
       Smooth_Added_Part_Only : Boolean := False;
-      --  If enabled, smooth only the pressure-advance contribution. Otherwise smooth the full output position.
+      --  When enabled, smooth only the extra pressure-advance offset while leaving the base extrusion unsmoothed. When
+      --  disabled (default), smooth the entire extruder trajectory (matching Klipper's behaviour).
 
       Smoothing_Levels : User_Config_Integer range 1 .. 10 := 2;
-      --  Number of cascaded moving-average stages to apply. A value of 2 matches Klipper's smoothing behaviour.
+      --  Number of cascaded moving-average filter stages applied over `Pressure Advance Smooth Time`. `1` is a simple
+      --  boxcar filter; `2` is a triangular window (matching Klipper); higher values produce even smoother motion.
    end record
    with Annotate => (Prunt_Config, User_Config);
 
@@ -144,7 +166,9 @@ private
    with Annotate => (Prunt_Config, User_Config);
 
    type User_Config_Input_Shaping_Method (Kind : User_Config_Input_Shaping_Method_Kind := No_Shaper) is record
-      --  Select the shaping method to apply to this axis.
+      --  Choose an input shaper (`ZV` or `EI` to reduce ringing on motion axes) or `Pressure Advance` (to compensate
+      --  for nozzle pressure lag on the extruder). Can also be changed at runtime with
+      --  [M493](gcode:Input_Shapers.Configure_Input_Shaping).
 
       case Kind is
          when No_Shaper =>
@@ -168,7 +192,7 @@ private
    type User_Config is record
       Input_Shaping : User_Config_Input_Shaping_Array := [others => <>] with
         Annotate => (Prunt_Config, Category, "shaping", "Input shaping", 80);
-      --  Configure the default input shaper used for each axis.
+      --  Configure vibration-cancelling input shapers (for X, Y, Z) and pressure advance (for E).
    end record
    with Annotate => (Prunt_Config, Root_User_Config);
 
@@ -209,34 +233,41 @@ private
      (Self_Ref : My_Modules.Module_Instance_Shared_Pointers.Ref;
       Planner  : Planner_Interface'Class;
       P        : Virtual_String;
-      --  Must be set to `"Prunt"` to avoid conflicts with Marlin g-code.
+      --  Must be set to `"Prunt"` (for example, `M493 P"Prunt" ...`) to prevent accidental conflicts with Marlin
+      --  G-code.
       X        : Gcode_Optional_String;
-      --  JSON object describing the X-axis shaper.
+      --  Single-quoted JSON object configuring the X-axis shaper (optional).
       Y        : Gcode_Optional_String;
-      --  JSON object describing the Y-axis shaper.
+      --  Single-quoted JSON object configuring the Y-axis shaper (optional).
       Z        : Gcode_Optional_String;
-      --  JSON object describing the Z-axis shaper.
+      --  Single-quoted JSON object configuring the Z-axis shaper (optional).
       E        : Gcode_Optional_String
-      --  JSON object describing the E-axis shaper.
+      --  Single-quoted JSON object configuring the E-axis shaper, such as pressure advance (optional).
       )
    with Annotate => (Prunt_Config, Gcode_Command, "M493");
-   --  Configure input shaping for one or more axes.
+   --  Change input shaping or pressure advance for one or more axes at runtime.
    --
-   --  Each provided axis parameter must be a JSON object inside a G-code string. Use single quotes around the whole
-   --  JSON payload so normal JSON double quotes can be used inside it. Below are the various options:
+   --  Wrap each axis's JSON object in single quotes so normal double quotes can be used inside. Frequencies are in Hz
+   --  and times are in seconds. Only the axes you include are changed.
    --
-   --  `{"Kind" : "No_Shaper"}`
+   --  Disable shaping: `M493 P"Prunt" X'{"Kind": "No_Shaper"}'`
    --
-   --  `{"Kind" : "Zero_Vibration", "Shaper_Frequency" : 40.0, "Damping_Ratio" : 0.1, "Number_Of_Derivatives" : 1}`
+   --  Zero Vibration (ZV/ZVD/ZVDD/ZVDDD): `M493 P"Prunt" X'{"Kind": "Zero_Vibration", "Shaper_Frequency": 40.0,
+   --  "Damping_Ratio": 0.1, "Number_Of_Derivatives": 1}'`
    --
-   --  `{"Kind" : "Extra_Insensitive", "Shaper_Frequency" : 40.0, "Damping_Ratio":0.1, "Residual_Vibration_Level" :
-   --  0.05, "Number_Of_Humps" : 1}`
+   --  Extra Insensitive (EI/2HEI/3HEI): `M493 P"Prunt" Y'{"Kind": "Extra_Insensitive", "Shaper_Frequency": 40.0,
+   --  "Damping_Ratio": 0.1, "Residual_Vibration_Level": 0.05, "Number_Of_Humps": 1}'`
    --
-   --  `{"Kind" : "Pressure_Advance", "Pressure_Advance_Time" : 0.02, "Pressure_Advance_Smooth_Time" : 0.01,
-   --  "Smooth_Added_Part_Only" : false, "Smoothing_Levels" : 2}`.
+   --  Pressure Advance: `M493 P"Prunt" E'{"Kind": "Pressure_Advance", "Pressure_Advance_Time": 0.03,
+   --  "Pressure_Advance_Smooth_Time": 0.02, "Smooth_Added_Part_Only": false, "Smoothing_Levels": 2}'`
    --
-   --  `Shaper_Frequency` is in hertz and all time values are in seconds. Changes can be saved with `M500`. Shapers
-   --  fixed by a configuration override cannot be changed.
+   --  Changes wait for queued motion to stop, can be saved with `M500`, and cannot overwrite axes locked by a
+   --  configuration override.
+   --
+   --  Marlin differences: Uses Prunt's JSON syntax rather than Marlin's `M493` parameters, so `P"Prunt"` is required.
+
+   --  TODO: Add a live M493 command builder widget in the G-Code Explorer so users can pick a shaper type and values
+   --  and copy a ready-to-paste M493 line without hand-typing JSON.
 
    protected type Module_Instance is new My_Modules.Module_Instance and Module_Instance_Interface with
       procedure Initialize

@@ -134,21 +134,25 @@ private
 
    procedure Report_Current_Position (Planner : Planner_Interface'Class)
    with Annotate => (Prunt_Config, Gcode_Command, "M114");
-   --  Report the current position to the logger. This is the machine's position, without `G92` offsets, so `E`
-   --  restarts from zero whenever Prunt moves it into the `E` offset (see `G92`).
+   --  Print the machine's current physical X, Y, Z, and E position to the log after queued motion finishes.
    --
-   --  THE `DER` parameters from Marlin are not present.
+   --  The reported coordinates are raw machine coordinates without `G92` offsets. Because Prunt automatically shifts
+   --  large `E` positions into the `G92` offset when stopped, `E` resets to `0` periodically during long prints.
+   --
+   --  Marlin differences: The `D`, `E`, and `R` detail flags from Marlin are not supported.
 
    procedure Set_Position_Auto_Report
      (Self_Ref : My_Modules.Module_Instance_Shared_Pointers.Ref;
       Planner  : Planner_Interface'Class;
       S        : Dimensionless
-      --  Interval in seconds between reports. `S0` disables auto-reporting.
+      --  Time between position reports in seconds (for example, `M154 S2`). Use `S0` to turn off auto-reporting.
       )
    with Annotate => (Prunt_Config, Gcode_Command, "M154");
-   --  Configure automatic position reporting to the logger.
+   --  Automatically print the machine's position to the log at a regular interval.
    --
-   --  This command differs from Marlin in that the `S` parameter is not optional.
+   --  Calling this command again replaces the previous interval. Use `M154 S0` to stop periodic reports.
+   --
+   --  Marlin differences: The `S` parameter is required (bare `M154` is not accepted) and accepts decimal values.
 
    protected type Module_Instance is new My_Modules.Module_Instance with
       procedure Initialize (Status_Emitter_In : Status_Manager.Status_Emitter);
