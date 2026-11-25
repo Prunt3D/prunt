@@ -132,9 +132,12 @@ package Prunt.Motion_Planner is
             --  Where the extrusion density changes at a moving junction, E's density moves between the two segment
             --  densities along a fixed smooth curve over the path either side of the junction. E stays a function of
             --  path position, so every E limit holds through the junction. Each curve is the narrowest whose E limits
-            --  do not lower the junction speed that the feedrates and XYZ cornering allow, but it reaches at most this
-            --  far along the path on each side, and within the E entry of the cornering model's deviation limits. A
-            --  change that fits no curve, including any with zero E deviation or Sharp_SCV, is not smoothed.
+            --  (and, when the tangential limits are measured in XYZE, those too) do not lower the junction speed that
+            --  the feedrates and XYZ cornering allow (with Continuous_Timing, a straight junction's curve is a little
+            --  wider, so that a profile accelerating through it can still reach that speed), but it reaches at most
+            --  this far along the path on each side, and within the E entry of the cornering model's deviation
+            --  limits. A change that fits no curve, including any with zero E deviation or Sharp_SCV, is not
+            --  smoothed.
 
             Smoothed_Decrease_Ratio_Min : Dimensionless range -1.0 .. 1.0 := 0.1;
             --  A density change whose magnitude does not grow is smoothed only where the outgoing density divided by
@@ -202,11 +205,12 @@ package Prunt.Motion_Planner is
       Extrusion_Normalization  : Extrusion_Normalization_Parameters := (others => <>);
       Axial_Shapers            : Input_Shapers.Axial_Shaper_Parameters :=
         [others => (Kind => Input_Shapers.No_Shaper)];
-      Continuous_Timing        : Boolean := False;
-      --  Experimental. Plan one feedrate profile across each chain of line segments joined by passthrough corners,
-      --  so speed keeps changing through those corners instead of returning to zero acceleration, jerk and snap at
-      --  every segment boundary. Non-binding curved corners are also joined where the joined profile, certified piece
-      --  by piece, is faster. Feedrate changes, stops, dwells and binding corners remain junctions.
+      Continuous_Timing        : Boolean := True;
+      --  Plan one feedrate profile across each chain of line segments joined by passthrough corners, so speed keeps
+      --  changing through those corners instead of returning to zero acceleration, jerk and snap at every segment
+      --  boundary. Non-binding curved corners are also joined where the joined profile, certified piece by piece, is
+      --  faster. Feedrate changes, stops, dwells and binding corners remain junctions. False plans one profile per
+      --  segment, which costs less planning time but usually gives slower motion.
    end record;
 
    type Motion_Limits is record
@@ -246,11 +250,18 @@ package Prunt.Motion_Planner is
    function Position_Is_In_Bounds (Pos : Position; Params : Kinematic_Parameters) return Boolean;
    --  Return whether every component is within the workspace.
 
+   function Hypot (X, Y : Length) return Length;
+   --  Return (X**2 + Y**2)**0.5 without underflowing or overflowing in the squares. When the larger magnitude is
+   --  within 2.0**(-500) .. 2.0**500 mm, the result is that expression evaluated directly; outside that range, both
+   --  operands are scaled by a power of two first, so a representable result is returned there as well.
+   --  Helix classification, G-code validation and the planner all use this function for helix geometry.
+
    Helix_Radius_Tolerance : constant Length := 1.0E-6 * mm;
    --  The largest difference between the start and finish radii of a helix primitive that is still executed as an arc.
 
    function Helix_Radius (Pos, Center : Position) return Length;
-   --  Return the XY distance from Center to Pos, rounded exactly as the planner rounds helix radii.
+   --  Return the XY distance from Center to Pos, rounded exactly as the planner rounds helix radii: the Hypot of the
+   --  X and Y offsets.
 
    type Helix_Arc (Is_Arc : Boolean := False) is record
       case Is_Arc is
@@ -311,6 +322,13 @@ package Prunt.Motion_Planner is
    --  Return (Numerator / Denominator) raised to 1 / Degree without first forming the potentially overflowing or
    --  underflowing quotient. A nonpositive Numerator returns zero; a nonpositive Denominator returns
    --  Dimensionless'Last.
+
+   function Product_Ratio
+     (Numerator_Left, Numerator_Right, Denominator_Left, Denominator_Right : Dimensionless) return Dimensionless;
+   --  Return (Numerator_Left * Numerator_Right) / (Denominator_Left * Denominator_Right) as Nth_Root_Ratio of degree
+   --  1 returns the quotient of the two products, but without forming a product that would underflow or overflow. A
+   --  denominator product rounded to zero would otherwise remove a finite ceiling. A nonpositive numerator factor
+   --  returns zero; otherwise a nonpositive denominator factor returns Dimensionless'Last.
 
    function Constant_Speed_Axial_Ceiling
      (Params  : Kinematic_Parameters;

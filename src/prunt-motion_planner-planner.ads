@@ -678,10 +678,13 @@ private
       Bounds        : Unit_Speed_Axial_Derivative_Bounds;
       Curved        : Boolean := False;
       Cellular      : Boolean := False;
+      XYZE_Curved   : Boolean := False;
    end record;
    --  Limits contains the tangent-only envelope. Curved windows retain geometry so each candidate velocity
    --  change can be certified at its own speed and derivative peaks, rather than at an unreachable ceiling.
-   --  Start_Max_Vel and End_Max_Vel admit the speeds at the window's start and end.
+   --  Start_Max_Vel and End_Max_Vel admit the speeds at the window's start and end. XYZE_Curved is Is_XYZE_Curved
+   --  for Bounds: the ceilings and every certificate then also hold the XYZE distance bounds of Bounds to the
+   --  tangential limits.
    --
    --  A Cellular window belongs to a multi-segment timing run, and its profiles are certified against the run's
    --  Path_Cells. Each endpoint ceiling comes from the cells at that end, Max_Vel is the lower of the two, and the
@@ -702,11 +705,14 @@ private
       Bounds      : Unit_Speed_Axial_Derivative_Bounds;
       Ceiling     : Velocity := 0.0 * mm / s;
       Curved      : Boolean := False;
+      XYZE_Curved : Boolean := False;
    end record;
    --  One geometric piece of a timing run, in run distance: a transition portion, a primitive, or a zero-length point
    --  where E's velocity jumps. Ceiling combines the constant-speed axial ceiling of Bounds, the motor-delta ceiling
    --  and the feedrate; a point cell has only its E junction ceiling. Curved is False when Bounds have only velocity
-   --  terms; the tangent-only envelope of a window then already certifies every ramp built from it.
+   --  terms; the tangent-only envelope of a window then already certifies every ramp built from it. XYZE_Curved is
+   --  Is_XYZE_Curved for Bounds: Ceiling and every certificate of the cell then also hold the XYZE distance bounds of
+   --  Bounds to the tangential limits.
 
    type Path_Cells is array (Positive range <>) of Path_Cell;
 
@@ -874,8 +880,9 @@ private
       Motor_Map : Prunt.Motion_Planner.Planner.Motor_Position_Map;
       Corner    : Corners_Index) return Length;
    --  The half-width of the transition that interior Corner would take with unlimited room: the narrowest whose E
-   --  derivative bounds do not lower the corner's ceiling from its feedrates and Corner_Policy_Ceiling, but within
-   --  Transition_Distance_Max and Extrusion_Deviation. Zero when Smooths_Density_Change is False or the corner stops.
+   --  derivative bounds, and without Ignore_E_In_XYZE its XYZE distance bounds against the tangential limits, do not
+   --  lower the corner's ceiling from its feedrates and Corner_Policy_Ceiling, but within Transition_Distance_Max and
+   --  Extrusion_Deviation. Zero when Smooths_Density_Change is False or the corner stops.
 
    function Plan_Extrusion_Transition
      (Block : not null access constant Execution_Block; Corner : Corners_Index; Reach, Incoming, Outgoing : Length)
@@ -909,6 +916,7 @@ private
    --  bounds of any transition Window overlaps. A zero-length window is a point, inside a transition at its edges.
 
    function XYZE_Spatial_Scale (Density : Dimensionless) return Dimensionless;
+   --  The ratio of path speed to XYZE speed at the given E density, for converting XYZE feedrates and caps.
 
    function Is_Extrusion_Only
      (Block : not null access constant Execution_Block; Finishing_Corner : Finishing_Corners_Index) return Boolean;
@@ -922,8 +930,64 @@ private
    --  Params' tangential derivative limits in the planned path distance of the segment ending at Finishing_Corner,
    --  over a window where E moves at most E_Density per unit of that distance. Without Ignore_E_In_XYZE the limits
    --  apply to XYZE distance, so they are lowered by the XYZE scale of the densest point, as the segment's feedrate is
-   --  converted at its own density. An E-only move's path is already its E distance.
-   --  The ratio of path speed to XYZE speed at the given E density, for converting XYZE feedrates and caps.
+   --  converted at its own density. That covers every term only where the density is fixed; where Is_XYZE_Curved,
+   --  the ceilings and certificates also hold XYZE_Distance_Bounds to the limits. An E-only move's path is already
+   --  its E distance.
+
+   function Is_XYZE_Curved
+     (Block            : not null access constant Execution_Block;
+      Params           : Kinematic_Parameters;
+      Finishing_Corner : Finishing_Corners_Index;
+      Bounds           : Unit_Speed_Axial_Derivative_Bounds) return Boolean
+   is (not Params.Ignore_E_In_XYZE
+       and then
+         (Bounds.Acceleration (E_Axis) /= 0.0 / mm
+          or else Bounds.Jerk (E_Axis) /= 0.0 / mm**2
+          or else Bounds.Snap (E_Axis) /= 0.0 / mm**3
+          or else Bounds.Crackle (E_Axis) /= 0.0 / mm**4)
+       and then not Is_Extrusion_Only (Block, Finishing_Corner));
+   --  Whether Params' tangential limits measure the XYZE distance of the segment ending at Finishing_Corner and E's
+   --  density may change where Bounds apply. XYZE distance is then no fixed multiple of path distance: even a coast
+   --  at constant path speed changes the XYZE speed, which the scale of Tangential_Limits does not bound.
+
+   function XYZE_Distance_Bounds
+     (Bounds : Unit_Speed_Axial_Derivative_Bounds) return Unit_Speed_Axial_Derivative_Bounds;
+   --  Bounds on the path distance derivatives of XYZE distance, in the X entries with every other entry zero, where
+   --  E's density d and its path distance derivatives are bounded by the E entries of Bounds. XYZE distance grows at
+   --  Sqrt (1 + d**2) per unit of path distance, so where d changes its higher derivatives gain the chain-rule terms
+   --  of d's derivatives. Bounds too large to represent saturate, which drives every ceiling they give towards zero.
+
+   function XYZE_Distance_Params (Params : Kinematic_Parameters) return Kinematic_Parameters;
+   --  Params with every axis limited by Params' tangential derivative limits and with no velocity limit, which
+   --  Limited_Segment_Feedrates and Motor_Delta_Ceiling_For_Window already convert to XYZE. Given these and
+   --  XYZE_Distance_Bounds, the axial ceilings and certificates hold XYZE distance to the tangential limits as they
+   --  hold an axis to its own.
+
+   function XYZE_Distance_Ceiling
+     (Params : Kinematic_Parameters; Bounds : Unit_Speed_Axial_Derivative_Bounds; Limit : Velocity) return Velocity
+   is (Constant_Speed_Axial_Ceiling (XYZE_Distance_Params (Params), XYZE_Distance_Bounds (Bounds), Limit));
+   --  Limit lowered to the constant-speed ceiling of XYZE distance where E's bounds are those of Bounds.
+
+   function XYZE_Curved_Time_Scale
+     (Params  : Kinematic_Parameters;
+      Bounds  : Unit_Speed_Axial_Derivative_Bounds;
+      Max_Vel : Velocity;
+      Peaks   : Scalar_Derivative_Limits;
+      Cache   : in out Mixed_Derivative_Cache) return Dimensionless;
+   --  The lower of Mixed_Derivative_Time_Scale (Params, Bounds, Max_Vel, Peaks, Cache) and the time scale of XYZE
+   --  distance for the same ramp, for Bounds where Is_XYZE_Curved. Every budget falls as a ramp stretches, so the
+   --  smaller stretch keeps both certificates.
+
+   function Full_Mixed_Derivative_Limits
+     (Block            : not null access constant Execution_Block;
+      Params           : Kinematic_Parameters;
+      Finishing_Corner : Finishing_Corners_Index;
+      Eval             : Profile_Window_Evaluation;
+      Max_Vel          : Velocity) return Mixed_Derivative_Limit_Result;
+   --  The full mixed-derivative certificate of Eval.Bounds up to Max_Vel, under the tangential limits of the segment
+   --  or timing run starting at Finishing_Corner, for the conservative retry. Where Eval.XYZE_Curved it also holds
+   --  XYZE distance to those limits: each certificate holds for any lower speed and derivatives, so together they
+   --  hold at the lower of each.
 
    function Spatial_Primitive
      (Block : not null access constant Execution_Block; Corner : Finishing_Corners_Index)
@@ -1028,9 +1092,19 @@ private
    Timing_Merge_Minimum_Ratio : constant Dimensionless := 1.0E-6;
    --  A junction planned at a negligible fraction of its limit is effectively a stop, and stays a junction.
 
+   Joined_Transition_Speed_Margin : constant Dimensionless := 0.97;
+   --  With Params.Continuous_Timing, a density change at an exact straight corner is smoothed by a transition sized
+   --  for the corner's ceiling divided by this, which leaves E room below its limits at the ceiling itself. A run
+   --  joined across the corner has one peak speed, and a ramp to it may finish inside the transition.
+   --  Certify_Cellular_Ramp charges such a cell the ramp's peaks at the speed it reaches there, so with no room the
+   --  peak, and the coast of the whole run, stayed about 1% below the feedrate. On rows of 1 mm collinear moves with
+   --  varying extrusion, 0.99 still planned slower motion than one profile per segment, 0.98 slightly faster, and
+   --  margins below 0.97 gained under 0.1% while widening every such transition further.
+
    Cellular_Search_Tolerance : constant Dimensionless := 1.0E-3;
-   --  Relative width at which the cellular speed bisections stop. Every step costs a full cellular certificate, and
-   --  Reachable_Cellular_Velocity keeps only 0.999 of its result, so a finer search buys almost nothing.
+   --  Relative width at which the cellular speed bisections and Generate_Cellular_Profile's search of lower peaks
+   --  stop. Every step costs a full cellular certificate, and Reachable_Cellular_Velocity keeps only 0.999 of its
+   --  result, so a finer search buys almost nothing.
 
    Cellular_Search_Bisections : constant Positive := 64;
    --  The most halvings a cellular speed bisection makes. The relative stop above never applies while the bracket's
@@ -1329,7 +1403,8 @@ private
       Eval               : Profile_Window_Evaluation;
       Start_Vel, End_Vel : Velocity) return Window_Profile_Result;
    --  Generate_Window_Profile with the cellular certificate. Retains intermediate feasibility candidates and always
-   --  searches lower peaks: cell-dependent stretches can give the duration multiple local minima.
+   --  searches lower peaks, to a resolution of Cellular_Search_Tolerance: cell-dependent stretches can give the
+   --  duration multiple local minima.
 
    function Reachable_Cellular_Velocity
      (Params    : Kinematic_Parameters;
@@ -1361,7 +1436,8 @@ private
    --  Return the tangential speed at which a positive motor Projection moves Motor by its Maximum_Deltas_Per_Command,
    --  less Motor_Delta_Numerical_Safety_Factor, in one Interpolation_Time. A crafted coordinate can make a
    --  geometric Projection small enough to overflow that quotient, so it saturates at Dimensionless'Last instead,
-   --  which leaves any feedrate unlimited by this motor.
+   --  which leaves any feedrate unlimited by this motor. The factors are divided without first multiplying them, so
+   --  a subnormal Maximum_Deltas_Per_Command and Projection still give their finite ceiling.
 
    function Motor_Delta_Ceiling_For_Projection
      (Params : Kinematic_Parameters; Motor_Map : Prunt.Motion_Planner.Planner.Motor_Position_Map; Max_Vel : Velocity)
@@ -1459,6 +1535,9 @@ private
 
       --  Preprocessor
       Blendable_End             : Boolean := False;
+      Blendable_Start           : Boolean := False;
+      --  Whether the previous block had Blendable_End, so that this block's start may be blended with it. The planner
+      --  task sets this, not the preprocessor.
       Kind                      : Execution_Block_Kind := Motion_Block_Kind;
       Flush_Resetting_Data      : Flush_Resetting_Data_Type := Flush_Resetting_Data_Type_Default;
       Next_Block_Pos            : Position;

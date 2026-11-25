@@ -56,7 +56,7 @@ procedure Corner_Planner_Time is
         Max_Corners         => 5002,
         Allow_Blended_Entry => Block_Allows_Blended_Entry);
    use type Planner.Corners_Index;
-   Params        : Kinematic_Parameters := (others => <>);
+   Params        : Kinematic_Parameters := (Continuous_Timing => False, others => <>);
    Block         : Planner.Block_Handle;
    Position_Now  : Position := [others => 0.0 * mm];
    Started       : Ada.Real_Time.Time;

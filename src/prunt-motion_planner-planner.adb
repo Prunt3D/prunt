@@ -808,7 +808,7 @@ package body Prunt.Motion_Planner.Planner is
 
          declare
             Axial_Per_Phase   : constant Position_Offset := Axial_Delta * (1.0 / Arc.Theta_Delta);
-            Length_Per_Radian : constant Length := (Arc.Radius**2 + (abs Axial_Per_Phase)**2)**0.5;
+            Length_Per_Radian : constant Length := Hypot (Arc.Radius, abs Axial_Per_Phase);
          begin
             return
               (Kind              => Helix_Primitive_Kind,
@@ -1009,13 +1009,14 @@ package body Prunt.Motion_Planner.Planner is
       Speed  : Dimensionless;
       Result : Length := Narrowest_Extrusion_Transition;
 
-      procedure Fit (Maximum, Limit : Dimensionless; Order : Positive);
-      --  Widen Result until the transition's E derivative of this Order at Speed fits Limit, in mm/s**Order. At a
-      --  constant speed v it peaks at v**Order * Change * Maximum / (2 * Half_Width)**(Order - 1).
+      procedure Fit (Coefficient, Limit : Dimensionless; Order : Positive);
+      --  Widen Result until a derivative of this Order at Speed fits Limit, in mm/s**Order, where at a constant speed
+      --  v it peaks at v**Order * Coefficient / (2 * Half_Width / mm)**(Order - 1). For E's derivative Coefficient is
+      --  Change times the transition shape's derivative maximum of order Order - 1.
 
-      procedure Fit (Maximum, Limit : Dimensionless; Order : Positive) is
+      procedure Fit (Coefficient, Limit : Dimensionless; Order : Positive) is
       begin
-         Result := Length'Max (Result, 0.5 * mm * Nth_Root_Ratio (Change * Maximum * Speed**Order, Limit, Order - 1));
+         Result := Length'Max (Result, 0.5 * mm * Nth_Root_Ratio (Coefficient * Speed**Order, Limit, Order - 1));
       end Fit;
    begin
       if not Smooths_Density_Change (Block, Corner) then
@@ -1035,6 +1036,14 @@ package body Prunt.Motion_Planner.Planner is
            Velocity'Min (Block.Limited_Segment_Feedrates (Corner), Block.Limited_Segment_Feedrates (Corner + 1)))
         / (0.999 * mm / s)
         * (1.0 + 1.0E-9);
+      if Block.Params.Continuous_Timing
+        and then Transition_Kind (Block.Corner_Transitions (Corner)) = Passthrough_Transition
+        and then Arc_Length (Block.Corner_Transitions (Corner)) = 0.0 * mm
+      then
+         --  A timing run may join across this straight corner (Joins_Timing_Run), and then its ramps can only finish
+         --  inside the transition where E has room below its limits.
+         Speed := Speed / Joined_Transition_Speed_Margin;
+      end if;
       if Speed <= 0.0 then
          --  A stopped corner needs no transition.
          return 0.0 * mm;
@@ -1044,12 +1053,49 @@ package body Prunt.Motion_Planner.Planner is
          --  The transition spans both moves, so it fits the lower of their E limits.
       begin
          Fit
-           (Transition_Derivative_Maxima (1),
+           (Change * Transition_Derivative_Maxima (1),
             Dimensionless (Limits.Axial_Acceleration_Maxes (E_Axis) / (mm / s**2)),
             2);
-         Fit (Transition_Derivative_Maxima (2), Dimensionless (Limits.Axial_Jerk_Maxes (E_Axis) / (mm / s**3)), 3);
-         Fit (Transition_Derivative_Maxima (3), Dimensionless (Limits.Axial_Snap_Maxes (E_Axis) / (mm / s**4)), 4);
-         Fit (Transition_Derivative_Maxima (4), Dimensionless (Limits.Axial_Crackle_Maxes (E_Axis) / (mm / s**5)), 5);
+         Fit
+           (Change * Transition_Derivative_Maxima (2),
+            Dimensionless (Limits.Axial_Jerk_Maxes (E_Axis) / (mm / s**3)),
+            3);
+         Fit
+           (Change * Transition_Derivative_Maxima (3),
+            Dimensionless (Limits.Axial_Snap_Maxes (E_Axis) / (mm / s**4)),
+            4);
+         Fit
+           (Change * Transition_Derivative_Maxima (4),
+            Dimensionless (Limits.Axial_Crackle_Maxes (E_Axis) / (mm / s**5)),
+            5);
+         if not Limits.Ignore_E_In_XYZE
+           and then not (Is_Extrusion_Only (Block, Corner) and then Is_Extrusion_Only (Block, Corner + 1))
+         then
+            declare
+               Unit : constant Unit_Speed_Axial_Derivative_Bounds :=
+                 XYZE_Distance_Bounds
+                   ((Velocity     =>
+                       [E_Axis =>
+                          Dimensionless'Max
+                            (abs Block.Extrusion_Densities (Corner), abs Block.Extrusion_Densities (Corner + 1)),
+                        others => 0.0],
+                     Acceleration => [E_Axis => Change * Transition_Derivative_Maxima (1) / mm, others => 0.0 / mm],
+                     Jerk         =>
+                       [E_Axis => Change * Transition_Derivative_Maxima (2) / mm**2, others => 0.0 / mm**2],
+                     Snap         =>
+                       [E_Axis => Change * Transition_Derivative_Maxima (3) / mm**3, others => 0.0 / mm**3],
+                     Crackle      =>
+                       [E_Axis => Change * Transition_Derivative_Maxima (4) / mm**4, others => 0.0 / mm**4]));
+               --  The XYZE distance bounds of this transition were it 1 mm wide. The density is monotone across it,
+               --  so it never exceeds the larger of the two. Every term of the bound of order n multiplies density
+               --  derivatives of total order n - 1, so the bound falls as Width**(1 - n), as E's own does.
+            begin
+               Fit (Unit.Acceleration (X_Axis) * mm, Limits.Tangential_Acceleration_Max / (mm / s**2), 2);
+               Fit (Unit.Jerk (X_Axis) * mm**2, Limits.Tangential_Jerk_Max / (mm / s**3), 3);
+               Fit (Unit.Snap (X_Axis) * mm**3, Limits.Tangential_Snap_Max / (mm / s**4), 4);
+               Fit (Unit.Crackle (X_Axis) * mm**4, Limits.Tangential_Crackle_Max / (mm / s**5), 5);
+            end;
+         end if;
       end;
       return Length'Min (Result, Widest);
    exception
@@ -1223,14 +1269,10 @@ package body Prunt.Motion_Planner.Planner is
         (if Params.Ignore_E_In_XYZE or else Is_Extrusion_Only (Block, Finishing_Corner)
          then 1.0
          else XYZE_Spatial_Scale (E_Density));
-      --  At a fixed density every derivative of XYZE distance is that of path distance divided by Scale.
-      --
-      --  TODO: Where Smooth_Deviation smooths a density change, the density d varies along the transition, and the
-      --  XYZE speed v * sqrt (1 + d**2) then changes even at a constant path speed v, by v**2 * d * d' / sqrt (1 +
-      --  d**2), with d' the density's rate of change along the path. Scale takes the larger density, but nothing
-      --  bounds that term or its counterparts in jerk, snap and crackle, so a transition can exceed the XYZE limits.
-      --  For a change from 0.03 to 0.05 coasting at 100 mm/s the term is about 90 mm/s**2; for densities near 1 it
-      --  can be many times the limit.
+      --  At a fixed density every derivative of XYZE distance is that of path distance divided by Scale. Across a
+      --  smoothed density change the XYZE speed v * Sqrt (1 + d**2) also changes at a constant path speed v, by
+      --  v**2 * d * d' / Sqrt (1 + d**2) per unit time, which no scale bounds: Is_XYZE_Curved windows and junctions
+      --  hold XYZE_Distance_Bounds to the limits as well.
    begin
       return
         (Acceleration_Max => Params.Tangential_Acceleration_Max * Scale,
@@ -1238,6 +1280,108 @@ package body Prunt.Motion_Planner.Planner is
          Snap_Max         => Params.Tangential_Snap_Max * Scale,
          Crackle_Max      => Params.Tangential_Crackle_Max * Scale);
    end Tangential_Limits;
+
+   function XYZE_Distance_Bounds
+     (Bounds : Unit_Speed_Axial_Derivative_Bounds) return Unit_Speed_Axial_Derivative_Bounds
+   is
+      Third_Derivative_Max : constant Dimensionless := 0.858_66;
+      --  The maximum of |h'''| for h (x) = Sqrt (1 + x**2), 48 / (25 * Sqrt (5)) at |x| = 1 / 2, rounded up.
+
+      Density : constant Dimensionless := Bounds.Velocity (E_Axis);
+      D1      : constant Curvature := Bounds.Acceleration (E_Axis);
+      D2      : constant Curvature_To_2 := Bounds.Jerk (E_Axis);
+      D3      : constant Curvature_To_3 := Bounds.Snap (E_Axis);
+      D4      : constant Curvature_To_4 := Bounds.Crackle (E_Axis);
+      Result  : Unit_Speed_Axial_Derivative_Bounds;
+   begin
+      declare
+         Scale : constant Dimensionless := XYZE_Spatial_Scale (Density);
+         H1    : constant Dimensionless := Density * Scale;
+         H3    : constant Dimensionless := Dimensionless'Min (3.0 * Density, Third_Derivative_Max);
+         --  Bounds on |h'| = |x| / h (x) and |h'''| = 3 * |x| / h (x)**5 for |x| <= Density. Everywhere
+         --  |h''| = 1 / h (x)**3 <= 1 and |h''''| = |12 * x**2 - 3| / h (x)**7 <= 3.
+      begin
+         --  XYZE distance has path derivative h (d (s)). By Faa di Bruno's formula its next four derivatives are
+         --  h' d', h'' d'**2 + h' d'', h''' d'**3 + 3 h'' d' d'' + h' d''', and
+         --  h'''' d'**4 + 6 h''' d'**2 d'' + 3 h'' d''**2 + 4 h'' d' d''' + h' d''''; each term is bounded by the
+         --  product of its factors' bounds.
+         Result.Velocity (X_Axis) := 1.0 / Scale;
+         Result.Acceleration (X_Axis) := H1 * D1;
+         Result.Jerk (X_Axis) := D1**2 + H1 * D2;
+         Result.Snap (X_Axis) := H3 * D1**3 + 3.0 * D1 * D2 + H1 * D3;
+         Result.Crackle (X_Axis) := 3.0 * D1**4 + 6.0 * H3 * D1**2 * D2 + 3.0 * D2**2 + 4.0 * D1 * D3 + H1 * D4;
+      end;
+      return Result;
+   exception
+      when Constraint_Error =>
+         return
+           (Velocity     => [X_Axis => Dimensionless'Last, others => 0.0],
+            Acceleration => [X_Axis => Curvature'Last, others => 0.0 / mm],
+            Jerk         => [X_Axis => Curvature_To_2'Last, others => 0.0 / mm**2],
+            Snap         => [X_Axis => Curvature_To_3'Last, others => 0.0 / mm**3],
+            Crackle      => [X_Axis => Curvature_To_4'Last, others => 0.0 / mm**4]);
+   end XYZE_Distance_Bounds;
+
+   function XYZE_Distance_Params (Params : Kinematic_Parameters) return Kinematic_Parameters is
+      Result : Kinematic_Parameters := Params;
+   begin
+      Result.Axial_Velocity_Maxes := [others => Velocity'Last];
+      Result.Axial_Acceleration_Maxes := [others => Params.Tangential_Acceleration_Max];
+      Result.Axial_Jerk_Maxes := [others => Params.Tangential_Jerk_Max];
+      Result.Axial_Snap_Maxes := [others => Params.Tangential_Snap_Max];
+      Result.Axial_Crackle_Maxes := [others => Params.Tangential_Crackle_Max];
+      return Result;
+   end XYZE_Distance_Params;
+
+   function Full_Mixed_Derivative_Limits
+     (Block            : not null access constant Execution_Block;
+      Params           : Kinematic_Parameters;
+      Finishing_Corner : Finishing_Corners_Index;
+      Eval             : Profile_Window_Evaluation;
+      Max_Vel          : Velocity) return Mixed_Derivative_Limit_Result
+   is
+      Mixed : constant Mixed_Derivative_Limit_Result :=
+        Mixed_Derivative_Limits
+          (Params,
+           Eval.Bounds,
+           Max_Vel,
+           Scalar_Maxes => Tangential_Limits (Block, Params, Finishing_Corner, Eval.Bounds.Velocity (E_Axis)));
+   begin
+      if not Eval.XYZE_Curved then
+         return Mixed;
+      end if;
+      declare
+         XYZE : constant Mixed_Derivative_Limit_Result :=
+           Mixed_Derivative_Limits (XYZE_Distance_Params (Params), XYZE_Distance_Bounds (Eval.Bounds), Max_Vel);
+      begin
+         return
+           (Valid   => Mixed.Valid and then XYZE.Valid,
+            Limits  =>
+              (Acceleration_Max => Acceleration'Min (Mixed.Limits.Acceleration_Max, XYZE.Limits.Acceleration_Max),
+               Jerk_Max         => Jerk'Min (Mixed.Limits.Jerk_Max, XYZE.Limits.Jerk_Max),
+               Snap_Max         => Snap'Min (Mixed.Limits.Snap_Max, XYZE.Limits.Snap_Max),
+               Crackle_Max      => Crackle'Min (Mixed.Limits.Crackle_Max, XYZE.Limits.Crackle_Max)),
+            Max_Vel => Velocity'Min (Mixed.Max_Vel, XYZE.Max_Vel));
+      end;
+   end Full_Mixed_Derivative_Limits;
+
+   function XYZE_Curved_Time_Scale
+     (Params  : Kinematic_Parameters;
+      Bounds  : Unit_Speed_Axial_Derivative_Bounds;
+      Max_Vel : Velocity;
+      Peaks   : Scalar_Derivative_Limits;
+      Cache   : in out Mixed_Derivative_Cache) return Dimensionless
+   is
+      Scale : constant Dimensionless := Mixed_Derivative_Time_Scale (Params, Bounds, Max_Vel, Peaks, Cache);
+   begin
+      if Scale <= 0.0 then
+         return Scale;
+      end if;
+      return
+        Dimensionless'Min
+          (Scale,
+           Mixed_Derivative_Time_Scale (XYZE_Distance_Params (Params), XYZE_Distance_Bounds (Bounds), Max_Vel, Peaks));
+   end XYZE_Curved_Time_Scale;
 
    function Primitive_Length
      (Block : not null access constant Execution_Block; Finishing_Corner : Finishing_Corners_Index) return Length
@@ -1725,32 +1869,41 @@ package body Prunt.Motion_Planner.Planner is
       procedure Add_Piece (Segment : Finishing_Corners_Index; First, Last : Segment_Cut);
 
       procedure Add_Piece (Segment : Finishing_Corners_Index; First, Last : Segment_Cut) is
-         Local   : constant Profile_Window := (Start_Distance => First.Local, Distance => Last.Local - First.Local);
-         Bounds  : Unit_Speed_Axial_Derivative_Bounds;
-         Ceiling : Velocity;
+         Local       : constant Profile_Window :=
+           (Start_Distance => First.Local, Distance => Last.Local - First.Local);
+         Bounds      : Unit_Speed_Axial_Derivative_Bounds;
+         Ceiling     : Velocity;
+         XYZE_Curved : Boolean;
       begin
          if Last.Local <= First.Local then
             return;
          end if;
          Bounds := Window_Axial_Derivative_Bounds (Block, Segment, Local);
-         Ceiling :=
-           Constant_Speed_Axial_Ceiling
-             (Segment_Params (Block, Segment),
-              Bounds,
-              Velocity'Min (Max_Vel, Block.Limited_Segment_Feedrates (Segment)));
+         declare
+            Params : constant Kinematic_Parameters := Segment_Params (Block, Segment);
+         begin
+            Ceiling :=
+              Constant_Speed_Axial_Ceiling
+                (Params, Bounds, Velocity'Min (Max_Vel, Block.Limited_Segment_Feedrates (Segment)));
+            XYZE_Curved := Is_XYZE_Curved (Block, Params, Segment, Bounds);
+            if XYZE_Curved then
+               Ceiling := XYZE_Distance_Ceiling (Params, Bounds, Ceiling);
+            end if;
+         end;
          Ceiling := Motor_Delta_Ceiling_For_Window (Block, Motor_Map, Segment, Local, Ceiling);
          Count := Count + 1;
          Result (Count) :=
-           (Start   => First.Position,
-            Stop    => Last.Position,
-            Bounds  => Bounds,
-            Ceiling => Ceiling,
-            Curved  =>
+           (Start       => First.Position,
+            Stop        => Last.Position,
+            Bounds      => Bounds,
+            Ceiling     => Ceiling,
+            Curved      =>
               (for some Axis in Axis_Name =>
                  Bounds.Acceleration (Axis) /= 0.0 / mm
                  or else Bounds.Jerk (Axis) /= 0.0 / mm**2
                  or else Bounds.Snap (Axis) /= 0.0 / mm**3
-                 or else Bounds.Crackle (Axis) /= 0.0 / mm**4));
+                 or else Bounds.Crackle (Axis) /= 0.0 / mm**4),
+            XYZE_Curved => XYZE_Curved);
          Last_Piece := Count;
       end Add_Piece;
    begin
@@ -1771,7 +1924,12 @@ package body Prunt.Motion_Planner.Planner is
                   if E_Ceiling < Max_Vel then
                      Count := Count + 1;
                      Result (Count) :=
-                       (Start => Offset, Stop => Offset, Bounds => <>, Ceiling => E_Ceiling, Curved => False);
+                       (Start       => Offset,
+                        Stop        => Offset,
+                        Bounds      => <>,
+                        Ceiling     => E_Ceiling,
+                        Curved      => False,
+                        XYZE_Curved => False);
                   end if;
                end;
             end if;
@@ -1894,6 +2052,7 @@ package body Prunt.Motion_Planner.Planner is
          Snap         => [others => 0.0 / mm**3],
          Crackle      => [others => 0.0 / mm**4]);
       Mixed         : Mixed_Derivative_Limit_Result;
+      XYZE_Curved   : Boolean;
       Start_Ceiling : Velocity := Max_Vel;
       End_Ceiling   : Velocity := Max_Vel;
       Result        : Profile_Window_Evaluation;
@@ -1955,6 +2114,8 @@ package body Prunt.Motion_Planner.Planner is
               (Velocity => Bounds.Velocity, others => <>),
               Max_Vel,
               Scalar_Maxes => Tangential_Limits (Block, Params, Run_First, Bounds.Velocity (E_Axis)));
+         --  Only the conservative retry uses this: the cells certify ordinary profiles.
+         XYZE_Curved := Is_XYZE_Curved (Block, Params, Run_First, Bounds);
       end;
       for Cell of Cells loop
          if Cell_Overlaps (Cell, Window.Start_Distance, Window_End) then
@@ -1980,7 +2141,8 @@ package body Prunt.Motion_Planner.Planner is
               or else Bounds.Jerk (Axis) /= 0.0 / mm**2
               or else Bounds.Snap (Axis) /= 0.0 / mm**3
               or else Bounds.Crackle (Axis) /= 0.0 / mm**4),
-         Cellular      => True);
+         Cellular      => True,
+         XYZE_Curved   => XYZE_Curved);
       if Window.Start_Distance < 0.0 * mm
         or else Window.Distance < 0.0 * mm
         or else Window_End > Timing_Total_Distance (Block, Run_First)
@@ -2086,19 +2248,25 @@ package body Prunt.Motion_Planner.Planner is
       Window           : Profile_Window;
       Max_Vel          : Velocity) return Profile_Window_Evaluation
    is
-      Params  : constant Kinematic_Parameters := Segment_Params (Block, Finishing_Corner);
-      Bounds  : constant Unit_Speed_Axial_Derivative_Bounds :=
+      Params        : constant Kinematic_Parameters := Segment_Params (Block, Finishing_Corner);
+      Bounds        : constant Unit_Speed_Axial_Derivative_Bounds :=
         Window_Axial_Derivative_Bounds (Block, Finishing_Corner, Window);
-      Mixed   : constant Mixed_Derivative_Limit_Result :=
+      Mixed         : constant Mixed_Derivative_Limit_Result :=
         Mixed_Derivative_Limits
           (Params,
            (Velocity => Bounds.Velocity, others => <>),
            Max_Vel,
            Scalar_Maxes => Tangential_Limits (Block, Params, Finishing_Corner, Bounds.Velocity (E_Axis)));
-      Ceiling : constant Velocity :=
+      XYZE_Curved   : constant Boolean := Is_XYZE_Curved (Block, Params, Finishing_Corner, Bounds);
+      Axial_Ceiling : constant Velocity := Constant_Speed_Axial_Ceiling (Params, Bounds, Max_Vel);
+      Ceiling       : constant Velocity :=
         Motor_Delta_Ceiling_For_Window
-          (Block, Motor_Map, Finishing_Corner, Window, Constant_Speed_Axial_Ceiling (Params, Bounds, Max_Vel));
-      Result  : Profile_Window_Evaluation;
+          (Block,
+           Motor_Map,
+           Finishing_Corner,
+           Window,
+           (if XYZE_Curved then XYZE_Distance_Ceiling (Params, Bounds, Axial_Ceiling) else Axial_Ceiling));
+      Result        : Profile_Window_Evaluation;
    begin
       Result :=
         (Valid         => Mixed.Valid,
@@ -2114,7 +2282,8 @@ package body Prunt.Motion_Planner.Planner is
               or else Bounds.Jerk (Axis) /= 0.0 / mm**2
               or else Bounds.Snap (Axis) /= 0.0 / mm**3
               or else Bounds.Crackle (Axis) /= 0.0 / mm**4),
-         Cellular      => False);
+         Cellular      => False,
+         XYZE_Curved   => XYZE_Curved);
       if Window.Start_Distance < 0.0 * mm
         or else Window.Distance < 0.0 * mm
         or else Window.Start_Distance + Window.Distance > Segment_Total_Distance (Block, Finishing_Corner)
@@ -2305,10 +2474,11 @@ package body Prunt.Motion_Planner.Planner is
    end Shaper_Aware_Projection_Bound;
 
    function Motor_Delta_Velocity_Ceiling (Motor : Motor_Name; Projection : Curvature) return Velocity
-   is (Nth_Root_Ratio
-         (Motor_Delta_Numerical_Safety_Factor * Maximum_Deltas_Per_Command (Motor),
-          Dimensionless (Interpolation_Time * Projection / (s / mm)),
-          1)
+   is (Product_Ratio
+         (Motor_Delta_Numerical_Safety_Factor,
+          Maximum_Deltas_Per_Command (Motor),
+          Dimensionless (Interpolation_Time / s),
+          Dimensionless (Projection / (1.0 / mm)))
        * mm
        / s);
 
@@ -2594,7 +2764,10 @@ package body Prunt.Motion_Planner.Planner is
                Peaks.Crackle_Max := Result.Max_Crackle;
             end if;
          end loop;
-         Scale := Mixed_Derivative_Time_Scale (Params, Eval.Bounds, Peak, Peaks, Cache.Mixed);
+         Scale :=
+           (if Eval.XYZE_Curved
+            then XYZE_Curved_Time_Scale (Params, Eval.Bounds, Peak, Peaks, Cache.Mixed)
+            else Mixed_Derivative_Time_Scale (Params, Eval.Bounds, Peak, Peaks, Cache.Mixed));
          if Scale <= 0.0 then
             return;
          end if;
@@ -2790,9 +2963,10 @@ package body Prunt.Motion_Planner.Planner is
    --  Stretch one ramp in time until every cell it crosses certifies it. An acceleration ramp starts at run distance
    --  Anchor (Forward); a deceleration ramp, starting at Start_Vel, ends there. Stretching keeps the velocity change
    --  and the anchor, and lowers the speed reached at any distance from the anchor. Each cell is certified at the
-   --  highest speed the ramp reaches in it and the derivative peaks of every stage between the anchor and the cell's
-   --  far end. A stretch moves each cell onto stages nearer the anchor, so those peaks only fall, and one stretch
-   --  normally certifies the ramp.
+   --  highest speed the ramp reaches in it and the derivative peaks of the stages that overlap it, which bound the
+   --  ramp there because those peaks are at stage ends. The peaks of every stage back to the anchor would charge the
+   --  cell where a ramp finishes, near its top speed, with the ramp's largest derivatives. A stretch can move a cell
+   --  onto stages with higher peaks before they are scaled down, so it can take more than one.
 
    function Ramp_Boundary_States
      (Times : Feedrate_Profile_Times; Signed_Crackle : Crackle; Start_Vel : Velocity) return Ramp_Stages
@@ -2868,8 +3042,8 @@ package body Prunt.Motion_Planner.Planner is
       for K in Ramp_Stage_Index range 1 .. 15 loop
          if X <= Stages.States (K).X or else K = 15 then
             declare
-               P     : constant Ramp_State := Stages.States (K - 1);
-               Q     : constant Ramp_State := Stages.States (K);
+               P     : Ramp_State renames Stages.States (K - 1);
+               Q     : Ramp_State renames Stages.States (K);
                A_Max : constant Acceleration := Acceleration'Max (abs P.A, abs Q.A);
             begin
                if Accelerating then
@@ -2889,8 +3063,8 @@ package body Prunt.Motion_Planner.Planner is
       if Accelerating then
          for K in Ramp_Stage_Index range 1 .. 15 loop
             declare
-               P     : constant Ramp_State := Stages.States (K - 1);
-               Q     : constant Ramp_State := Stages.States (K);
+               P     : Ramp_State renames Stages.States (K - 1);
+               Q     : Ramp_State renames Stages.States (K);
                A_Max : constant Acceleration := Acceleration'Max (abs P.A, abs Q.A);
             begin
                if Q.V >= Speed then
@@ -2905,8 +3079,8 @@ package body Prunt.Motion_Planner.Planner is
       else
          for K in reverse Ramp_Stage_Index range 1 .. 15 loop
             declare
-               P     : constant Ramp_State := Stages.States (K - 1);
-               Q     : constant Ramp_State := Stages.States (K);
+               P     : Ramp_State renames Stages.States (K - 1);
+               Q     : Ramp_State renames Stages.States (K);
                A_Max : constant Acceleration := Acceleration'Max (abs P.A, abs Q.A);
             begin
                if P.V >= Speed then
@@ -2929,8 +3103,8 @@ package body Prunt.Motion_Planner.Planner is
    begin
       for K in Ramp_Stage_Index range 1 .. 15 loop
          declare
-            P : constant Ramp_State := Stages.States (K - 1);
-            Q : constant Ramp_State := Stages.States (K);
+            P : Ramp_State renames Stages.States (K - 1);
+            Q : Ramp_State renames Stages.States (K);
          begin
             if P.X <= High and then Q.X >= Low then
                Result.Acceleration_Max :=
@@ -3014,16 +3188,21 @@ package body Prunt.Motion_Planner.Planner is
                         Cell_Scale := 1.0;
                      else
                         Cell_Scale :=
-                          Mixed_Derivative_Time_Scale
-                            (Params,
-                             Cell.Bounds,
-                             Speed,
-                             Ramp_Stage_Peaks
-                               (Stages,
-                                (if Forward then 0.0 * mm else Low),
-                                (if Forward then High else Ramp),
-                                Max_Crackle),
-                             Caches (Index));
+                          (if Cell.XYZE_Curved
+                           then
+                             XYZE_Curved_Time_Scale
+                               (Params,
+                                Cell.Bounds,
+                                Speed,
+                                Ramp_Stage_Peaks (Stages, Low, High, Max_Crackle),
+                                Caches (Index))
+                           else
+                             Mixed_Derivative_Time_Scale
+                               (Params,
+                                Cell.Bounds,
+                                Speed,
+                                Ramp_Stage_Peaks (Stages, Low, High, Max_Crackle),
+                                Caches (Index)));
                         if Cell_Scale >= Mixed_Derivative_Safety then
                            --  The solver always reserves its safety factor, so this is a pass.
                            Cell_Scale := 1.0;
@@ -3107,6 +3286,16 @@ package body Prunt.Motion_Planner.Planner is
       Result.Decel_Crackle := Eval.Limits.Crackle_Max;
       Result.Profile.Accel := Optimal_Profile_For_Delta_V (Ramp_Solver, Peak - Start_Vel);
       Result.Profile.Decel := Optimal_Profile_For_Delta_V (Ramp_Solver, Peak - End_Vel);
+      --  A stretch keeps a ramp's speeds and lengthens its distance, so ramps which overrun the window before any
+      --  stretch fail the distance check below after certification too. The feasibility bisection in
+      --  Generate_Cellular_Profile starts at the highest cell ceiling and probes many such peaks.
+      Actual_Peak := Fast_Velocity_At_Max_Time (Result.Profile.Accel, Result.Max_Crackle, Start_Vel);
+      if Fast_Distance_At_Max_Time (Result.Profile.Accel, Result.Max_Crackle, Start_Vel)
+        + Fast_Distance_At_Max_Time (Result.Profile.Decel, -Result.Decel_Crackle, Actual_Peak)
+        > Eval.Window.Distance
+      then
+         return (others => <>);
+      end if;
       Certify_Cellular_Ramp
         (Params, Cells, Caches, Result.Profile.Accel, Result.Max_Crackle, Start_Vel, Window_Start, True, Accel_Valid);
       if not Accel_Valid then
@@ -3285,9 +3474,6 @@ package body Prunt.Motion_Planner.Planner is
       if Minimum_Peak > 0.0 * mm / s and then not Feasible (Minimum_Peak) then
          return Best;
       end if;
-      --  TODO: Investigate whether this search is worth its cost on real prints. Compared with the earlier near-top
-      --  shortcut and overrun-guided feasibility search, it made Benchy CONTINUOUS planning about 11% slower (4.45 s
-      --  to 4.95 s) and its planned motion 45 ms longer, despite the faster profiles in Test_Cellular_Profile_Search.
 
       --  Keep the intermediate candidates from bisection as well as its feasible endpoint. Cellular stretches change
       --  at cell and ramp-stage boundaries, so fitting a smooth overrun model can skip faster candidates.
@@ -3296,7 +3482,18 @@ package body Prunt.Motion_Planner.Planner is
          then Highest_Ceiling
          else Highest_Feasible_Peak (Minimum_Peak, Highest_Ceiling));
       --  Always search lower peaks too. A cellular profile can have a local time minimum near the highest feasible
-      --  peak and a faster one below it, so one nearby comparison cannot justify skipping the interval.
+      --  peak and a faster one below it, so one nearby comparison cannot justify skipping the interval. Without this
+      --  search, the real Benchy planned 0.36 s to 1.41 s slower motion in four continuous benchy_planner_time cases.
+      --
+      --  Stop as the bisection above does, once the bracket is within Cellular_Search_Tolerance of its lower end, so
+      --  the search takes a prefix of its twelve steps. On a narrow interval those steps resolved peaks far more
+      --  finely than Top_Peak itself is known. Stopping removed about 30% of the search's certificates, and 40% of
+      --  those spent where Top_Peak wins, for at most 3 ms more planned motion in the same cases. Also skipping
+      --  candidates whose duration with unstretched ramps, a lower bound, already loses saved under 5% more
+      --  certificates: Top_Peak is stretched in 95% of windows.
+      if Top_Peak - Minimum_Peak <= Cellular_Search_Tolerance * Minimum_Peak then
+         return Best;
+      end if;
       declare
          Ratio      : constant Dimensionless := 0.618033988749895;
          Lower      : Velocity := Minimum_Peak;
@@ -3307,6 +3504,7 @@ package body Prunt.Motion_Planner.Planner is
          Right_Time : Time := Consider (Right);
       begin
          for Iteration in 1 .. 12 loop
+            exit when Upper - Lower <= Cellular_Search_Tolerance * Lower;
             if Left_Time < Right_Time then
                Upper := Right;
                Right := Left;
@@ -3730,6 +3928,15 @@ package body Prunt.Motion_Planner.Planner is
    begin
       Attempts := [others => 0];
       Workspace.Timing_Join_Vetoes (Block.Corners'Range) := [others => False];
+      --  An inter-block blend replans the Blend_Radius segments on each side of a seam and needs a timing junction
+      --  where that window ends (Blendable_Boundary), so no run may cross the corner at an end that may be blended.
+      if Block.Blendable_End then
+         Workspace.Timing_Join_Vetoes (Block.N_Corners - Corners_Index'Min (Blend_Radius, Block.N_Corners - 1)) :=
+           True;
+      end if;
+      if Block.Blendable_Start then
+         Workspace.Timing_Join_Vetoes (Corners_Index'Min (Blend_Radius, Block.N_Corners - 1) + 1) := True;
+      end if;
       loop
          My_Kinematic_Limiter.Run (Block, Motor_Map, Workspace);
          My_Feedrate_Profile_Generator.Run
@@ -3802,39 +4009,90 @@ package body Prunt.Motion_Planner.Planner is
          end loop;
       end Materialize;
 
-      function Straight_Bound
-        (Segment : Finishing_Corners_Index; Start_Vel, End_Vel : Velocity; Distance : Length) return Time;
+      function Restored_Bound (Segment : Finishing_Corners_Index; Keep_Start, Keep_End : Boolean) return Time;
+      --  A lower bound on the time of Segment once Try_Stops stops at each of its corners that is not kept, which
+      --  restores its primitive to that end. A kept end retains its transition and junction speed.
 
-      function Straight_Bound
-        (Segment : Finishing_Corners_Index; Start_Vel, End_Vel : Velocity; Distance : Length) return Time
-      is
-         --  The tangent-only optimum over Distance under the limits of the segment's primitive, the least
-         --  restrictive of its windows. Every certified profile also respects them, so none can be faster. E
-         --  transitions are left out, since a split profile can avoid them.
+      function Restored_Bound (Segment : Finishing_Corners_Index; Keep_Start, Keep_End : Boolean) return Time is
+         --  The tangent-only optimum over the restored distance under the loosest limits that any certified profile
+         --  can meet. The primitive window below holds less of the path than any window over the restored
+         --  primitive, so each of those has tighter limits; E transitions are left out of it, since a split profile
+         --  can avoid them. A split profile instead certifies a kept transition against that transition alone, whose
+         --  limits can be looser, as when a helix projects more strongly onto a slow axis in its middle than at its
+         --  end. Every certified profile respects the larger of each limit of these windows, so none can be faster.
+         --
+         --  Each window must end exactly where Window_Axial_Derivative_Bounds and Extrusion_Bounds start the next
+         --  piece: merging even a rounding sliver of a corner transition gives a straight window that transition's
+         --  curvature and its low speed ceiling.
+         Total            : constant Length := Segment_Total_Distance (Block'Access, Segment);
          Start_Transition : constant Length := Segment_Start_Transition_Distance (Block'Access, Segment);
-         Start            : constant Length :=
-           Length'Max (Start_Transition, Block.Extrusion_Transitions (Segment - 1).Half_Width);
-         Straight         : constant Length :=
-           (if Start = Start_Transition
-              and then
-                Block.Extrusion_Transitions (Segment).Half_Width
-                <= Segment_End_Transition_Distance (Block'Access, Segment)
-            then Block.Primitive_Distances (Segment)
-            else
-              Segment_Total_Distance (Block'Access, Segment)
-              - Length'Max
-                  (Segment_End_Transition_Distance (Block'Access, Segment),
-                   Block.Extrusion_Transitions (Segment).Half_Width)
-              - Start);
+         End_Transition   : constant Length := Segment_End_Transition_Distance (Block'Access, Segment);
+         Start_E          : constant Length := Block.Extrusion_Transitions (Segment - 1).Half_Width;
+         End_E            : constant Length := Block.Extrusion_Transitions (Segment).Half_Width;
+         Start_Vel        : constant Velocity :=
+           (if Keep_Start then Block.Corner_Velocity_Limits (Segment - 1) else 0.0 * mm / s);
+         End_Vel          : constant Velocity :=
+           (if Keep_End then Block.Corner_Velocity_Limits (Segment) else 0.0 * mm / s);
+         Distance         : constant Length :=
+           (if Keep_Start and Keep_End then Total
+            elsif Keep_Start
+            then
+              Start_Transition
+              + (Primitive_Length (Block'Access, Segment) - Block.Primitive_Start_Distances (Segment))
+            elsif Keep_End
+            then Block.Primitive_Start_Distances (Segment) + Block.Primitive_Distances (Segment) + End_Transition
+            else Primitive_Length (Block'Access, Segment));
+         Primitive_End    : constant Length := Start_Transition + Block.Primitive_Distances (Segment);
+         Straight         : constant Profile_Window :=
+           Window_Between (Length'Max (Start_Transition, Start_E), Length'Min (Primitive_End, Total - End_E));
+         End_Window       : constant Profile_Window := Window_Between (Primitive_End, Total);
          Eval             : constant Profile_Window_Evaluation :=
            Evaluate_Profile_Window
-             (Block'Access,
-              Motor_Map,
-              Segment,
-              (Start_Distance => Start, Distance => Straight),
-              Block.Limited_Segment_Feedrates (Segment));
+             (Block'Access, Motor_Map, Segment, Straight, Block.Limited_Segment_Feedrates (Segment));
+         Valid            : Boolean := Eval.Valid;
+         Limits           : Scalar_Derivative_Limits := Eval.Limits;
+         Max_Vel          : Velocity := Eval.Max_Vel;
+
+         procedure Loosen (Window : Profile_Window);
+         --  Include Window, a kept transition, whose geometry the stops leave unchanged. So does its E, which is
+         --  checked before the call, and the restored segment's feedrate is no higher.
+
+         procedure Loosen (Window : Profile_Window) is
+            Kept : constant Profile_Window_Evaluation :=
+              Evaluate_Profile_Window
+                (Block'Access, Motor_Map, Segment, Window, Block.Limited_Segment_Feedrates (Segment));
+         begin
+            Valid := Valid and then Kept.Valid;
+            Limits :=
+              (Acceleration_Max => Acceleration'Max (Limits.Acceleration_Max, Kept.Limits.Acceleration_Max),
+               Jerk_Max         => Jerk'Max (Limits.Jerk_Max, Kept.Limits.Jerk_Max),
+               Snap_Max         => Snap'Max (Limits.Snap_Max, Kept.Limits.Snap_Max),
+               Crackle_Max      => Crackle'Max (Limits.Crackle_Max, Kept.Limits.Crackle_Max));
+            Max_Vel := Velocity'Max (Max_Vel, Kept.Max_Vel);
+         end Loosen;
       begin
-         if not Eval.Valid or else Straight <= 0.0 * mm or else Eval.Max_Vel < Velocity'Max (Start_Vel, End_Vel) then
+         if not Valid or else Straight.Distance <= 0.0 * mm then
+            return 0.0 * s;
+         end if;
+         --  Extrusion_Bounds merges an E transition into every window that it reaches, so one that a stop removes
+         --  would tighten a kept transition's bounds.
+         if Keep_Start and then Start_Transition > 0.0 * mm then
+            if not Keep_End and then End_E > 0.0 * mm and then Length'Min (Start_Transition, Total) > Total - End_E
+            then
+               return 0.0 * s;
+            end if;
+            Loosen ((Start_Distance => 0.0 * mm, Distance => Start_Transition));
+         end if;
+         if Keep_End and then End_Transition > 0.0 * mm then
+            if not Keep_Start
+              and then Start_E > 0.0 * mm
+              and then Length'Min (End_Window.Start_Distance, Total) < Start_E
+            then
+               return 0.0 * s;
+            end if;
+            Loosen (End_Window);
+         end if;
+         if not Valid or else Max_Vel < Velocity'Max (Start_Vel, End_Vel) then
             return 0.0 * s;
          end if;
          begin
@@ -3843,13 +4101,13 @@ package body Prunt.Motion_Planner.Planner is
                Full : constant Full_Profile_Result :=
                  Try_Optimal_Full_Profile
                    (Start_Vel,
-                    Eval.Max_Vel,
+                    Max_Vel,
                     End_Vel,
                     Distance,
-                    Eval.Limits.Acceleration_Max,
-                    Eval.Limits.Jerk_Max,
-                    Eval.Limits.Snap_Max,
-                    Eval.Limits.Crackle_Max);
+                    Limits.Acceleration_Max,
+                    Limits.Jerk_Max,
+                    Limits.Snap_Max,
+                    Limits.Crackle_Max);
             begin
                --  An unreachable speed change is an ordinary outcome here, so it must not cost an exception.
                return (if Full.Reachable then Total_Time (Full.Profile) else 1.0E100 * s);
@@ -3862,7 +4120,7 @@ package body Prunt.Motion_Planner.Planner is
       exception
          when Constraint_Error =>
             return 0.0 * s;
-      end Straight_Bound;
+      end Restored_Bound;
 
       procedure Try_Stops
         (First, Last   : Finishing_Corners_Index;
@@ -4079,9 +4337,9 @@ package body Prunt.Motion_Planner.Planner is
       function Stop_Cannot_Pay (Corner : Finishing_Corners_Index) return Boolean;
       --  Whether tangent-only bounds already show that the sweep's comparisons at Corner would change nothing:
       --  stopping at Corner alone would be rejected, and the pair with the next corner would not be tried. A stop
-      --  restores both adjoining primitives to their commanded ends, so each replanned segment is bounded below as
-      --  in Straight_Bound. This costs two cheap profiles for the common corner whose blend is clearly faster than
-      --  a stop, instead of the full replan of both segments.
+      --  restores both adjoining primitives to their commanded ends, so each replanned segment is bounded below by
+      --  Restored_Bound. This costs two cheap profiles for the common corner whose blend is clearly faster than a
+      --  stop, instead of the full replan of both segments.
 
       function Stop_Cannot_Pay (Corner : Finishing_Corners_Index) return Boolean is
          Old_Time     : Time;
@@ -4096,42 +4354,23 @@ package body Prunt.Motion_Planner.Planner is
          end if;
          --  Try_Stops sums the old and new times in this order and keeps a stop only if the new sum is smaller.
          Old_Time := 0.0 * s + Segment_Time (Block'Access, Corner) + Segment_Time (Block'Access, Corner + 1);
-         First_Bound :=
-           Straight_Bound
-             (Corner,
-              Block.Corner_Velocity_Limits (Corner - 1),
-              0.0 * mm / s,
-              Segment_Start_Transition_Distance (Block'Access, Corner)
-              + (Primitive_Length (Block'Access, Corner) - Block.Primitive_Start_Distances (Corner)));
+         First_Bound := Restored_Bound (Corner, Keep_Start => True, Keep_End => False);
          if First_Bound < Old_Time then
-            Second_Bound :=
-              Straight_Bound
-                (Corner + 1,
-                 0.0 * mm / s,
-                 Block.Corner_Velocity_Limits (Corner + 1),
-                 Block.Primitive_Start_Distances (Corner + 1)
-                 + Block.Primitive_Distances (Corner + 1)
-                 + Segment_End_Transition_Distance (Block'Access, Corner + 1));
+            Second_Bound := Restored_Bound (Corner + 1, Keep_Start => False, Keep_End => True);
             if First_Bound + Second_Bound < Old_Time then
                return False;
             end if;
             --  The stop alone loses, but its first segment may still be certified in less than the old time of
             --  both. The sweep then tries the pair with the next corner when the pair's own bound allows it. The
             --  first segment's bound is no later than its replanned time, so a pair bound that fails with it
-            --  fails with that time too.
+            --  fails with that time too. The bounds read no E references, so none is materialized here: the single
+            --  stop that the sweep tries next must still translate the references after its window if it is kept.
             if Corner + 1 < Block.N_Corners
               and then Transition_Kind (Block.Corner_Transitions (Corner + 1)) = Stereographic_Transition
             then
-               Materialize (Timing_Run_Last (Block'Access, Corner + 2));
                if First_Bound
-                 + Straight_Bound (Corner + 1, 0.0 * mm / s, 0.0 * mm / s, Primitive_Length (Block'Access, Corner + 1))
-                 + Straight_Bound
-                     (Corner + 2,
-                      0.0 * mm / s,
-                      Block.Corner_Velocity_Limits (Corner + 2),
-                      Block.Primitive_Start_Distances (Corner + 2)
-                      + Block.Primitive_Distances (Corner + 2)
-                      + Segment_End_Transition_Distance (Block'Access, Corner + 2))
+                 + Restored_Bound (Corner + 1, Keep_Start => False, Keep_End => False)
+                 + Restored_Bound (Corner + 2, Keep_Start => False, Keep_End => True)
                  < Run_Time_Through (Corner)
                    + Segment_Time (Block'Access, Corner + 1)
                    + Segment_Time (Block'Access, Corner + 2)
@@ -4306,14 +4545,8 @@ package body Prunt.Motion_Planner.Planner is
                then
                   Materialize (Timing_Run_Last (Block'Access, I + 2));
                   if First_Time
-                    + Straight_Bound (I + 1, 0.0 * mm / s, 0.0 * mm / s, Primitive_Length (Block'Access, I + 1))
-                    + Straight_Bound
-                        (I + 2,
-                         0.0 * mm / s,
-                         Block.Corner_Velocity_Limits (I + 2),
-                         Block.Primitive_Start_Distances (I + 2)
-                         + Block.Primitive_Distances (I + 2)
-                         + Segment_End_Transition_Distance (Block'Access, I + 2))
+                    + Restored_Bound (I + 1, Keep_Start => False, Keep_End => False)
+                    + Restored_Bound (I + 2, Keep_Start => False, Keep_End => True)
                     < Run_Time_Through (I) + Segment_Time (Block'Access, I + 1) + Segment_Time (Block'Access, I + 2)
                   then
                      Try_Stops (I, I + 1, False, 0.0 * s, Outcome, Gain, Unused);
@@ -4568,6 +4801,17 @@ package body Prunt.Motion_Planner.Planner is
          then
             return;
          end if;
+         declare
+            Right_End_Splice : constant Corners_Index :=
+              Right.N_Corners - Corners_Index'Min (Blend_Radius, Right.N_Corners - 1);
+         begin
+            --  In a short Right, the corner that Plan_Fixed_Geometry kept a junction for Right's own end can lie
+            --  inside the window. Keep it one, so that end can still be blended. Left's end is this seam, so the
+            --  window holds no such corner of Left: its start was blended, or not, before it.
+            if Right.Blendable_End and then Right_End_Splice <= Right_Last then
+               Work.Timing_Join_Vetoes (Seam + Right_End_Splice - 1) := True;
+            end if;
+         end;
          loop
             --  The patch is split back into two blocks at the seam, so no timing run may cross it.
             My_Kinematic_Limiter.Run (Patch, Motor_Map, Work'Access, Fixed_Ends => True, Forced_Junction => Seam);
@@ -4700,6 +4944,7 @@ package body Prunt.Motion_Planner.Planner is
    begin
       Initialize_Scratch_Block (Target);
       Target.Blendable_End := Source.Blendable_End;
+      Target.Blendable_Start := Source.Blendable_Start;
       Target.Kind := Source.Kind;
       Target.Next_Block_Pos := Source.Next_Block_Pos;
       Target.Params := Source.Params;
@@ -4860,9 +5105,11 @@ package body Prunt.Motion_Planner.Planner is
       Workspace : constant Planning_Workspace_Access := new Planning_Workspace (Corners_Index'Last);
       Index     : Block_Index;
 
-      Reset_Called      : Boolean := False;
-      Current_Motor_Map : Motor_Position_Map := [others => [others => 0.0 / mm]];
-      Next_Block_Start  : Position := Initial_Position;
+      Reset_Called           : Boolean := False;
+      Current_Motor_Map      : Motor_Position_Map := [others => [others => 0.0 / mm]];
+      Next_Block_Start       : Position := Initial_Position;
+      Previous_Blendable_End : Boolean := False;
+      --  Blendable_End of the last block planned since Setup.
    begin
       Prepare_Planner_Task;
       loop
@@ -4880,6 +5127,7 @@ package body Prunt.Motion_Planner.Planner is
             My_Preprocessor.Setup (In_Params, In_Start_Position);
             Current_Motor_Map := In_Motor_Map;
             Next_Block_Start := In_Start_Position;
+            Previous_Blendable_End := False;
             Block_Ring.Setup;
          end Setup;
 
@@ -4898,6 +5146,10 @@ package body Prunt.Motion_Planner.Planner is
                   My_Preprocessor.Run (Block'Access, Blocks (Index).Extra_Data, Next_Block_Start, Reset_Called);
 
                   exit Planning_Loop when Reset_Called;
+
+                  --  Slots are reused, so set this for every block.
+                  Block.Blendable_Start := Previous_Blendable_End;
+                  Previous_Blendable_End := Block.Blendable_End;
 
                   if Block.Kind /= Extra_Data_Overflow_Block_Kind then
                      if Block.Is_Homing_Move and then Block.N_Corners /= 2 then

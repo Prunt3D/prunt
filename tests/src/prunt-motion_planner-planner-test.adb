@@ -425,6 +425,8 @@ package body Prunt.Motion_Planner.Planner.Test is
       Small_Radius : constant Length := 1.0E-70 * mm;
       Small_Block  : aliased Execution_Block (2);
       Bounds       : Unit_Speed_Axial_Derivative_Bounds;
+
+      Extreme_Radii : constant array (Positive range <>) of Length := [1.0E-200 * mm, 1.0E200 * mm];
    begin
       T.Register;
 
@@ -448,6 +450,22 @@ package body Prunt.Motion_Planner.Planner.Test is
            (Full_Circle.Kind = Helix_Primitive_Kind and then Full_Circle.Length > 6.0 * Tiny_Radius,
             "Exactly coincident XY endpoints retain full-circle semantics");
       end;
+
+      --  Squaring these radii underflows or overflows, so the planner must not fall back to the chord or fail.
+      for Extreme_Radius of Extreme_Radii loop
+         declare
+            Quarter_Start : constant Position := [X_Axis => Extreme_Radius, others => 0.0 * mm];
+            Quarter_End   : constant Position := [Y_Axis => Extreme_Radius, others => 0.0 * mm];
+            Derived       : constant Derived_Path_Primitive :=
+              Derive_Path_Primitive
+                ((Kind => Helix_Primitive_Kind, Center => Center, Clockwise => False), Quarter_Start, Quarter_End);
+         begin
+            T.Assert
+              (Derived.Kind = Helix_Primitive_Kind
+               and then abs (Derived.Length - 0.5 * Ada.Numerics.Pi * Extreme_Radius) <= 1.0E-15 * Extreme_Radius,
+               "A quarter circle of radius" & Extreme_Radius'Image & " remains a helix of its own length");
+         end;
+      end loop;
 
       Small_Block.Corners (1) := [X_Axis => Small_Radius, others => 0.0 * mm];
       Small_Block.Corners (2) := [Y_Axis => Small_Radius, others => 0.0 * mm];
@@ -1054,6 +1072,356 @@ package body Prunt.Motion_Planner.Planner.Test is
          end;
       end loop;
    end Test_Fillets_Size_From_The_Axial_Corridor;
+
+   procedure Test_Fillets_Size_From_Either_Line (T : in out Trendy_Test.Operation'Class) is
+      --  A right angle from +X to +Y with a tight limit on one axis and loose limits on the others. The axial check
+      --  accepts a point of the blend within the limits of either trimmed line, and the loose limit across one of
+      --  them covers the whole blend while the tight one is met along it. Sized from the tighter of the two lines'
+      --  normal offsets instead, the first trim was about 0.00033 mm, and a repair never grows a corner which passes.
+      type Block_Access is access Execution_Block;
+      type Workspace_Access is access Planning_Workspace;
+      type Corner_Family is (Circular_Fillet, Unbiased_Biarc, Biased_Biarc);
+      type Caps is array (Positive range <>) of Length;
+
+      Block       : constant Block_Access := new Execution_Block (3);
+      Workspace   : constant Workspace_Access := new Planning_Workspace (Corners_Index'Last);
+      Motor_Map   : constant Motor_Position_Map := [others => [others => 0.0 / mm]];
+      Tight       : constant Length := 0.0021 * mm;
+      Loose       : constant Length := 0.1 * mm;
+      Uncapped    : constant Length := 1.0E100 * mm;
+      Line_Length : constant Length := 10.0 * mm;
+
+      procedure Run_Case (Family : Corner_Family; Tight_Axis : Axis_Name; Cap : Length);
+
+      procedure Run_Case (Family : Corner_Family; Tight_Axis : Axis_Name; Cap : Length) is
+         Name   : constant String :=
+           Family'Image & " with a tight " & Tight_Axis'Image & (if Cap < Uncapped then " and a cap" else "");
+         Limits : Axial_Deviation_Limits := [others => Loose];
+      begin
+         Limits (Tight_Axis) := Tight;
+         Reset_Early_Limiter_Block (Block.all);
+         case Family is
+            when Circular_Fillet =>
+               Block.Params.Cornering :=
+                 (Kind            => Circular,
+                  Circular_Params =>
+                    (Axial_Deviation_Maxes => Limits, Corner_Miss_Distance_Max => Loose, Radius_Max => Cap));
+
+            when Unbiased_Biarc | Biased_Biarc =>
+               Block.Params.Cornering :=
+                 (Kind         => Biarc,
+                  Biarc_Params =>
+                    (Axial_Deviation_Maxes    => Limits,
+                     Corner_Miss_Distance_Max => Loose,
+                     Shape_Bias               => (if Family = Biased_Biarc then 1.0 else 0.0),
+                     Trim_Max                 => Cap));
+         end case;
+         Block.Corners (1) := [X_Axis => -Line_Length, others => 0.0 * mm];
+         Block.Corners (2) := [others => 0.0 * mm];
+         Block.Corners (3) := [Y_Axis => Line_Length, others => 0.0 * mm];
+         for I in Block.Primitives'Range loop
+            Block.Primitives (I) := Make_Line_Primitive;
+            Block.Corner_Dwell_Times (I) := 0.0 * s;
+         end loop;
+
+         Normalize_And_Blend (Block.all, Motor_Map, Workspace);
+
+         declare
+            Curve_Length  : constant Length := Arc_Length (Block.Corner_Transitions (2));
+            Incoming_Trim : constant Length := Line_Length - Block.Primitive_Distances (2);
+            Outgoing_Trim : constant Length := Block.Primitive_Start_Distances (3);
+            Long_Trim     : constant Length := Length'Max (Incoming_Trim, Outgoing_Trim);
+            Outside       : Natural := 0;
+         begin
+            T.Assert
+              (Transition_Kind (Block.Corner_Transitions (2))
+               = (if Family = Circular_Fillet then Circular_Transition else Biarc_Transition)
+               and then Curve_Length > 0.0 * mm,
+               Name & " retains a blend, not " & Transition_Kind (Block.Corner_Transitions (2))'Image);
+            --  The cap binds wherever it is set: the whole 0.05 mm fillet lies within the loose limit of one line.
+            --  Uncapped, the loose limit itself binds once the blend reaches it across that line.
+            T.Assert
+              (Long_Trim >= (if Cap < Uncapped then 0.999 * Cap else 0.075 * mm),
+               Name & " is sized from the line whose limits it can meet; trims" & Incoming_Trim'Image
+               & Outgoing_Trim'Image);
+            for I in 0 .. 1024 loop
+               declare
+                  Point       : constant Position :=
+                    Point_At_Distance (Block.Corner_Transitions (2), Curve_Length * Dimensionless (I) / 1024.0);
+                  X           : constant Length := Point (X_Axis);
+                  Y           : constant Length := Point (Y_Axis);
+                  Slack       : constant Length := 1.0E-9 * mm;
+                  On_Incoming : constant Boolean :=
+                    X in -Incoming_Trim - Limits (X_Axis) - Slack .. Limits (X_Axis) + Slack
+                    and then abs Y <= Limits (Y_Axis) + Slack;
+                  On_Outgoing : constant Boolean :=
+                    abs X <= Limits (X_Axis) + Slack
+                    and then Y in -Limits (Y_Axis) - Slack .. Outgoing_Trim + Limits (Y_Axis) + Slack;
+               begin
+                  if not (On_Incoming or else On_Outgoing) then
+                     Outside := Outside + 1;
+                  end if;
+               end;
+            end loop;
+            T.Assert (Outside = 0, Name & " has" & Outside'Image & " points outside the limits of both lines");
+         end;
+      end Run_Case;
+   begin
+      T.Register;
+
+      for Family in Corner_Family loop
+         for Tight_Axis in X_Axis .. Y_Axis loop
+            --  With the longer trim on the outgoing line, the biarc runs past that line along X by about a tenth of
+            --  its shorter trim before it turns onto it, so a tight X limit binds it on both lines.
+            if Family /= Biased_Biarc or else Tight_Axis = Y_Axis then
+               for Cap of Caps'[0.05 * mm, Uncapped] loop
+                  Run_Case (Family, Tight_Axis, Cap);
+               end loop;
+            end if;
+         end loop;
+      end loop;
+   end Test_Fillets_Size_From_Either_Line;
+
+   procedure Test_Fillet_Miss_Reserve_Is_The_Arc_Error (T : in out Trendy_Test.Operation'Class) is
+      --  The motorless evaluator error budget is 0.001 mm, but the miss check adds an arc's own error, which is far
+      --  smaller. Reserving the whole budget from a miss limit just above it sized a 90 degree corner to about
+      --  2.3E-12 mm, so raising the miss limit past the budget made the corner a stop, and at 0.0015 mm a biarc capped
+      --  at a 0.002 mm trim, which misses the corner by about 0.000828 mm, was retained at 0.00117 mm.
+      type Block_Access is access Execution_Block;
+      type Workspace_Access is access Planning_Workspace;
+      type Corner_Family is (Circular_Fillet, Uncapped_Biarc, Capped_Biarc);
+      type Misses is array (Positive range <>) of Length;
+
+      Block     : constant Block_Access := new Execution_Block (3);
+      Workspace : constant Workspace_Access := new Planning_Workspace (Corners_Index'Last);
+      Motor_Map : constant Motor_Position_Map := [others => [others => 0.0 / mm]];
+      Deviation : constant Axial_Deviation_Limits := [E_Axis => 0.0 * mm, others => 100.0 * mm];
+      Trim_Cap  : constant Length := 0.002 * mm;
+   begin
+      T.Register;
+
+      for Family in Corner_Family loop
+         for Miss of Misses'[0.001 * mm, 0.001_000_000_001 * mm, 0.0015 * mm] loop
+            Reset_Early_Limiter_Block (Block.all);
+            Block.Params.Bounds := Rectangular_Bounds ([others => -100.0 * mm], [others => 100.0 * mm]);
+            case Family is
+               when Circular_Fillet =>
+                  Block.Params.Cornering :=
+                    (Kind            => Circular,
+                     Circular_Params =>
+                       (Axial_Deviation_Maxes => Deviation, Corner_Miss_Distance_Max => Miss, others => <>));
+
+               when Uncapped_Biarc | Capped_Biarc =>
+                  Block.Params.Cornering :=
+                    (Kind         => Biarc,
+                     Biarc_Params =>
+                       (Axial_Deviation_Maxes    => Deviation,
+                        Corner_Miss_Distance_Max => Miss,
+                        Trim_Max                 => (if Family = Capped_Biarc then Trim_Cap else 1.0E100 * mm),
+                        others                   => <>));
+            end case;
+            Block.Corners (1) := [X_Axis => -10.0 * mm, others => 0.0 * mm];
+            Block.Corners (2) := [others => 0.0 * mm];
+            Block.Corners (3) := [Y_Axis => 10.0 * mm, others => 0.0 * mm];
+            for I in Block.Primitives'Range loop
+               Block.Primitives (I) := Make_Line_Primitive;
+               Block.Corner_Dwell_Times (I) := 0.0 * s;
+            end loop;
+
+            Normalize_And_Blend (Block.all, Motor_Map, Workspace);
+
+            declare
+               Name          : constant String := Family'Image & " with miss limit" & Miss'Image;
+               Curve_Length  : constant Length := Arc_Length (Block.Corner_Transitions (2));
+               Incoming_Trim : constant Length :=
+                 Point_Distance (Block.Corners (2), Point_At_Distance (Block.Corner_Transitions (2), 0.0 * mm));
+               Outgoing_Trim : constant Length :=
+                 Point_Distance (Point_At_Distance (Block.Corner_Transitions (2), Curve_Length), Block.Corners (2));
+               Nearest       : Length := Length'Last;
+            begin
+               T.Assert
+                 (Transition_Kind (Block.Corner_Transitions (2))
+                  = (if Family = Circular_Fillet then Circular_Transition else Biarc_Transition)
+                  and then Curve_Length > 0.0 * mm,
+                  Name & " retains a blend, not " & Transition_Kind (Block.Corner_Transitions (2))'Image);
+               if Curve_Length > 0.0 * mm then
+                  for I in 0 .. 1024 loop
+                     declare
+                        Point : constant Position :=
+                          Point_At_Distance (Block.Corner_Transitions (2), Curve_Length * Dimensionless (I) / 1024.0);
+                     begin
+                        Nearest := Length'Min (Nearest, Point_Distance (Point, Block.Corners (2)));
+                     end;
+                  end loop;
+                  T.Assert (Nearest <= Miss, Name & " misses the corner by" & Nearest'Image);
+                  if Family = Capped_Biarc then
+                     T.Assert
+                       (abs (Incoming_Trim - Trim_Cap) <= 1.0E-9 * mm
+                        and then abs (Outgoing_Trim - Trim_Cap) <= 1.0E-9 * mm,
+                        Name & " uses the whole trim cap; trims" & Incoming_Trim'Image & Outgoing_Trim'Image);
+                  else
+                     T.Assert
+                       (Nearest >= 0.9 * Miss,
+                        Name & " is sized by its miss limit, not shrunk far below it: miss" & Nearest'Image);
+                  end if;
+               end if;
+            end;
+         end loop;
+      end loop;
+   end Test_Fillet_Miss_Reserve_Is_The_Arc_Error;
+
+   procedure Test_Raising_The_Miss_Limit_Keeps_A_Helix_Blend (T : in out Trendy_Test.Operation'Class) is
+      --  A stereographic blend between a helix and a line is sized by a model of its miss, from which the evaluator
+      --  error is reserved. Construction keeps that error within the 0.001 mm motorless budget but normally
+      --  certifies far less. Reserving the whole budget from a miss limit just above it sized the corner to about
+      --  7E-12 mm, so raising the miss limit past the budget made the corner a stop.
+      type Block_Access is access Execution_Block;
+      type Workspace_Access is access Planning_Workspace;
+      type Misses is array (Positive range <>) of Length;
+
+      Block       : constant Block_Access := new Execution_Block (3);
+      Workspace   : constant Workspace_Access := new Planning_Workspace (Corners_Index'Last);
+      Motor_Map   : constant Motor_Position_Map := [others => [others => 0.0 / mm]];
+      Deviation   : constant Axial_Deviation_Limits := [E_Axis => 0.0 * mm, others => 100.0 * mm];
+      Radius      : constant Length := 20.0 * mm;
+      Last_Length : Length := 0.0 * mm;
+   begin
+      T.Register;
+
+      for Miss of Misses'[0.0005 * mm, 0.001 * mm, 0.001_000_000_001 * mm, 0.0015 * mm, 0.003 * mm, 0.02 * mm] loop
+         Reset_Early_Limiter_Block (Block.all);
+         Block.Params.Bounds := Rectangular_Bounds ([others => -100.0 * mm], [others => 100.0 * mm]);
+         Block.Params.Cornering :=
+           (Kind                 => Stereographic,
+            Stereographic_Params =>
+              (Axial_Deviation_Maxes => Deviation, Corner_Miss_Distance_Max => Miss, others => <>));
+         Block.Corners (1) := [X_Axis => -Radius, Y_Axis => Radius, others => 0.0 * mm];
+         Block.Corners (2) := [others => 0.0 * mm];
+         Block.Corners (3) := [Y_Axis => Radius, others => 0.0 * mm];
+         Block.Primitives (2) :=
+           Make_Helix_Primitive
+             (Block.Corners (1), Block.Corners (2), [Y_Axis => Radius, others => 0.0 * mm], Clockwise => False);
+         Block.Primitives (3) := Make_Line_Primitive;
+         for I in Block.Primitives'Range loop
+            Block.Corner_Dwell_Times (I) := 0.0 * s;
+         end loop;
+
+         Normalize_And_Blend (Block.all, Motor_Map, Workspace);
+
+         declare
+            Name         : constant String := "Miss limit" & Miss'Image;
+            Curve_Length : constant Length := Arc_Length (Block.Corner_Transitions (2));
+            Nearest      : Length := Length'Last;
+         begin
+            T.Assert
+              (Transition_Kind (Block.Corner_Transitions (2)) = Stereographic_Transition,
+               Name & " retains a blend, not " & Transition_Kind (Block.Corner_Transitions (2))'Image);
+            for I in 0 .. 1024 loop
+               declare
+                  Point : constant Position :=
+                    Point_At_Distance (Block.Corner_Transitions (2), Curve_Length * Dimensionless (I) / 1024.0);
+               begin
+                  Nearest := Length'Min (Nearest, Point_Distance (Point, Block.Corners (2)));
+               end;
+            end loop;
+            T.Assert (Nearest <= Miss, Name & " misses the corner by" & Nearest'Image);
+            T.Assert
+              (Nearest >= 0.75 * Miss,
+               Name & " is sized by its miss limit, not shrunk far below it: miss" & Nearest'Image);
+            T.Assert
+              (Curve_Length >= Last_Length,
+               Name & " keeps a blend no shorter than a smaller limit did:" & Curve_Length'Image & " after"
+               & Last_Length'Image);
+            Last_Length := Curve_Length;
+         end;
+      end loop;
+   end Test_Raising_The_Miss_Limit_Keeps_A_Helix_Blend;
+
+   procedure Test_Fillet_Radius_Cap_Is_Kept (T : in out Trendy_Test.Operation'Class) is
+      --  A binding Radius_Max sized the first attempt at exactly Radius_Max · tan (θ/2), rounded up. Placing the
+      --  trimmed start on a 10 mm line rounds, so the fillet Create_Circular built through those points had a radius
+      --  just above the cap and failed, and the repair kept 0.55 times the capped trim: 0.0011 mm instead of
+      --  0.002 mm at a 90 degree corner.
+      type Block_Access is access Execution_Block;
+      type Workspace_Access is access Planning_Workspace;
+      type Values is array (Positive range <>) of Dimensionless;
+      type Lengths is array (Positive range <>) of Length;
+
+      Block       : constant Block_Access := new Execution_Block (3);
+      Workspace   : constant Workspace_Access := new Planning_Workspace (Corners_Index'Last);
+      Motor_Map   : constant Motor_Position_Map := [others => [others => 0.0 / mm]];
+      Deviation   : constant Axial_Deviation_Limits := [E_Axis => 0.0 * mm, others => 100.0 * mm];
+      Line_Length : constant Length := 10.0 * mm;
+      Pi          : constant Dimensionless := Ada.Numerics.Pi;
+   begin
+      T.Register;
+
+      for Turn of Values'[Pi / 6.0, Pi / 2.0, 5.0 * Pi / 6.0] loop
+         --  The second placement puts every coordinate of the corner off the grid of the first.
+         for Placement in 1 .. 2 loop
+            for Radius_Max of Lengths'[0.002 * mm, 0.002 * mm + 1.0E-12 * mm, 0.01 * mm] loop
+               declare
+                  Heading : constant Dimensionless := (if Placement = 1 then 0.0 else 0.7);
+                  Corner  : constant Position :=
+                    (if Placement = 1
+                     then [others => 0.0 * mm]
+                     else [X_Axis => 37.3 * mm, Y_Axis => -61.7 * mm, Z_Axis => 4.1 * mm, E_Axis => 0.0 * mm]);
+                  Cap     : constant Length := Radius_Max * Dimensionless_Math.Tan (Turn / 2.0);
+                  Name    : constant String :=
+                    "Turn" & Turn'Image & " at placement" & Placement'Image & " with Radius_Max" & Radius_Max'Image;
+               begin
+                  Reset_Early_Limiter_Block (Block.all);
+                  Block.Params.Bounds := Rectangular_Bounds ([others => -100.0 * mm], [others => 100.0 * mm]);
+                  Block.Params.Cornering :=
+                    (Kind            => Circular,
+                     Circular_Params =>
+                       (Axial_Deviation_Maxes    => Deviation,
+                        Corner_Miss_Distance_Max => 0.1 * mm,
+                        Radius_Max               => Radius_Max));
+                  Block.Corners (1) :=
+                    [Corner with delta
+                       X_Axis => Corner (X_Axis) - Line_Length * Dimensionless_Math.Cos (Heading),
+                       Y_Axis => Corner (Y_Axis) - Line_Length * Dimensionless_Math.Sin (Heading)];
+                  Block.Corners (2) := Corner;
+                  Block.Corners (3) :=
+                    [Corner with delta
+                       X_Axis => Corner (X_Axis) + Line_Length * Dimensionless_Math.Cos (Heading + Turn),
+                       Y_Axis => Corner (Y_Axis) + Line_Length * Dimensionless_Math.Sin (Heading + Turn)];
+                  for I in Block.Primitives'Range loop
+                     Block.Primitives (I) := Make_Line_Primitive;
+                     Block.Corner_Dwell_Times (I) := 0.0 * s;
+                  end loop;
+
+                  Normalize_And_Blend (Block.all, Motor_Map, Workspace);
+
+                  T.Assert
+                    (Transition_Kind (Block.Corner_Transitions (2)) = Circular_Transition,
+                     Name & " retains a fillet, not " & Transition_Kind (Block.Corner_Transitions (2))'Image);
+                  if Transition_Kind (Block.Corner_Transitions (2)) = Circular_Transition then
+                     declare
+                        Curve_Length  : constant Length := Arc_Length (Block.Corner_Transitions (2));
+                        Incoming_Trim : constant Length :=
+                          Point_Distance (Corner, Point_At_Distance (Block.Corner_Transitions (2), 0.0 * mm));
+                        Outgoing_Trim : constant Length :=
+                          Point_Distance (Point_At_Distance (Block.Corner_Transitions (2), Curve_Length), Corner);
+                     begin
+                        --  Create_Circular refuses a radius above Radius_Max, so a retained fillet is within the cap.
+                        --  A repair would have shrunk it by at least 5%.
+                        T.Assert
+                          (abs (Incoming_Trim - Cap) <= 1.0E-9 * mm and then abs (Outgoing_Trim - Cap) <= 1.0E-9 * mm,
+                           Name
+                           & " keeps the capped trim"
+                           & Cap'Image
+                           & " on its first attempt; trims"
+                           & Incoming_Trim'Image
+                           & Outgoing_Trim'Image);
+                     end;
+                  end if;
+               end;
+            end loop;
+         end loop;
+      end loop;
+   end Test_Fillet_Radius_Cap_Is_Kept;
 
    procedure Test_Profile_Window_Transition_Bounds (T : in out Trendy_Test.Operation'Class) is
       type Block_Access is access Execution_Block;
@@ -3245,13 +3613,14 @@ package body Prunt.Motion_Planner.Planner.Test is
       Motor_Map : constant Motor_Position_Map := [others => [others => 0.0 / mm]];
       Block     : aliased Execution_Block (4);
 
-      procedure Prepare (Distance_Max : Length; Scale : Dimensionless := 1.0);
+      procedure Prepare (Distance_Max : Length; Scale : Dimensionless := 1.0; Continuous : Boolean := False);
       --  Three collinear moves whose middle one extrudes half as densely, with E derivative limits loose enough for
-      --  narrow transitions and multiplied by Scale.
+      --  narrow transitions and multiplied by Scale, planned with Continuous_Timing set to Continuous.
 
-      procedure Prepare (Distance_Max : Length; Scale : Dimensionless := 1.0) is
+      procedure Prepare (Distance_Max : Length; Scale : Dimensionless := 1.0; Continuous : Boolean := False) is
       begin
          Prepare_Smooth_Extrusion (Block, 0.1 * mm);
+         Block.Params.Continuous_Timing := Continuous;
          Block.Params.Extrusion_Cornering.Transition_Distance_Max := Distance_Max;
          Block.Params.Axial_Acceleration_Maxes (E_Axis) := Scale * 10_000.0 * mm / s**2;
          Block.Params.Axial_Jerk_Maxes (E_Axis) := Scale * 1.0E6 * mm / s**3;
@@ -3271,10 +3640,10 @@ package body Prunt.Motion_Planner.Planner.Test is
       is (Velocity'Min (Block.Limited_Segment_Feedrates (2), Block.Limited_Segment_Feedrates (3)));
       --  The ceiling that the feedrates and the straight junction give corner 2.
 
-      function E_Ceiling return Velocity;
-      --  Speed, lowered by corner 2's transition at a constant speed through it.
+      function E_Ceiling (Limit : Velocity := Speed) return Velocity;
+      --  Limit, lowered by corner 2's transition at a constant speed through it.
 
-      function E_Ceiling return Velocity is
+      function E_Ceiling (Limit : Velocity := Speed) return Velocity is
          Half  : constant Length := Block.Extrusion_Transitions (2).Half_Width;
          Total : constant Length := Segment_Total_Distance (Block'Access, 2);
       begin
@@ -3283,11 +3652,11 @@ package body Prunt.Motion_Planner.Planner.Test is
              (Constant_Speed_Axial_Ceiling
                 (Block.Params,
                  Extrusion_Bounds (Block'Access, 2, (Start_Distance => Total - Half, Distance => Half)),
-                 Speed),
+                 Limit),
               Constant_Speed_Axial_Ceiling
                 (Block.Params,
                  Extrusion_Bounds (Block'Access, 3, (Start_Distance => 0.0 * mm, Distance => Half)),
-                 Speed));
+                 Limit));
       end E_Ceiling;
 
       Narrowest : Extrusion_Transition;
@@ -3309,6 +3678,19 @@ package body Prunt.Motion_Planner.Planner.Test is
       Plan_Fixed_Geometry (Block, Motor_Map, Workspace);
       T.Assert (Block.Corner_Velocity_Limits (2) > 0.0 * mm / s, "The corner keeps moving");
       Check_Executed_Extrusion (T, Block, "Narrowest transitions");
+
+      --  A timing run may join across a straight corner, and its ramps can only finish inside the transition where E
+      --  has room below its limits, so continuous timing sizes the transition for a higher speed.
+      Prepare (2.0 * mm, Continuous => True);
+      T.Assert
+        (Block.Extrusion_Transitions (2).Half_Width > Narrowest.Half_Width
+         and then E_Ceiling (Speed / Joined_Transition_Speed_Margin) = Speed / Joined_Transition_Speed_Margin,
+         "Continuous timing leaves a joinable transition room below E's limits");
+      Plan_Fixed_Geometry (Block, Motor_Map, Workspace);
+      T.Assert
+        (Timing_Run_First (Block'Access, 3) = 2 and then Timing_Run_Last (Block'Access, 2) = 4,
+         "The smoothed corners join one timing run");
+      Check_Executed_Extrusion (T, Block, "Joinable transitions");
 
       Prepare (0.1 * mm);
       T.Assert
@@ -3714,6 +4096,9 @@ package body Prunt.Motion_Planner.Planner.Test is
             --  follows the path profile analytically.
             Smooth := Smoothed and then Scenario /= 8;
             Reset_Early_Limiter_Block (Block);
+            --  Check_Segment rebuilds each segment's motion from its own profile, which only a single-segment timing
+            --  run has.
+            Block.Params.Continuous_Timing := False;
             Block.Params.Tangential_Velocity_Max := 100.0 * mm / s;
             Block.Params.Axial_Velocity_Maxes := [others => 100.0 * mm / s];
             Block.Params.Axial_Acceleration_Maxes := [others => 1000.0 * mm / s**2];
@@ -5683,6 +6068,7 @@ package body Prunt.Motion_Planner.Planner.Test is
          if Jumps then
             Block.Params.Extrusion_Cornering := Velocity_Jump (1.0 * mm / s);
          end if;
+         Block.Blendable_Start := True;
          Block.Blendable_End := True;
          Block.Params.Tangential_Velocity_Max := 100.0 * mm / s;
          Block.Params.Axial_Velocity_Maxes := [others => 100.0 * mm / s];
@@ -5722,7 +6108,8 @@ package body Prunt.Motion_Planner.Planner.Test is
          for I in Left.Primitives'Range loop
             Before := @ + Segment_Time (Left'Access, I) + Segment_Time (Right'Access, I);
          end loop;
-         Old_Left_Profile := Left.Feedrate_Profiles (4);
+         --  A run's profile is stored at its first segment.
+         Old_Left_Profile := Left.Feedrate_Profiles (Timing_Run_First (Left'Access, 4));
          Blend_Blocks (Left, Right, Map, Blended);
          T.Assert (Blended, "A prepared straight or rounded seam should remove the block stop");
          T.Assert (Left.Corner_Velocity_Limits (6) > 0.0 * mm / s, "The seam has nonzero speed");
@@ -5734,7 +6121,7 @@ package body Prunt.Motion_Planner.Planner.Test is
             "XYZ and shortened extrusion are continuous across the seam");
          if not Turn then
             T.Assert
-              (Left.Feedrate_Profiles (4) /= Old_Left_Profile,
+              (Left.Feedrate_Profiles (Timing_Run_First (Left'Access, 4)) /= Old_Left_Profile,
                "Removing the slowdown changes profiles more than one segment away");
          end if;
          for I in Left.Primitives'Range loop
@@ -5777,12 +6164,12 @@ package body Prunt.Motion_Planner.Planner.Test is
          Prepare (Long_Left, False, False);
          Prepare (Long_Right, True, False);
          Prefix := Long_Left.Feedrate_Profiles (2);
-         Suffix := Long_Right.Feedrate_Profiles (Corners_Index'Last);
+         Suffix := Long_Right.Feedrate_Profiles (Timing_Run_First (Long_Right'Access, Corners_Index'Last));
          Blend_Blocks (Long_Left, Long_Right, Map, Blended);
          T.Assert (Blended, "The bounded window also blends blocks larger than that window");
          T.Assert
            (Long_Left.Feedrate_Profiles (2) = Prefix
-            and then Long_Right.Feedrate_Profiles (Corners_Index'Last) = Suffix,
+            and then Long_Right.Feedrate_Profiles (Timing_Run_First (Long_Right'Access, Corners_Index'Last)) = Suffix,
             "Profiles outside the bounded window are retained exactly");
       end;
       declare
@@ -6028,10 +6415,12 @@ package body Prunt.Motion_Planner.Planner.Test is
       Slow_From   : Corners_Index'Base := Corners_Index'Base'Last;
       Origin      : Position := [others => 0.0 * mm];
       Capped_From : Corners_Index'Base := Corners_Index'Base'Last;
-      Caps        : Motion_Limits := No_Motion_Limits);
+      Caps        : Motion_Limits := No_Motion_Limits;
+      Blendable   : Boolean := False);
    --  Plan a 15 mm extruding line along X from Origin, split evenly across Block's segments. Segments from Slow_From
    --  on have half the feedrate, and segments from Capped_From on carry Caps. The slow derivative limits make each
-   --  short segment's own ramp much slower than one long ramp.
+   --  short segment's own ramp much slower than one long ramp. Blendable plans the block as one whose start and end
+   --  may be blended with its neighbours.
 
    procedure Prepare_Continuous_Line
      (Block       : aliased out Execution_Block;
@@ -6040,11 +6429,14 @@ package body Prunt.Motion_Planner.Planner.Test is
       Slow_From   : Corners_Index'Base := Corners_Index'Base'Last;
       Origin      : Position := [others => 0.0 * mm];
       Capped_From : Corners_Index'Base := Corners_Index'Base'Last;
-      Caps        : Motion_Limits := No_Motion_Limits)
+      Caps        : Motion_Limits := No_Motion_Limits;
+      Blendable   : Boolean := False)
    is
       Map : constant Motor_Position_Map := [others => [others => 0.0 / mm]];
    begin
       Reset_Early_Limiter_Block (Block);
+      Block.Blendable_Start := Blendable;
+      Block.Blendable_End := Blendable;
       Block.Segment_Limits :=
         [for I in Block.Segment_Limits'Range => (if I >= Capped_From then Caps else No_Motion_Limits)];
       Block.Params.Tangential_Velocity_Max := 100.0 * mm / s;
@@ -6273,6 +6665,8 @@ package body Prunt.Motion_Planner.Planner.Test is
       Map                   : constant Motor_Position_Map := [others => [others => 0.0 / mm]];
       Left, Right           : aliased Execution_Block (6);
       Long_Left, Long_Right : aliased Execution_Block (Corners_Index'Last);
+      Short_Left            : aliased Execution_Block (Blend_Radius + 1);
+      Short_Right           : aliased Execution_Block (Blend_Radius + 6);
       Blended               : Boolean;
       Before                : Time;
    begin
@@ -6299,13 +6693,44 @@ package body Prunt.Motion_Planner.Planner.Test is
          < 1.0E-8 * mm,
          "Position is continuous across the blended seam");
 
-      Prepare_Continuous_Line (Long_Left, Work'Access, Continuous => True);
-      Long_Left.Blendable_End := True;
+      --  A long line is one run, except at the corners where its blendable ends' windows stop.
+      Prepare_Continuous_Line (Long_Left, Work'Access, Continuous => True, Blendable => True);
       Prepare_Continuous_Line
-        (Long_Right, Work'Access, Continuous => True, Origin => Long_Left.Corners (Long_Left.N_Corners));
+        (Long_Right,
+         Work'Access,
+         Continuous => True,
+         Origin     => Long_Left.Corners (Long_Left.N_Corners),
+         Blendable  => True);
       T.Assert
-        (not Blendable_Boundary (Long_Left, Long_Right),
-         "A run across the fixed splice corner keeps the stopped seam instead of cutting the run");
+        (Timing_Run_Last (Long_Left'Access, 2) = Blend_Radius + 1
+         and then Timing_Run_First (Long_Left'Access, Long_Left.N_Corners) = Long_Left.N_Corners - Blend_Radius + 1
+         and then Blendable_Boundary (Long_Left, Long_Right),
+         "Runs end at the splice corners, so a long passthrough line can still be blended");
+      Before := Planned_Time (Long_Left) + Planned_Time (Long_Right);
+      Blend_Blocks (Long_Left, Long_Right, Map, Blended);
+      T.Assert
+        (Blended and then Long_Left.Corner_Velocity_Limits (Long_Left.N_Corners) > 0.0 * mm / s,
+         "A long straight seam keeps moving");
+      T.Assert (Planned_Time (Long_Left) + Planned_Time (Long_Right) < Before, "The long blended seam is faster");
+      T.Assert
+        (abs (Segment_Pos_At_Time
+                (Long_Left'Access, Long_Left.N_Corners, Segment_Time (Long_Left'Access, Long_Left.N_Corners))
+              - Segment_Pos_At_Time (Long_Right'Access, 2, 0.0 * s))
+         < 1.0E-8 * mm,
+         "Position is continuous across the long blended seam");
+
+      --  Short_Right is short enough that the corner kept for its own end lies inside the seam's window.
+      Prepare_Continuous_Line (Short_Left, Work'Access, Continuous => True, Blendable => True);
+      Prepare_Continuous_Line
+        (Short_Right,
+         Work'Access,
+         Continuous => True,
+         Origin     => Short_Left.Corners (Short_Left.N_Corners),
+         Blendable  => True);
+      Blend_Blocks (Short_Left, Short_Right, Map, Blended);
+      T.Assert
+        (Blended and then Is_Timing_Junction (Short_Right, Short_Right.N_Corners - Blend_Radius),
+         "The blend keeps the corner for the following block's own end a junction");
    end Test_Continuous_Timing_Blend_Seams;
 
    procedure Prepare_Gentle_Corners
@@ -6614,12 +7039,18 @@ package body Prunt.Motion_Planner.Planner.Test is
          End_Max_Vel   => Ceiling,
          Bounds        => Curved,
          Curved        => True,
-         Cellular      => True);
+         Cellular      => True,
+         XYZE_Curved   => False);
 
       declare
          --  A ramp across one constant-curvature cell: tangential acceleration must make room for curvature.
          Cells  : constant Path_Cells :=
-           [(Start => 0.0 * mm, Stop => 30.0 * mm, Bounds => Curved, Ceiling => Ceiling, Curved => True)];
+           [(Start       => 0.0 * mm,
+             Stop        => 30.0 * mm,
+             Bounds      => Curved,
+             Ceiling     => Ceiling,
+             Curved      => True,
+             XYZE_Curved => False)];
          Caches : Path_Cell_Caches (Cells'Range);
          Result : constant Window_Profile_Result :=
            Cellular_Profile_At_Peak (Params, Cells, Caches, Eval, 0.0 * mm / s, 0.0 * mm / s, 0.8 * Ceiling);
@@ -6649,11 +7080,12 @@ package body Prunt.Motion_Planner.Planner.Test is
       declare
          --  The same window without curvature needs no stretch.
          Cells  : constant Path_Cells :=
-           [(Start   => 0.0 * mm,
-             Stop    => 30.0 * mm,
-             Bounds  => (Velocity => Curved.Velocity, others => <>),
-             Ceiling => 250.0 * mm / s,
-             Curved  => False)];
+           [(Start       => 0.0 * mm,
+             Stop        => 30.0 * mm,
+             Bounds      => (Velocity => Curved.Velocity, others => <>),
+             Ceiling     => 250.0 * mm / s,
+             Curved      => False,
+             XYZE_Curved => False)];
          Caches : Path_Cell_Caches (Cells'Range);
          Result : constant Window_Profile_Result :=
            Cellular_Profile_At_Peak (Params, Cells, Caches, Eval, 0.0 * mm / s, 0.0 * mm / s, 0.8 * Ceiling);
@@ -6678,9 +7110,24 @@ package body Prunt.Motion_Planner.Planner.Test is
          Corner_Ceiling : constant Velocity := Constant_Speed_Axial_Ceiling (Params, Tight, 250.0 * mm / s);
          Straight       : constant Unit_Speed_Axial_Derivative_Bounds := (Velocity => Curved.Velocity, others => <>);
          Cells          : constant Path_Cells :=
-           [(Start => 0.0 * mm, Stop => 0.05 * mm, Bounds => Tight, Ceiling => Corner_Ceiling, Curved => True),
-            (Start => 0.05 * mm, Stop => 30.05 * mm, Bounds => Straight, Ceiling => Ceiling, Curved => False),
-            (Start => 30.05 * mm, Stop => 30.1 * mm, Bounds => Tight, Ceiling => Corner_Ceiling, Curved => True)];
+           [(Start       => 0.0 * mm,
+             Stop        => 0.05 * mm,
+             Bounds      => Tight,
+             Ceiling     => Corner_Ceiling,
+             Curved      => True,
+             XYZE_Curved => False),
+            (Start       => 0.05 * mm,
+             Stop        => 30.05 * mm,
+             Bounds      => Straight,
+             Ceiling     => Ceiling,
+             Curved      => False,
+             XYZE_Curved => False),
+            (Start       => 30.05 * mm,
+             Stop        => 30.1 * mm,
+             Bounds      => Tight,
+             Ceiling     => Corner_Ceiling,
+             Curved      => True,
+             XYZE_Curved => False)];
          Caches         : Path_Cell_Caches (Cells'Range);
          Inner          : constant Profile_Window_Evaluation :=
            (Eval with delta Window => (Start_Distance => 0.05 * mm, Distance => 30.0 * mm));
@@ -6771,11 +7218,12 @@ package body Prunt.Motion_Planner.Planner.Test is
                   Crackle      => [X_Axis | Y_Axis => K**4, others => 0.0 / mm**4]);
             begin
                Cells (I) :=
-                 (Start   => Offset + Dimensionless (I - 1) / 3.0 * Distance,
-                  Stop    => Offset + Dimensionless (I) / 3.0 * Distance,
-                  Bounds  => Bounds,
-                  Ceiling => Constant_Speed_Axial_Ceiling (Params, Bounds, 250.0 * mm / s),
-                  Curved  => True);
+                 (Start       => Offset + Dimensionless (I - 1) / 3.0 * Distance,
+                  Stop        => Offset + Dimensionless (I) / 3.0 * Distance,
+                  Bounds      => Bounds,
+                  Ceiling     => Constant_Speed_Axial_Ceiling (Params, Bounds, 250.0 * mm / s),
+                  Curved      => True,
+                  XYZE_Curved => False);
             end;
          end loop;
          Eval :=
@@ -6790,7 +7238,8 @@ package body Prunt.Motion_Planner.Planner.Test is
             End_Max_Vel   => Cells (3).Ceiling,
             Bounds        => Cells (Tight).Bounds,
             Curved        => True,
-            Cellular      => True);
+            Cellular      => True,
+            XYZE_Curved   => False);
          declare
             Result : constant Window_Profile_Result :=
               Cellular_Profile_At_Peak (Params, Cells, Caches, Eval, Start_Vel, End_Vel, Peak);
@@ -6989,11 +7438,12 @@ package body Prunt.Motion_Planner.Planner.Test is
                Bounds : constant Unit_Speed_Axial_Derivative_Bounds := Bounds_For (Curvatures (I));
             begin
                Cells (I) :=
-                 (Start   => Dimensionless (I - 1) / 3.0 * Distance,
-                  Stop    => Dimensionless (I) / 3.0 * Distance,
-                  Bounds  => Bounds,
-                  Ceiling => Constant_Speed_Axial_Ceiling (Params, Bounds, 250.0 * mm / s),
-                  Curved  => True);
+                 (Start       => Dimensionless (I - 1) / 3.0 * Distance,
+                  Stop        => Dimensionless (I) / 3.0 * Distance,
+                  Bounds      => Bounds,
+                  Ceiling     => Constant_Speed_Axial_Ceiling (Params, Bounds, 250.0 * mm / s),
+                  Curved      => True,
+                  XYZE_Curved => False);
             end;
          end loop;
          Eval :=
@@ -7009,7 +7459,8 @@ package body Prunt.Motion_Planner.Planner.Test is
             Bounds        =>
               Bounds_For (Curvature'Max (Curvatures (1), Curvature'Max (Curvatures (2), Curvatures (3)))),
             Curved        => True,
-            Cellular      => True);
+            Cellular      => True,
+            XYZE_Curved   => False);
          declare
             Result : constant Window_Profile_Result :=
               Generate_Cellular_Profile (Params, Cells, Eval, Start_Vel, End_Vel);
@@ -7043,18 +7494,21 @@ package body Prunt.Motion_Planner.Planner.Test is
       Params.Axial_Crackle_Maxes := [others => 500_000_000_000.0 * mm / s**5];
 
       --  A near-maximum peak can be a local minimum while a much lower peak is faster. The near-top shortcut
-      --  chose 9.5664 s and 0.0394482 s here, despite certified profiles taking 6.3310 s and 0.0381419 s.
+      --  chose 9.5664 s and 0.0394482 s here, despite certified profiles taking 6.3310 s and 0.0381419 s. Certifying
+      --  each cell against only the ramp stages that overlap it shortened the second to 0.0368316 s.
       Check (24.6 * mm, [0.0074 / mm, 1.27 / mm, 86.5 / mm], 0.0 * mm / s, 0.0 * mm / s, 6.34 * s);
-      Check (0.7 * mm, [0.003 / mm, 0.75 / mm, 0.017 / mm], 12.7 * mm / s, 0.0 * mm / s, 0.0382 * s);
+      Check (0.7 * mm, [0.003 / mm, 0.75 / mm, 0.017 / mm], 12.7 * mm / s, 0.0 * mm / s, 0.0369 * s);
       --  Changing only the feasibility search to a residual model also skipped a faster intermediate candidate:
       --  96.7853 s rather than 90.2063 s, even with the full lower-peak search enabled.
       Check (164.0 * mm, [0.04 / mm, 0.008 / mm, 320.0 / mm], 0.0 * mm / s, 1.55 * mm / s, 90.3 * s);
       --  A coarse scan refined only around its fastest sample took 16.2686 ms, 42.4818 ms and 17.3469 ms here rather
       --  than 15.7886 ms, 40.9274 ms and 16.5507 ms. The first bracket excluded a faster bisection candidate; the
-      --  second held two minima and kept the slower one.
-      Check (0.0147 * mm, [0.0193 / mm, 77.3 / mm, 0.00177 / mm], 0.0 * mm / s, 0.0 * mm / s, 0.01581 * s);
-      Check (0.311 * mm, [4.43 / mm, 6.39 / mm, 0.924 / mm], 0.0 * mm / s, 0.0 * mm / s, 0.04097 * s);
-      Check (0.0184 * mm, [0.657 / mm, 65.4 / mm, 0.688 / mm], 0.0 * mm / s, 0.0 * mm / s, 0.01657 * s);
+      --  second held two minima and kept the slower one. Certifying each cell against only the ramp stages that
+      --  overlap it moved the search to 15.8720 ms, 39.4024 ms and 16.6945 ms. Dense sampling of the peak then finds
+      --  15.7882 ms, 39.4018 ms and 16.5494 ms, so the first and last are narrow minima the search does not sample.
+      Check (0.0147 * mm, [0.0193 / mm, 77.3 / mm, 0.00177 / mm], 0.0 * mm / s, 0.0 * mm / s, 0.01588 * s);
+      Check (0.311 * mm, [4.43 / mm, 6.39 / mm, 0.924 / mm], 0.0 * mm / s, 0.0 * mm / s, 0.03945 * s);
+      Check (0.0184 * mm, [0.657 / mm, 65.4 / mm, 0.688 / mm], 0.0 * mm / s, 0.0 * mm / s, 0.01671 * s);
    end Test_Cellular_Profile_Search;
 
    procedure Test_Cellular_Bisection_Bound (T : in out Trendy_Test.Operation'Class) is
@@ -7412,6 +7866,177 @@ package body Prunt.Motion_Planner.Planner.Test is
       end;
    end Test_Tangential_Limits;
 
+   procedure Check_Executed_XYZE_Speed
+     (T : in out Trendy_Test.Operation'Class; Block : aliased Execution_Block; Name : String);
+   --  Differentiate the executed XYZE speed numerically, through every segment boundary inside Block, and check its
+   --  first three time derivatives against the tangential acceleration, jerk and snap limits. Unlike the magnitude of
+   --  the acceleration vector, the rate of change of speed leaves out the centripetal part that the bend of the XYZE
+   --  path at a density change adds, which only the axial limits bound.
+
+   procedure Check_Executed_XYZE_Speed
+     (T : in out Trendy_Test.Operation'Class; Block : aliased Execution_Block; Name : String)
+   is
+      Step          : constant Time := 1.0E-4 * s;
+      Executed_Time : Time := 0.0 * s;
+
+      type Position_Window is array (-3 .. 3) of Position;
+      --  Executed positions one Step apart, enough for the five speeds about the middle one.
+
+      function Position_At (At_Time : Time) return Position;
+      function Speed_At (Points : Position_Window; Index : Integer) return Velocity;
+      --  The central difference speed at Points (Index).
+
+      function Position_At (At_Time : Time) return Position is
+         Remaining : Time := At_Time;
+      begin
+         for I in Block.Primitives'Range loop
+            if Remaining <= Segment_Time (Block'Access, I) or else I = Block.N_Corners then
+               return
+                 Segment_Pos_At_Time
+                   (Block'Access, I, Time'Max (0.0 * s, Time'Min (Remaining, Segment_Time (Block'Access, I))));
+            end if;
+            Remaining := Remaining - Segment_Time (Block'Access, I);
+         end loop;
+         return Block.Corners (Block.N_Corners);
+      end Position_At;
+
+      function Speed_At (Points : Position_Window; Index : Integer) return Velocity is
+         Sum : Area := 0.0 * mm**2;
+      begin
+         for Axis in Axis_Name loop
+            Sum := Sum + (Points (Index + 1) (Axis) - Points (Index - 1) (Axis))**2;
+         end loop;
+         return Sum**0.5 / (2.0 * Step);
+      end Speed_At;
+
+      Limits : constant array (1 .. 3) of Dimensionless :=
+        [Block.Params.Tangential_Acceleration_Max / (mm / s**2),
+         Block.Params.Tangential_Jerk_Max / (mm / s**3),
+         Block.Params.Tangential_Snap_Max / (mm / s**4)];
+      Peaks  : array (1 .. 3) of Dimensionless := [others => 0.0];
+      --  The configured limit and the executed peak of each time derivative of the XYZE speed, element Order in
+      --  mm/s**(Order + 1).
+   begin
+      for I in Block.Primitives'Range loop
+         Executed_Time := Executed_Time + Segment_Time (Block'Access, I);
+      end loop;
+      for Phase in 0 .. 2 loop
+         --  Three grids, a third of a step apart, slide a window of positions along the motion.
+         declare
+            Origin : constant Time := Dimensionless (Phase) / 3.0 * Step;
+            Points : Position_Window;
+            Last   : Natural := 6;
+            --  The grid index of Points (3).
+         begin
+            for J in Points'Range loop
+               Points (J) := Position_At (Origin + Dimensionless (J + 3) * Step);
+            end loop;
+            loop
+               declare
+                  M2 : constant Velocity := Speed_At (Points, -2);
+                  M1 : constant Velocity := Speed_At (Points, -1);
+                  C0 : constant Velocity := Speed_At (Points, 0);
+                  P1 : constant Velocity := Speed_At (Points, 1);
+                  P2 : constant Velocity := Speed_At (Points, 2);
+               begin
+                  Peaks (1) := Dimensionless'Max (Peaks (1), abs (P1 - M1) / (2.0 * Step) / (mm / s**2));
+                  Peaks (2) := Dimensionless'Max (Peaks (2), abs (P1 - 2.0 * C0 + M1) / Step**2 / (mm / s**3));
+                  Peaks (3) :=
+                    Dimensionless'Max (Peaks (3), abs (P2 - 2.0 * P1 + 2.0 * M1 - M2) / (2.0 * Step**3) / (mm / s**4));
+               end;
+               exit when Origin + Dimensionless (Last + 1) * Step > Executed_Time;
+               Points (-3 .. 2) := Points (-2 .. 3);
+               Last := Last + 1;
+               Points (3) := Position_At (Origin + Dimensionless (Last) * Step);
+            end loop;
+         end;
+      end loop;
+      for Order in Peaks'Range loop
+         --  As for E, central differences smear a crackle jump over a few steps.
+         T.Assert
+           (Peaks (Order) <= Limits (Order) * 1.02,
+            Name
+            & ": executed XYZE speed derivative"
+            & Order'Image
+            & " peaks at"
+            & Peaks (Order)'Image
+            & ", limit"
+            & Limits (Order)'Image);
+      end loop;
+   end Check_Executed_XYZE_Speed;
+
+   procedure Test_Tangential_Density_Transition (T : in out Trendy_Test.Operation'Class) is
+      type Workspace_Access is access Planning_Workspace;
+      Workspace : constant Workspace_Access := new Planning_Workspace (Corners_Index'Last);
+      Map       : constant Motor_Position_Map := [others => [others => 0.0 / mm]];
+      Block     : aliased Execution_Block (3);
+      Speed     : constant Velocity := 50.0 * mm / s;
+   begin
+      T.Register;
+      for Continuous in Boolean loop
+         for Capped in Boolean loop
+            declare
+               Name : constant String :=
+                 (if Continuous then "Continuous" else "Per segment") & (if Capped then ", capped" else ", uncapped");
+            begin
+               Reset_Early_Limiter_Block (Block);
+               Block.Params.Ignore_E_In_XYZE := False;
+               Block.Params.Continuous_Timing := Continuous;
+               Block.Params.Extrusion_Cornering := (Kind => Smooth_Deviation, others => <>);
+               Block.Params.Cornering.Stereographic_Params.Axial_Deviation_Maxes := [others => 0.1 * mm];
+               Block.Params.Cornering.Stereographic_Params.Corner_Miss_Distance_Max := 0.1 * mm;
+               Block.Params.Tangential_Velocity_Max := 1_000.0 * mm / s;
+               if Capped then
+                  Block.Params.Tangential_Acceleration_Max := 100.0 * mm / s**2;
+                  Block.Params.Tangential_Jerk_Max := 5_000.0 * mm / s**3;
+                  Block.Params.Tangential_Snap_Max := 500_000.0 * mm / s**4;
+                  Block.Params.Tangential_Crackle_Max := 50_000_000.0 * mm / s**5;
+               end if;
+               --  Loose axial limits leave the narrowest transitions that E allows. X's velocity limit gives both
+               --  moves the same XYZ speed whatever their density, so the path coasts through the density change.
+               Block.Params.Axial_Velocity_Maxes := [X_Axis => Speed, others => 1_000.0 * mm / s];
+               Block.Params.Axial_Acceleration_Maxes := [others => 100_000.0 * mm / s**2];
+               Block.Params.Axial_Jerk_Maxes := [others => 10_000_000.0 * mm / s**3];
+               Block.Params.Axial_Snap_Maxes := [others => 1_000_000_000.0 * mm / s**4];
+               Block.Params.Axial_Crackle_Maxes := [others => 100_000_000_000.0 * mm / s**5];
+               Block.Original_Segment_Feedrates := [others => 1_000.0 * mm / s];
+               --  Densities 0.5 and 1: at a constant XYZ speed the XYZE speed rises by about a quarter.
+               Block.Corners :=
+                 [[others => 0.0 * mm],
+                  [X_Axis => 100.0 * mm, E_Axis => 50.0 * mm, others => 0.0 * mm],
+                  [X_Axis => 200.0 * mm, E_Axis => 150.0 * mm, others => 0.0 * mm]];
+               Normalize_And_Blend (Block, Map, Workspace);
+               Tested_Early_Kinematic_Limiter.Run (Block, Map);
+               Plan_Kinematics (Block, Map, Workspace);
+
+               T.Assert
+                 (Block.Extrusion_Transitions (2).Half_Width > 0.0 * mm
+                  and then Block.Corner_Velocity_Limits (2) > 0.0 * mm / s,
+                  Name & ": the path keeps moving through a smoothed density change");
+               T.Assert
+                 (Is_Cellular_Run (Block'Access, 2) = Continuous,
+                  Name & ": continuous timing plans both moves as one cellular run");
+               if Capped then
+                  --  Coasting at 50 mm/s through the narrowest transition E allows would change the XYZE speed at
+                  --  about 1500 mm/s**2. The transition widens as far as E's deviation allows, and the coast through
+                  --  it slows to about 19 mm/s.
+                  T.Assert
+                    (0.5 * Block.Extrusion_Transitions (2).Half_Width * 35.0 / 256.0 >= 0.1 * mm * (1.0 - 1.0E-12),
+                     Name & ": the tangential limits widen the transition up to E's deviation allowance");
+                  T.Assert
+                    (Block.Corner_Velocity_Limits (2) < 0.5 * Speed,
+                     Name & ": the tangential limits slow the coast through the density change");
+               else
+                  T.Assert
+                    (Block.Corner_Velocity_Limits (2) >= 0.99 * Speed,
+                     Name & ": without tangential limits the density change keeps the feedrate");
+               end if;
+               Check_Executed_XYZE_Speed (T, Block, Name);
+            end;
+         end loop;
+      end loop;
+   end Test_Tangential_Density_Transition;
+
    procedure Test_Per_Move_Limits (T : in out Trendy_Test.Operation'Class) is
       Work    : aliased Planning_Workspace (Corners_Index'Last);
       Map     : constant Motor_Position_Map := [others => [others => 0.0 / mm]];
@@ -7653,6 +8278,7 @@ package body Prunt.Motion_Planner.Planner.Test is
    begin
       return
         [Test_Tangential_Limits'Unrestricted_Access,
+         Test_Tangential_Density_Transition'Unrestricted_Access,
          Test_Per_Move_Limits'Unrestricted_Access,
          Test_Preprocessor_Move_Limits'Unrestricted_Access,
          Test_Continuous_Passthrough_Timing'Unrestricted_Access,
@@ -7722,6 +8348,10 @@ package body Prunt.Motion_Planner.Planner.Test is
          Test_Biarc_Shape_Bias_Under_Trim_Cap'Unrestricted_Access,
          Test_Uncapped_Fillets_Size_From_Limits'Unrestricted_Access,
          Test_Fillets_Size_From_The_Axial_Corridor'Unrestricted_Access,
+         Test_Fillets_Size_From_Either_Line'Unrestricted_Access,
+         Test_Fillet_Miss_Reserve_Is_The_Arc_Error'Unrestricted_Access,
+         Test_Fillet_Radius_Cap_Is_Kept'Unrestricted_Access,
+         Test_Raising_The_Miss_Limit_Keeps_A_Helix_Blend'Unrestricted_Access,
          Test_Profile_Window_Transition_Bounds'Unrestricted_Access,
          Test_Generated_Transition_Motor_Projection'Unrestricted_Access,
          Test_Corner_Transition_Travel_Bounds'Unrestricted_Access,

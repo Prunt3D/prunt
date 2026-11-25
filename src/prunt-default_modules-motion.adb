@@ -1832,17 +1832,11 @@ package body Prunt.Default_Modules.Motion is
          Persistent_Feedrate_Change : Boolean := False;
          Needs_Endpoint_Correction  : Boolean := False;
          Use_Linear_Fallback        : Boolean := False;
-         function Hypot (DX, DY : Length) return Length;
 
          procedure Validate_Helix_Travel
            (Start_Pos, Finish_Pos, Center : Position;
             Clockwise                     : Boolean;
             Params                        : Motion_Planner.Kinematic_Parameters);
-
-         function Hypot (DX, DY : Length) return Length is
-         begin
-            return Dimensionless_Math.Sqrt ((DX / mm)**2 + (DY / mm)**2) * mm;
-         end Hypot;
 
          procedure Validate_Helix_Travel
            (Start_Pos, Finish_Pos, Center : Position;
@@ -1898,7 +1892,7 @@ package body Prunt.Default_Modules.Motion is
                Radius     : constant Length := abs To_Current_Units_Length (R, Planned_State.Units);
                DX         : constant Length := Target_Physical (X_Axis) - Physical_Position (X_Axis);
                DY         : constant Length := Target_Physical (Y_Axis) - Physical_Position (Y_Axis);
-               Chord      : constant Length := Hypot (DX, DY);
+               Chord      : constant Length := Motion_Planner.Hypot (DX, DY);
                Half_Chord : constant Length := 0.5 * Chord;
                Major      : constant Boolean := R < 0.0;
                Side       : constant Dimensionless := (if Clockwise = Major then 1.0 else -1.0);
@@ -1930,7 +1924,7 @@ package body Prunt.Default_Modules.Motion is
             Start_Radius  : constant Length := Motion_Planner.Helix_Radius (Physical_Position, Center_Physical);
             Finish_Radius : constant Length := Motion_Planner.Helix_Radius (Target_Physical, Center_Physical);
             XY_Chord      : constant Length :=
-              Hypot
+              Motion_Planner.Hypot
                 (Target_Physical (X_Axis) - Physical_Position (X_Axis),
                  Target_Physical (Y_Axis) - Physical_Position (Y_Axis));
             Cross         : constant Area := Start_DX * Finish_DY - Start_DY * Finish_DX;

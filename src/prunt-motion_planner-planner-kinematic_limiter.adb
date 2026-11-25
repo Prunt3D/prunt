@@ -77,10 +77,14 @@ package body Prunt.Motion_Planner.Planner.Kinematic_Limiter is
                      else Segment_Start_Transition_Distance (Block'Access, I)));
                Window : constant Profile_Window :=
                  (Start_Distance => (if I = Corner then Total - Width else 0.0 * mm), Distance => Width);
+               Params : constant Kinematic_Parameters := Segment_Params (Block'Access, I);
+               Bounds : constant Unit_Speed_Axial_Derivative_Bounds := Extrusion_Bounds (Block'Access, I, Window);
             begin
-               Limit :=
-                 Constant_Speed_Axial_Ceiling
-                   (Segment_Params (Block'Access, I), Extrusion_Bounds (Block'Access, I, Window), Limit);
+               Limit := Constant_Speed_Axial_Ceiling (Params, Bounds, Limit);
+               if Is_XYZE_Curved (Block'Access, Params, I, Bounds) then
+                  --  A coast through a density change still changes the XYZE speed.
+                  Limit := XYZE_Distance_Ceiling (Params, Bounds, Limit);
+               end if;
                Limit := Motor_Delta_Ceiling_For_Window (Block'Access, Motor_Map, I, Window, Limit);
             end;
          end loop;

@@ -165,8 +165,11 @@ procedure Benchy_Planner_Time is
    E_Limit_Scale  : constant Dimensionless :=
      Dimensionless'Value (Ada.Environment_Variables.Value ("PRUNT_BENCH_E_LIMIT_SCALE", "1.0"));
    Continuous_On  : constant Boolean := Ada.Environment_Variables.Value ("PRUNT_BENCH_CONTINUOUS", "0") = "1";
+   XYZE_On        : constant Boolean := Ada.Environment_Variables.Value ("PRUNT_BENCH_XYZE", "0") = "1";
+   Tangential_Acc : constant String := Ada.Environment_Variables.Value ("PRUNT_BENCH_TANGENTIAL_ACCELERATION", "");
    --  Optional overrides: the amplitude of the varied-width cases' extrusion changes, a factor on E's acceleration,
-   --  jerk, snap and crackle limits, and Continuous_Timing, for every case.
+   --  jerk, snap and crackle limits, Continuous_Timing, tangential limits measured along XYZE (Ignore_E_In_XYZE
+   --  False), and a tangential acceleration limit in mm/s**2, for every case.
    Relative_E     : Boolean := False;
    Block          : Planner.Block_Handle;
    Timed_Out      : Boolean;
@@ -247,10 +250,19 @@ begin
    if Continuous_On then
       Params.Continuous_Timing := True;
    end if;
+   if XYZE_On then
+      Params.Ignore_E_In_XYZE := False;
+   end if;
+   if Tangential_Acc /= "" then
+      Params.Tangential_Acceleration_Max := Dimensionless'Value (Tangential_Acc) * mm / s**2;
+   end if;
    Ada.Text_IO.Put_Line ("case=" & Selected_Case'Image);
    Ada.Text_IO.Put_Line ("e_limit_scale=" & E_Limit_Scale'Image);
    Ada.Text_IO.Put_Line ("width_variation=" & Width_Range'Image);
    Ada.Text_IO.Put_Line ("continuous_timing=" & Params.Continuous_Timing'Image);
+   Ada.Text_IO.Put_Line ("ignore_e_in_xyze=" & Params.Ignore_E_In_XYZE'Image);
+   Ada.Text_IO.Put_Line
+     ("tangential_acceleration=" & Dimensionless'Image (Params.Tangential_Acceleration_Max / (mm / s**2)));
    Ada.Text_IO.Put_Line
      ("extrusion_normalization="
       & Params.Extrusion_Normalization.Relative_Adjustment_Max'Image

@@ -147,11 +147,32 @@ package body Prunt.Motion_Planner is
         and then XY_Position_Is_In_Bounds (Pos, Params);
    end Position_Is_In_Bounds;
 
-   function Helix_Radius (Pos, Center : Position) return Length is
-      DX : constant Length := Pos (X_Axis) - Center (X_Axis);
-      DY : constant Length := Pos (Y_Axis) - Center (Y_Axis);
+   function Hypot (X, Y : Length) return Length is
+      Larger : constant Dimensionless := Dimensionless'Max (abs X / mm, abs Y / mm);
    begin
-      return (DX**2 + DY**2)**0.5;
+      --  Zero and non-finite operands take the direct path below.
+      if (Larger > 0.0 and then Larger < 2.0**(-500)) or else (Larger > 2.0**500 and then Larger <= Dimensionless'Last)
+      then
+         --  Scaling by a power of two is exact, so the scaled operands keep every bit of the offsets. The larger
+         --  scaled magnitude is in 0.5 .. 1.0, so neither square overflows, and a square that underflows is far below
+         --  the rounding error of the other.
+         declare
+            Exponent : constant Integer := Dimensionless'Exponent (Larger);
+            Scaled_X : constant Dimensionless := Dimensionless'Scaling (X / mm, -Exponent);
+            Scaled_Y : constant Dimensionless := Dimensionless'Scaling (Y / mm, -Exponent);
+         begin
+            return Dimensionless'Scaling ((Scaled_X**2 + Scaled_Y**2)**0.5, Exponent) * mm;
+         end;
+      end if;
+
+      --  Within this range, the squares and their sum are normal except for a square far below the rounding error of
+      --  the other, so the expression is accurate when evaluated directly and in-range radii keep its exact rounding.
+      return (X**2 + Y**2)**0.5;
+   end Hypot;
+
+   function Helix_Radius (Pos, Center : Position) return Length is
+   begin
+      return Hypot (Pos (X_Axis) - Center (X_Axis), Pos (Y_Axis) - Center (Y_Axis));
    end Helix_Radius;
 
    function Executed_Helix_Arc (Start_Pos, Finish_Pos, Center : Position; Clockwise : Boolean) return Helix_Arc is
@@ -340,6 +361,42 @@ package body Prunt.Motion_Planner is
          return Dimensionless'Scaling (Mantissa, Root_Exponent);
       end;
    end Nth_Root_Ratio;
+
+   function Product_Ratio
+     (Numerator_Left, Numerator_Right, Denominator_Left, Denominator_Right : Dimensionless) return Dimensionless
+   is
+      subtype Normal_Product_Factor is Dimensionless range 2.0**(-500) .. 2.0**500;
+      Ratio    : Dimensionless;
+      Exponent : Integer;
+   begin
+      if Numerator_Left <= 0.0 or else Numerator_Right <= 0.0 then
+         return 0.0;
+      elsif Denominator_Left <= 0.0 or else Denominator_Right <= 0.0 then
+         return Dimensionless'Last;
+      elsif Numerator_Left in Normal_Product_Factor
+        and then Numerator_Right in Normal_Product_Factor
+        and then Denominator_Left in Normal_Product_Factor
+        and then Denominator_Right in Normal_Product_Factor
+      then
+         --  Both products are normal and finite, so forming them first gives exactly the normalized quotient below.
+         return Nth_Root_Ratio (Numerator_Left * Numerator_Right, Denominator_Left * Denominator_Right, 1);
+      end if;
+
+      --  Each fraction lies in [1 / Machine_Radix, 1), so these products and their quotient are normal. Their
+      --  roundings match those of the full products wherever the full products are normal.
+      Ratio :=
+        (Dimensionless'Fraction (Numerator_Left) * Dimensionless'Fraction (Numerator_Right))
+        / (Dimensionless'Fraction (Denominator_Left) * Dimensionless'Fraction (Denominator_Right));
+      Exponent :=
+        Dimensionless'Exponent (Numerator_Left)
+        + Dimensionless'Exponent (Numerator_Right)
+        - Dimensionless'Exponent (Denominator_Left)
+        - Dimensionless'Exponent (Denominator_Right);
+      if Exponent + Dimensionless'Exponent (Ratio) > Dimensionless'Exponent (Dimensionless'Last) then
+         return Dimensionless'Last;
+      end if;
+      return Dimensionless'Scaling (Ratio, Exponent);
+   end Product_Ratio;
 
    function Constant_Speed_Axial_Ceiling
      (Params  : Kinematic_Parameters;

@@ -489,10 +489,10 @@ private
       --  down to ~1 mm/min instead of 100 mm/min. Per-axis velocity limits are always respected either way.
       --
       --  When disabled, the tangential acceleration, jerk, snap, and crackle limits are also measured along X, Y, Z,
-      --  and E together, assuming each move's extrusion amount per millimetre stays constant. Where `Smooth
-      --  Deviation` extrusion cornering blends between two different amounts, that change is not counted, so these
-      --  combined limits can be briefly exceeded there (slightly for ordinary printing, much more for moves which
-      --  extrude about as much filament as they travel).
+      --  and E together. Where `Smooth Deviation` extrusion cornering blends between two different amounts of
+      --  extrusion per millimetre, that combined speed changes even while X, Y, and Z keep a constant speed, so the
+      --  blend is lengthened as far as its E deviation and distance limits allow, and the toolhead slows there as far
+      --  as these limits still require.
 
       Maximum_Tangential_Velocity : Velocity range 0.000_001 * mm / s .. 1.0E100 * mm / s := 10.0 * mm / s;
       --  Global cap on combined toolhead speed along the path (regardless of direction).

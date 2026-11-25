@@ -622,6 +622,56 @@ package body Prunt.Motion_Planner.Test is
       end loop;
    end Test_Linear_Ratio_Normalization;
 
+   procedure Test_Product_Ratio_Extreme_Factors (T : in out Trendy_Test.Operation'Class) is
+      type Exponents is array (Positive range <>) of Integer;
+      Edges    : constant Exponents := [-700, -501, -500, -128, 0, 128, 500, 501, 700];
+      Smallest : constant Dimensionless := Dimensionless'Adjacent (0.0, 1.0);
+      Largest  : constant Dimensionless := Dimensionless'Last;
+      Ratio    : Dimensionless;
+   begin
+      T.Register;
+
+      --  A motor delta limit of the smallest subnormal, less the 0.999 safety factor, over a 32-unit-per-mm projection
+      --  and a 1 ms interpolation interval allows 0.999 / 0.032 mm/s. Both 0.999 * Smallest and 0.001 * 32 * Smallest
+      --  round away from their exact values, the latter to zero.
+      Ratio := Product_Ratio (0.999, Smallest, 0.001, 32.0 * Smallest);
+      T.Assert
+        (abs (Ratio - 31.218_75) <= 1.0E-12 * 31.218_75,
+         "A denominator product that would underflow should not remove a finite ceiling");
+
+      T.Assert (Product_Ratio (Smallest, 1.0, Smallest, 1.0) = 1.0, "Equal subnormal factors cancel exactly");
+      T.Assert (Product_Ratio (Largest, Largest, Largest, Largest) = 1.0, "Equal overflowing products cancel exactly");
+      T.Assert (Product_Ratio (Largest, 2.0, 1.0, 1.0) = Largest, "An overflowing ratio saturates");
+      T.Assert (Product_Ratio (Largest, Largest, Smallest, Smallest) = Largest, "An extreme ratio saturates");
+      T.Assert (Product_Ratio (Smallest, Smallest, 1.0, 1.0) = 0.0, "An underflowing ratio becomes zero");
+      T.Assert (Product_Ratio (Smallest, Smallest, Largest, Largest) = 0.0, "An extreme ratio becomes zero");
+      T.Assert (Product_Ratio (0.0, 1.0, 0.0, 1.0) = 0.0, "A zero numerator factor gives zero");
+      T.Assert (Product_Ratio (1.0, -1.0, 1.0, 1.0) = 0.0, "A negative numerator factor gives zero");
+      T.Assert (Product_Ratio (1.0, 1.0, 1.0, 0.0) = Largest, "A zero denominator factor saturates");
+
+      for E_Numerator of Edges loop
+         for E_Denominator of Edges loop
+            for I in 0 .. 15 loop
+               declare
+                  Numerator_Left    : constant Dimensionless :=
+                    Dimensionless'Scaling (0.5 + Dimensionless (I) / 32.0, E_Numerator);
+                  Numerator_Right   : constant Dimensionless :=
+                    Dimensionless'Scaling (0.5 + Dimensionless (15 - I) / 37.0, 1 - E_Numerator);
+                  Denominator_Left  : constant Dimensionless :=
+                    Dimensionless'Scaling (0.5 + Dimensionless (I) / 41.0, E_Denominator);
+                  Denominator_Right : constant Dimensionless :=
+                    Dimensionless'Scaling (0.5 + Dimensionless (I) / 43.0, -E_Denominator);
+               begin
+                  T.Assert
+                    (Product_Ratio (Numerator_Left, Numerator_Right, Denominator_Left, Denominator_Right)
+                     = Nth_Root_Ratio (Numerator_Left * Numerator_Right, Denominator_Left * Denominator_Right, 1),
+                     "Factors with normal products give exactly the quotient of their products");
+               end;
+            end loop;
+         end loop;
+      end loop;
+   end Test_Product_Ratio_Extreme_Factors;
+
    procedure Test_Mixed_Derivative_Does_Not_Floor_Residual (T : in out Trendy_Test.Operation'Class) is
       Params   : Kinematic_Parameters;
       Bounds   : Unit_Speed_Axial_Derivative_Bounds;
@@ -2766,6 +2816,48 @@ package body Prunt.Motion_Planner.Test is
       end;
    end Test_Workspace_Bounds;
 
+   procedure Test_Helix_Radius_Range (T : in out Trendy_Test.Operation'Class) is
+      Center : constant Position := [others => 0.0 * mm];
+
+      procedure Check_Scale (Scale : Length);
+
+      procedure Check_Scale (Scale : Length) is
+         On_X  : constant Position := [X_Axis => Scale, others => 0.0 * mm];
+         On_Y  : constant Position := [Y_Axis => Scale, others => 0.0 * mm];
+         Mixed : constant Position := [X_Axis => 3.0 * Scale, Y_Axis => -4.0 * Scale, others => 0.0 * mm];
+         Arc   : constant Helix_Arc := Executed_Helix_Arc (On_X, On_Y, Center, Clockwise => False);
+      begin
+         T.Assert (Helix_Radius (On_X, Center) = Scale, "radius of an X offset of" & Scale'Image & " should be exact");
+         T.Assert
+           (abs (Helix_Radius (Mixed, Center) - 5.0 * Scale) <= 4.0 * Dimensionless'Model_Epsilon * 5.0 * Scale,
+            "radius of a 3-4-5 offset at" & Scale'Image & " should be accurate");
+         T.Assert
+           (Arc.Is_Arc
+            and then Arc.Radius = Scale
+            and then abs (Arc.Theta_Delta - 0.5 * Ada.Numerics.Pi) <= 1.0E-12,
+            "quarter circle of radius" & Scale'Image & " should be executed as an arc");
+      end Check_Scale;
+
+      Samples : constant array (Positive range <>) of Position :=
+        [[X_Axis => 82.78537619843344 * mm, Y_Axis => 41.93548554555017 * mm, others => 0.0 * mm],
+         [X_Axis => -82.28881189318571 * mm, Y_Axis => -42.90169091151138 * mm, others => 0.0 * mm],
+         [X_Axis => 1.0E-140 * mm, Y_Axis => -3.0E-150 * mm, others => 0.0 * mm],
+         [X_Axis => -7.0E140 * mm, Y_Axis => 2.0E150 * mm, others => 0.0 * mm]];
+   begin
+      T.Register;
+
+      --  Squaring these offsets underflows or overflows, although each radius is representable.
+      Check_Scale (1.0E-200 * mm);
+      Check_Scale (1.0E200 * mm);
+
+      --  Elsewhere, a radius is rounded exactly as the unscaled expression, so existing arcs are unchanged.
+      for Sample of Samples loop
+         T.Assert
+           (Helix_Radius (Sample, Center) = (Sample (X_Axis)**2 + Sample (Y_Axis)**2)**0.5,
+            "radius of" & Sample (X_Axis)'Image & "," & Sample (Y_Axis)'Image & " should match the unscaled radius");
+      end loop;
+   end Test_Helix_Radius_Range;
+
    procedure Test_Mixed_Derivative_Time_Scale (T : in out Trendy_Test.Operation'Class) is
       Params : Kinematic_Parameters := (others => <>);
       Bounds : Unit_Speed_Axial_Derivative_Bounds := (others => <>);
@@ -3353,6 +3445,7 @@ package body Prunt.Motion_Planner.Test is
          Test_Constant_Speed_Axial_Ceiling'Access,
          Test_Constant_Speed_Axial_Ceiling_Extreme_Ratios'Access,
          Test_Linear_Ratio_Normalization'Access,
+         Test_Product_Ratio_Extreme_Factors'Access,
          Test_Mixed_Derivative_Does_Not_Floor_Residual'Access,
          Test_Mixed_Derivative_Stable_Snap_Quadratic'Access,
          Test_Mixed_Derivative_Stable_Crackle_Quadratic'Access,
@@ -3380,6 +3473,7 @@ package body Prunt.Motion_Planner.Test is
          Test_Full_Profile_Region_Boundary'Access,
          Test_Fractional_Power_Profile_Boundary'Access,
          Test_Workspace_Bounds'Access,
+         Test_Helix_Radius_Range'Access,
          Test_Optimal_Profile_For_Delta_V_Case_V1_1'Access,
          Test_Optimal_Profile_For_Delta_V_Case_V1_2'Access,
          Test_Optimal_Profile_For_Delta_V_Case_V1_3'Access,

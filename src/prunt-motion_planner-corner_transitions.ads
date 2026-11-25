@@ -88,6 +88,13 @@ package Prunt.Motion_Planner.Corner_Transitions is
    --  Construct a positive, non-bulging two-arc member of the standard biarc family.  Unsupported or uncertifiable
    --  endpoint data is reported as failure; callers must retain the original path and insert a hard stop.
 
+   function Circular_Position_Error_Bound (Radius, Trim : Length) return Length;
+   --  The evaluator error which Create_Circular certifies for a fillet of Radius whose ends lie Trim from the
+   --  commanded corner.
+
+   function Biarc_Position_Error_Bound (Total_Length, First_Radius, Second_Radius : Length) return Length;
+   --  The evaluator error which Create_Biarc certifies for a biarc of Total_Length whose arcs have these radii.
+
    type SCV_Status is (SCV_Success, SCV_Passthrough, SCV_Reversal_Stop, SCV_Mixed_Pure_E, SCV_Invalid_Input);
    type SCV_Result is record
       Status         : SCV_Status := SCV_Invalid_Input;

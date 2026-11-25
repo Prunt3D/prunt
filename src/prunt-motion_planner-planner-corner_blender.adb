@@ -277,28 +277,36 @@ package body Prunt.Motion_Planner.Planner.Corner_Blender is
          --  equal Z endpoints prove constant Z on each primitive while equal XY endpoints would not for an arc.
          function Fillet_Base_Width
            (I : Corners_Index; Incoming_Tangent, Outgoing_Tangent : Position_Scale) return Length;
-         --  The trim at which a circular fillet at corner I, tangent to Incoming_Tangent and Outgoing_Tangent at
-         --  equal distances from the corner, is predicted by Modelled_Base_Width to reach a limit.
+         --  The trim at which a circular fillet at corner I, which has a helix on at least one side, tangent to
+         --  Incoming_Tangent and Outgoing_Tangent at equal distances from the corner, is predicted by
+         --  Modelled_Base_Width to reach a limit.
+         function Fillet_Radius_Cap_Width (I : Corners_Index; Sin_Half, Cos_Half : Dimensionless) return Length
+         with Pre => Sin_Half > 0.0 and then Cos_Half >= 0.0;
+         --  The trim at which the fillet at corner I, between two lines whose turn has half-angle sine Sin_Half and
+         --  cosine Cos_Half, reaches Radius_Max, less an allowance for the rounding of its construction.
          function Helix_Blend_Deviation_Limit (I : Corners_Index) return Length;
          --  The Deviation_Limit of Modelled_Base_Width for a blend at corner I which has a helix on at least one side:
          --  the tightest axial limit, as a Euclidean distance from the primitives, less the validation reserve.
-         function Line_Blend_Deviation_Limit (Incoming_Tangent, Outgoing_Tangent : Position_Scale) return Length;
-         --  The Deviation_Limit of Modelled_Base_Width for a blend between two lines: the largest distance from the
-         --  nearer line at which a point of the blend, displaced from that line along its normal in the plane of the
-         --  turn, is within every axial limit less the validation reserve of some point of that line, as
-         --  Line_Corner_Axial_Deviation measures it.
+         function Line_Blend_Base_Width
+           (Incoming_Tangent, Outgoing_Tangent : Position_Scale; In_Mult, Out_Mult : Dimensionless) return Length;
+         --  The base width at which the circular or biarc blend between two lines, with trims In_Mult and Out_Mult
+         --  times the base width, is predicted to reach a limit, less a safety margin. The blend is built at a base
+         --  width of 1 mm, which only scales it, and sampled where Line_Corner_Axial_Deviation samples it. That check
+         --  proves a chord between neighbouring samples when both are within the limits of the same trimmed line,
+         --  either of the two, so each chord is measured against both lines, not only the tighter one. This only
+         --  chooses the first attempt: Validate_Transition decides what is retained.
          function Middle_Out_Interval (Step : Natural) return Natural
          with Pre => Step < Coarse_Intervals;
          --  The coarse interval examined at Step. Deviation peaks near the middle of a transition, so starting there
          --  settles the largest bound early, and a curve which cannot pass is recognised before its outer intervals.
          function Is_Passthrough_Corner (I : Corners_Index) return Boolean;
          function Modelled_Base_Width
-           (Cos_Half_Theta, Miss_Ratio : Dimensionless; Deviation_Limit : Length) return Length;
+           (Cos_Half_Theta, Miss_Ratio : Dimensionless; Deviation_Limit, Miss_Offset : Length) return Length;
          --  The base width at which a blend is predicted to reach the first of its deviation and miss limits, less a
          --  safety margin. The blend is modelled as one between two lines whose turn has half-angle cosine
-         --  Cos_Half_Theta. Its nearest point to the corner lies Miss_Ratio times the base width from the corner and
-         --  is its farthest from the lines, which it may be by at most Deviation_Limit. This only chooses the first
-         --  attempt: Validate_Transition decides what is retained.
+         --  Cos_Half_Theta. Its nearest point to the corner lies Miss_Ratio times the base width from the corner,
+         --  which it may be by at most Miss_Offset, and is its farthest from the lines, which it may be by at most
+         --  Deviation_Limit. This only chooses the first attempt: Validate_Transition decides what is retained.
          function Multiply_Length_Upper (Value : Length; Factor : Dimensionless) return Length;
          function Point_Distance_Upper (Left, Right : Position) return Length
          renames Prunt.Motion_Planner.Stereographic_Curves.Geometry.Point_To_Point_Distance_Upper;
@@ -538,6 +546,15 @@ package body Prunt.Motion_Planner.Planner.Corner_Blender is
          Position_Error_Limit : constant Length := Transition_Position_Error;
          --  The motor map is fixed for the block, so every corner shares this evaluator error budget.
 
+         Stereographic_Miss_Offset : constant Length :=
+           Settings.Miss - Length'Min (Position_Error_Limit, Settings.Miss / 16.0);
+         --  The Miss_Offset of Modelled_Base_Width for a stereographic blend. The corner check adds the curve's own
+         --  evaluator error to each sampled distance. Construction keeps that error within Position_Error_Limit but
+         --  normally certifies far less, under 2 percent of it on the helix and Benchy benchmarks. Reserving the
+         --  budget only spares a repair for a rare curve which uses much of it, so it is reserved only up to a
+         --  sixteenth of the limit. Reserving all of it from a limit just above it would size the corner to nothing,
+         --  and a reserve which shrinks with the limit means that raising the limit never narrows a corner.
+
          function Predicted_Shrink (Limit, Achieved : Length; Fallback, Safety : Dimensionless) return Dimensionless is
          begin
             if Limit > 0.0 * mm and then Achieved > Limit and then Achieved < 1.0E80 * mm then
@@ -573,18 +590,86 @@ package body Prunt.Motion_Planner.Planner.Corner_Blender is
               Dimensionless_Math.Sqrt (Dimensionless'Min (1.0, Dimensionless'Max (0.0, 0.5 - 0.5 * Dot_Tangents)));
             Cos_Half     : constant Dimensionless :=
               Dimensionless_Math.Sqrt (Dimensionless'Min (1.0, Dimensionless'Max (0.0, 0.5 + 0.5 * Dot_Tangents)));
+            Miss_Ratio   : constant Dimensionless := Sin_Half / (1.0 + Cos_Half);
+            Miss_Offset  : Length := Settings.Miss;
          begin
             --  The fillet of trim t has radius t / tan (θ/2). Its midpoint is its nearest point to the corner and its
             --  farthest from the lines, t · tan (θ/4) = t · sin (θ/2) / (1 + cos (θ/2)) from the corner.
+            --
+            --  The corner check adds the arc's own evaluator error to that distance. Unlike that of a stereographic
+            --  blend, it is known before construction, and it is a tiny multiple of the fillet's size rather than up
+            --  to Position_Error_Limit. Reserving that budget instead would size a corner whose miss limit is just
+            --  above it to nothing, which makes the corner a stop. A biarc with equal trims is the fillet; as for its
+            --  miss, the fillet of the shorter trim stands for a biased biarc.
+            if Miss_Ratio > 0.0 then
+               declare
+                  Unit_Trim   : constant Length := 1.0 * mm;
+                  Unit_Radius : constant Length := Unit_Trim * (Cos_Half / Sin_Half);
+                  Error_Ratio : constant Dimensionless :=
+                    (if Block.Params.Cornering.Kind = Biarc
+                     then Biarc_Position_Error_Bound (2.0 * Unit_Trim, Unit_Radius, Unit_Radius)
+                     else Circular_Position_Error_Bound (Unit_Radius, Unit_Trim))
+                    / Unit_Trim;
+                  --  The error per unit trim. A fillet is no longer than the two tangent segments it replaces.
+               begin
+                  --  Both distance and error are proportional to the trim, so the midpoint may be at most the part
+                  --  Miss_Ratio / (Miss_Ratio + Error_Ratio) of the miss limit from the corner.
+                  Miss_Offset := Settings.Miss * (Miss_Ratio / (Miss_Ratio + Error_Ratio));
+               end;
+            end if;
             return
               Modelled_Base_Width
                 (Cos_Half,
-                 Sin_Half / (1.0 + Cos_Half),
-                 (if Block.Primitives (I).Kind = Line_Primitive_Kind
-                    and then Block.Primitives (I + 1).Kind = Line_Primitive_Kind
-                  then Line_Blend_Deviation_Limit (Incoming_Tangent, Outgoing_Tangent)
-                  else Helix_Blend_Deviation_Limit (I)));
+                 Miss_Ratio,
+                 Helix_Blend_Deviation_Limit (I),
+                 Miss_Offset);
          end Fillet_Base_Width;
+
+         function Fillet_Radius_Cap_Width (I : Corners_Index; Sin_Half, Cos_Half : Dimensionless) return Length is
+            Rounding_Allowance : constant Dimensionless := 64.0 * Dimensionless'Model_Epsilon;
+            Width              : Length;
+            Scale              : Length := Primitive_Length (Block'Access, I);
+         begin
+            --  A cap too large to represent never binds.
+            if Cos_Half <= 0.0 then
+               return Length'Last;
+            end if;
+            begin
+               Width := Block.Params.Cornering.Circular_Params.Radius_Max * (Sin_Half / Cos_Half);
+            exception
+               when Constraint_Error =>
+                  return Length'Last;
+            end;
+            --  Create_Circular measures the radius D · cot (θ/2) of the fillet through the ends which Try_Build_Corner
+            --  places at the trims, D being the mean distance of the ends from the corner, and refuses one above
+            --  Radius_Max. Placing an end on a line rounds it by a few ulps of the line's length and of the
+            --  coordinates it is placed from; E is copied, not rounded. That changes D by as much and turns each chord
+            --  by as much over the trim, so the trim at which the fillet reaches Radius_Max moves by up to
+            --  1 + 2 / sin θ times the rounding. This computation and Create_Circular's both derive the half angle
+            --  from a dot product, which loses relative precision 1 / sin² (θ/2) + 1 / cos² (θ/2) = 4 / sin² θ.
+            --
+            --  At exactly the cap, rounding put the radius above Radius_Max about as often as not, and the repair
+            --  then kept only Repair_Shrink_Factor of the trim. Over random line corners up to 1000 mm from the
+            --  origin, the excess reached 4.8 units of this model below a turn of 1E-4 rad and 0.5 above it, so the
+            --  allowance of 64 units leaves a wide margin. It never takes the first attempt below the trim that the
+            --  repair would try.
+            for Corner in I - 1 .. I loop
+               for Axis in Axis_Name when Axis /= E_Axis loop
+                  Scale := Length'Max (Scale, abs Block.Corners (Corner) (Axis));
+               end loop;
+            end loop;
+            declare
+               Sin_Turn : constant Dimensionless := 2.0 * Sin_Half * Cos_Half;
+            begin
+               return
+                 Length'Max
+                   (Width - Rounding_Allowance * (Scale * (1.0 + 2.0 / Sin_Turn) + Width * (1.0 + 4.0 / Sin_Turn**2)),
+                    Repair_Shrink_Factor * Width);
+            exception
+               when Constraint_Error =>
+                  return Repair_Shrink_Factor * Width;
+            end;
+         end Fillet_Radius_Cap_Width;
 
          function Helix_Blend_Deviation_Limit (I : Corners_Index) return Length is
             Reserve  : constant Length := Multiply_Length_Upper (Position_Error_Limit, 2.0);
@@ -595,99 +680,187 @@ package body Prunt.Motion_Planner.Planner.Corner_Blender is
             return (if Tightest < Length'Last then Length'Max (0.0 * mm, Tightest - Reserve) else Length'Last);
          end Helix_Blend_Deviation_Limit;
 
-         function Line_Blend_Deviation_Limit (Incoming_Tangent, Outgoing_Tangent : Position_Scale) return Length is
-            Reserve         : constant Length := Multiply_Length_Upper (Position_Error_Limit, 2.0);
-            Dot_Tangents    : constant Dimensionless := Clamp_Unit_Dot (Dot (Incoming_Tangent, Outgoing_Tangent));
-            Tiny            : constant Dimensionless := 128.0 * Dimensionless'Model_Epsilon;
-            Incoming_Normal : Position_Scale;
-            Outgoing_Normal : Position_Scale;
-            Incoming_Norm   : Dimensionless := 0.0;
-            Outgoing_Norm   : Dimensionless := 0.0;
-            Budget          : Axial_Deviation_Limits := [others => 0.0 * mm];
+         function Line_Blend_Base_Width
+           (Incoming_Tangent, Outgoing_Tangent : Position_Scale; In_Mult, Out_Mult : Dimensionless) return Length
+         is
+            type Trimmed_Line is record
+               Trim    : Length := 0.0 * mm;
+               Along   : Axis_Flags := [others => False];
+               --  The axes which both the blend and the line move along.
+               Inverse : Position_Scale := [others => 0.0];
+               Reach   : Position_Offset := [others => 0.0 * mm];
+               Spread  : Position_Offset := [others => 0.0 * mm];
+               --  On those axes, the reciprocal of the line's direction, and Budget and Sag over its magnitude.
+               Cap     : Dimensionless := Dimensionless'Last;
+               --  The largest K at which each of those axes keeps some of its Budget after K · Sag.
+            end record;
+            --  The line from Corner along a unit direction, trimmed to K · Trim at scale K.
 
-            function Line_Limit (Direction, Normal : Position_Scale) return Length;
-            --  The largest D for which the point D along the unit Normal from a point of the line along the unit
-            --  Direction is within Budget, on every axis but E, of some point of that line. The ends of the line are
-            --  not considered. Length'Last if no two axes bound D.
+            Span          : constant Positive := 2;
+            --  The model proves chords spanning this many sample steps, which Line_Corner_Axial_Deviation reaches by
+            --  halving its coarse span. Every other sample costs half as much as every one, and the sag of the longer
+            --  chord only matters where a limit is not much more than the validation reserve.
+            pragma Assert (Coarse_Sample_Span mod Span = 0);
 
-            function Line_Limit (Direction, Normal : Position_Scale) return Length is
-               type Signs is array (Positive range <>) of Dimensionless;
+            Unit          : constant Length := 1.0 * mm;
+            Reserve       : constant Length := Multiply_Length_Upper (Position_Error_Limit, 2.0);
+            Tiny          : constant Dimensionless := 128.0 * Dimensionless'Model_Epsilon;
+            Corner        : constant Position := [others => 0.0 * mm];
+            Incoming_Trim : constant Length := In_Mult * Unit;
+            Outgoing_Trim : constant Length := Out_Mult * Unit;
+            Backward      : Position_Scale;
+            Start_Point   : Position;
+            Finish_Point  : Position;
+            Built         : Construction_Result;
+            Budget        : Axial_Deviation_Limits := [others => 0.0 * mm];
+            Sag           : Axial_Deviation_Limits := [others => 0.0 * mm];
+            Moving        : Axis_Flags := [others => False];
 
-               function Fits (D, S : Length) return Boolean
-               is (for all Axis in Axis_Name =>
-                     Axis = E_Axis
-                     or else abs (D * Normal (Axis) - S * Direction (Axis)) <= Budget (Axis) * (1.0 + 1.0E-9));
-               --  Whether the point D along Normal is within Budget of the point S along the line.
+            function Line_Along (Direction : Position_Scale; Trim : Length) return Trimmed_Line;
+            function Line_Scale (Point : Position; Line : Trimmed_Line) return Dimensionless;
+            --  The largest K at which K times Point is within the limits of Line, as Line_Corner_Axial_Deviation
+            --  tests a sample when it proves a chord of Span steps from it: on every axis which the blend moves,
+            --  within Budget less the sag of the chord, K · Sag, of the point S along the line for some S in
+            --  0 .. K · Trim. Dimensionless'Last if nothing bounds K.
 
-               Result  : Length := 0.0 * mm;
-               Bounded : Boolean := False;
+            function Line_Along (Direction : Position_Scale; Trim : Length) return Trimmed_Line is
+               Result : Trimmed_Line;
             begin
-               --  The offsets D and shifts S which fit form a convex polygon, the intersection of a band for each
-               --  axis. The largest D is at a vertex of it, where the limits of two axes bind, each with either sign.
-               for A in Axis_Name when A /= E_Axis loop
-                  for B in Axis_Name when B /= E_Axis and then B > A loop
-                     declare
-                        Determinant : constant Dimensionless :=
-                          Direction (A) * Normal (B) - Normal (A) * Direction (B);
-                     begin
-                        if abs Determinant > Tiny then
-                           Bounded := True;
-                           for Sign_A of Signs'[-1.0, 1.0] loop
-                              for Sign_B of Signs'[-1.0, 1.0] loop
-                                 declare
-                                    D : constant Length :=
-                                      (Direction (A) * Sign_B * Budget (B) - Direction (B) * Sign_A * Budget (A))
-                                      / Determinant;
-                                    S : constant Length :=
-                                      (Normal (A) * Sign_B * Budget (B) - Normal (B) * Sign_A * Budget (A))
-                                      / Determinant;
-                                 begin
-                                    if D > Result and then Fits (D, S) then
-                                       Result := D;
-                                    end if;
-                                 end;
-                              end loop;
-                           end loop;
-                        end if;
-                     end;
+               Result.Trim := Trim;
+               for Axis in Axis_Name when Moving (Axis) and then abs Direction (Axis) > Tiny loop
+                  Result.Along (Axis) := True;
+                  Result.Inverse (Axis) := 1.0 / Direction (Axis);
+                  Result.Reach (Axis) := Budget (Axis) / abs Direction (Axis);
+                  Result.Spread (Axis) := Sag (Axis) / abs Direction (Axis);
+                  if Sag (Axis) > 0.0 * mm then
+                     Result.Cap := Dimensionless'Min (Result.Cap, Budget (Axis) / Sag (Axis));
+                  end if;
+               end loop;
+               return Result;
+            end Line_Along;
+
+            function Line_Scale (Point : Position; Line : Trimmed_Line) return Dimensionless is
+               Lower_Slope : Position_Offset := [others => 0.0 * mm];
+               Upper_Slope : Position_Offset := [others => 0.0 * mm];
+               Result      : Dimensionless := Line.Cap;
+            begin
+               --  On an axis along the line, |K · Point - S · Direction| <= Budget - K · Sag holds exactly for S from
+               --  K · Lower_Slope - Reach to K · Upper_Slope + Reach, and S is in 0 .. K · Trim. Some S fits when no
+               --  lower bound exceeds an upper one. Every pair holds at K = 0, and a pair whose lower bound grows
+               --  faster with K holds up to where the two meet. Cap covers the two bounds of one axis.
+               for Axis in Axis_Name when Moving (Axis) loop
+                  if Line.Along (Axis) then
+                     Lower_Slope (Axis) := Point (Axis) * Line.Inverse (Axis) + Line.Spread (Axis);
+                     Upper_Slope (Axis) := Point (Axis) * Line.Inverse (Axis) - Line.Spread (Axis);
+                     if Upper_Slope (Axis) < 0.0 * mm then
+                        Result := Dimensionless'Min (Result, Line.Reach (Axis) / (-Upper_Slope (Axis)));
+                     end if;
+                     if Lower_Slope (Axis) > Line.Trim then
+                        Result := Dimensionless'Min (Result, Line.Reach (Axis) / (Lower_Slope (Axis) - Line.Trim));
+                     end if;
+                  elsif abs Point (Axis) + Sag (Axis) > 0.0 * mm then
+                     Result := Dimensionless'Min (Result, Budget (Axis) / (abs Point (Axis) + Sag (Axis)));
+                  end if;
+               end loop;
+               for A in Axis_Name when Line.Along (A) loop
+                  for B in Axis_Name when Line.Along (B) and then B /= A loop
+                     if Lower_Slope (A) > Upper_Slope (B) then
+                        Result :=
+                          Dimensionless'Min
+                            (Result, (Line.Reach (A) + Line.Reach (B)) / (Lower_Slope (A) - Upper_Slope (B)));
+                     end if;
                   end loop;
                end loop;
-               return (if Bounded then Result else Length'Last);
-            end Line_Limit;
+               return Result;
+            end Line_Scale;
          begin
             for Axis in Axis_Name loop
-               Incoming_Normal (Axis) := Outgoing_Tangent (Axis) - Dot_Tangents * Incoming_Tangent (Axis);
-               Outgoing_Normal (Axis) := Incoming_Tangent (Axis) - Dot_Tangents * Outgoing_Tangent (Axis);
-               Incoming_Norm := Incoming_Norm + Incoming_Normal (Axis)**2;
-               Outgoing_Norm := Outgoing_Norm + Outgoing_Normal (Axis)**2;
+               Backward (Axis) := -Incoming_Tangent (Axis);
+               Start_Point (Axis) := Incoming_Trim * Backward (Axis);
+               Finish_Point (Axis) := Outgoing_Trim * Outgoing_Tangent (Axis);
             end loop;
-            Incoming_Norm := Dimensionless_Math.Sqrt (Incoming_Norm);
-            Outgoing_Norm := Dimensionless_Math.Sqrt (Outgoing_Norm);
-            if Incoming_Norm <= 128.0 * Dimensionless'Model_Epsilon
-              or else Outgoing_Norm <= 128.0 * Dimensionless'Model_Epsilon
-            then
+            --  Equal trims make the biarc the fillet, which Create_Circular builds without a search.
+            if Block.Params.Cornering.Kind = Biarc and then Incoming_Trim /= Outgoing_Trim then
+               Built :=
+                 Create_Biarc
+                   (Start_Point,
+                    Finish_Point,
+                    Incoming_Tangent,
+                    Outgoing_Tangent,
+                    Maximum_Length       => Incoming_Trim + Outgoing_Trim,
+                    Preferred_Trim_Ratio => Out_Mult / In_Mult);
+            else
+               Built := Create_Circular (Start_Point, Corner, Finish_Point);
+            end if;
+            if Built.Status /= Construction_Success then
+               --  Construction does not depend on scale, so the corner's own attempt fails in the same way.
                return Length'Last;
             end if;
-            --  The axial check accepts a point within the limits of any point of a line, not only of its foot, so a
-            --  tight axis can be met exactly further along the line while a loose one takes up the offset. A diagonal
-            --  turn with a tight X limit and a loose Y limit can therefore have a much wider blend than the foot
-            --  alone would allow. The check holds whichever line is nearer, so both must allow the offset.
-            --  Validation adds at least Reserve to each axis, so a limit below it cannot be met at any width.
-            for Axis in Axis_Name loop
-               Budget (Axis) := Length'Max (0.0 * mm, Settings.Deviation (Axis) - Reserve);
-               Incoming_Normal (Axis) := Incoming_Normal (Axis) / Incoming_Norm;
-               Outgoing_Normal (Axis) := Outgoing_Normal (Axis) / Outgoing_Norm;
-            end loop;
-            return
-              Length'Min
-                (Line_Limit (Incoming_Tangent, Incoming_Normal), Line_Limit (Outgoing_Tangent, Outgoing_Normal));
+
+            declare
+               Curve           : Corner_Transition renames Built.Transition;
+               Acceleration    : constant Unit_Speed_Axial_Acceleration_Bounds :=
+                 Derivative_Bounds (Curve).Acceleration;
+               Gap             : constant Length := Sample_Span_Upper (Curve, Span);
+               Unit_Error      : constant Length := Position_Error_Bound (Curve);
+               --  The corner check adds the curve's own evaluator error, which grows with its scale as its distance
+               --  from the corner does. Reserving the whole Position_Error_Limit instead would size a corner whose
+               --  miss limit is just above it to nothing, as in Fillet_Base_Width.
+               Incoming_Line   : Trimmed_Line;
+               Outgoing_Line   : Trimmed_Line;
+               Scale           : Dimensionless := Dimensionless'Last;
+               Nearest_Squared : Dimensionless := Dimensionless'Last;
+               Previous_In     : Dimensionless := 0.0;
+               Previous_Out    : Dimensionless := 0.0;
+            begin
+               for Axis in Axis_Name when Axis /= E_Axis loop
+                  Moving (Axis) := not Axis_Is_Structurally_Constant (Curve, Axis);
+                  if Moving (Axis) then
+                     Budget (Axis) := Length'Max (0.0 * mm, Settings.Deviation (Axis) - Reserve);
+                     Sag (Axis) := Chord_Sag_Upper (Gap, Acceleration (Axis));
+                  end if;
+               end loop;
+               Incoming_Line := Line_Along (Backward, Incoming_Trim);
+               Outgoing_Line := Line_Along (Outgoing_Tangent, Outgoing_Trim);
+               for Step in 0 .. (Transition_Samples - 1) / Span loop
+                  declare
+                     Point        : constant Position :=
+                       Point_At_Parameter
+                         (Curve,
+                          Transition_Parameter
+                            (Dimensionless (Step * Span) / Dimensionless (Transition_Samples - 1)));
+                     Incoming_Fit : constant Dimensionless := Line_Scale (Point, Incoming_Line);
+                     Outgoing_Fit : constant Dimensionless := Line_Scale (Point, Outgoing_Line);
+                     Squared      : Dimensionless := 0.0;
+                  begin
+                     for Axis in Axis_Name when Axis /= E_Axis loop
+                        Squared := Squared + (Point (Axis) / Unit)**2;
+                     end loop;
+                     Nearest_Squared := Dimensionless'Min (Nearest_Squared, Squared);
+                     if Step > 0 then
+                        Scale :=
+                          Dimensionless'Min
+                            (Scale,
+                             Dimensionless'Max
+                               (Dimensionless'Min (Previous_In, Incoming_Fit),
+                                Dimensionless'Min (Previous_Out, Outgoing_Fit)));
+                     end if;
+                     Previous_In := Incoming_Fit;
+                     Previous_Out := Outgoing_Fit;
+                  end;
+               end loop;
+               if Nearest_Squared > 0.0 then
+                  Scale := Dimensionless'Min (Scale, Settings.Miss / (Nearest_Squared**0.5 * Unit + Unit_Error));
+               end if;
+               return (if Scale < Dimensionless'Last then Width_Model_Safety * Scale * Unit else Length'Last);
+            end;
          exception
             when Constraint_Error =>
-               return 0.0 * mm;
-         end Line_Blend_Deviation_Limit;
+               return Length'Last;
+         end Line_Blend_Base_Width;
 
          function Modelled_Base_Width
-           (Cos_Half_Theta, Miss_Ratio : Dimensionless; Deviation_Limit : Length) return Length
+           (Cos_Half_Theta, Miss_Ratio : Dimensionless; Deviation_Limit, Miss_Offset : Length) return Length
          is
             Offset : Length;
             --  The largest admissible distance from the corner to the nearest point of the curve.
@@ -698,15 +871,7 @@ package body Prunt.Motion_Planner.Planner.Corner_Blender is
             else
                Offset := Length'Last;
             end if;
-            --  The corner check adds the curve's own evaluator error to each sampled distance, and construction keeps
-            --  that error within Position_Error_Limit. Reserve it where the limit leaves room. A curve whose error
-            --  is smaller can still meet a smaller limit, so the reserve must not size such a corner to nothing.
-            Offset :=
-              Length'Min
-                (Offset,
-                 (if Settings.Miss > Position_Error_Limit
-                  then Settings.Miss - Position_Error_Limit
-                  else Settings.Miss));
+            Offset := Length'Min (Offset, Miss_Offset);
             if Miss_Ratio > 0.0 and then Offset < Length'Last then
                return Width_Model_Safety * Offset / Miss_Ratio;
             else
@@ -1514,7 +1679,8 @@ package body Prunt.Motion_Planner.Planner.Corner_Blender is
                                             Prunt.Motion_Planner.Stereographic_Curves.Flat_Line_Blend_Miss_Ratio
                                               (Cos_Half_Theta)
                                             * Dimensionless_Math.Sqrt (In_Mult * Out_Mult),
-                                            Helix_Blend_Deviation_Limit (I)));
+                                            Helix_Blend_Deviation_Limit (I),
+                                            Stereographic_Miss_Offset));
                                  end if;
                               end if;
                               Target_Incoming_Trims (I) := Base_Width * In_Mult;
@@ -1529,20 +1695,19 @@ package body Prunt.Motion_Planner.Planner.Corner_Blender is
                               Cos_Half : constant Dimensionless :=
                                 Dimensionless_Math.Sqrt
                                   (Dimensionless'Min (1.0, Dimensionless'Max (0.0, 0.5 + 0.5 * Dot_Tangents)));
-                              Tan_Half : constant Dimensionless :=
-                                (if Cos_Half > 0.0 then Sin_Half / Cos_Half else Dimensionless'Last);
-                              Radius   : constant Length := Block.Params.Cornering.Circular_Params.Radius_Max;
                            begin
-                              if Tan_Half <= 0.0 or else Radius <= 0.0 * mm then
+                              if Sin_Half <= 0.0 or else Block.Params.Cornering.Circular_Params.Radius_Max <= 0.0 * mm
+                              then
                                  Base_Width := 0.0 * mm;
                               else
                                  --  Radius_Max caps the trim at Radius_Max · tan (θ/2), but the limits size the
                                  --  fillet whenever they are tighter. Starting from the adjacent length instead
                                  --  would leave repairs too few to reach a small feasible trim on a long primitive.
+                                 --  Hard_Anchor stops every circular corner which is not between two lines.
                                  Base_Width :=
                                    Length'Min
-                                     (Length'Min (Adjacent_Length, Multiply_Length_Upper (Radius, Tan_Half)),
-                                      Fillet_Base_Width (I, Incoming_Tangent, Outgoing_Tangent));
+                                     (Length'Min (Adjacent_Length, Fillet_Radius_Cap_Width (I, Sin_Half, Cos_Half)),
+                                      Line_Blend_Base_Width (Incoming_Tangent, Outgoing_Tangent, 1.0, 1.0));
                               end if;
                               Target_Incoming_Trims (I) := Base_Width;
                               Target_Outgoing_Trims (I) := Base_Width;
@@ -1555,14 +1720,19 @@ package body Prunt.Motion_Planner.Planner.Corner_Blender is
                               --  The cap applies to the longer, biased side. Capping each side alone would set both
                               --  to Trim_Max whenever it is the binding limit and leave the corner unbiased.
                               --
-                              --  Shape_Bias lengthens one side only, so Base_Width is the shorter trim. With the other
-                              --  up to 1.75 times longer, the biarc passes nearer to the corner and to the lines than
-                              --  the fillet of the shorter trim, which therefore sizes the first attempt when the
-                              --  limits are tighter than the caps, as they are for the default uncapped Trim_Max.
+                              --  Shape_Bias lengthens one side only, so Base_Width is the shorter trim. The limits
+                              --  size the first attempt when they are tighter than the caps, as they are for the
+                              --  default uncapped Trim_Max. Between two lines they size the biarc itself, with its
+                              --  trims in the biased ratio. With a helix, the other trim being up to 1.75 times
+                              --  longer, the biarc passes nearer to the corner and to the primitives than the fillet
+                              --  of the shorter trim, which sizes it instead.
                               Base_Width :=
                                 Length'Min
                                   (Length'Min (Adjacent_Length, Trim_Max / Dimensionless'Max (In_Mult, Out_Mult)),
-                                   Fillet_Base_Width (I, Incoming_Tangent, Outgoing_Tangent));
+                                   (if Block.Primitives (I).Kind = Line_Primitive_Kind
+                                      and then Block.Primitives (I + 1).Kind = Line_Primitive_Kind
+                                    then Line_Blend_Base_Width (Incoming_Tangent, Outgoing_Tangent, In_Mult, Out_Mult)
+                                    else Fillet_Base_Width (I, Incoming_Tangent, Outgoing_Tangent)));
                               Target_Incoming_Trims (I) :=
                                 Length'Min (Trim_Max, Multiply_Length_Upper (Base_Width, In_Mult));
                               Target_Outgoing_Trims (I) :=

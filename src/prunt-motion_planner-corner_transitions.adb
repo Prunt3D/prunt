@@ -191,26 +191,33 @@ package body Prunt.Motion_Planner.Corner_Transitions is
       end if;
       K := Curvature'Adjacent (1.0 / Arc.Radius, Curvature'Last);
       for Axis in Axis_Name loop
-         declare
-            Tangent_Max : constant Dimensionless :=
-              Dimensionless'Min
-                (1.0,
-                 Dimensionless'Adjacent
-                   (Trig_Absolute_Maximum (Arc.Tangent_Start (Axis), -Arc.Radial_Start (Axis), Theta_Low, Theta_High),
-                    Dimensionless'Last));
-            Radial_Max  : constant Dimensionless :=
-              Dimensionless'Min
-                (1.0,
-                 Dimensionless'Adjacent
-                   (Trig_Absolute_Maximum (Arc.Radial_Start (Axis), Arc.Tangent_Start (Axis), Theta_Low, Theta_High),
-                    Dimensionless'Last));
-         begin
-            R.Velocity (Axis) := Tangent_Max;
-            R.Acceleration (Axis) := Curvature'Adjacent (Radial_Max * K, Curvature'Last);
-            R.Jerk (Axis) := Curvature_To_2'Adjacent (Tangent_Max * K**2, Curvature_To_2'Last);
-            R.Snap (Axis) := Curvature_To_3'Adjacent (Radial_Max * K**3, Curvature_To_3'Last);
-            R.Crackle (Axis) := Curvature_To_4'Adjacent (Tangent_Max * K**4, Curvature_To_4'Last);
-         end;
+         --  An axis with both coefficients zero stays at the centre (Arc_Point), so its bounds are exact zeros.
+         --  Widening those for rounding would leave denormal bounds, which carry no information but force every
+         --  mixed-derivative solve onto its extended-exponent arithmetic.
+         if Arc.Radial_Start (Axis) /= 0.0 or else Arc.Tangent_Start (Axis) /= 0.0 then
+            declare
+               Tangent_Max : constant Dimensionless :=
+                 Dimensionless'Min
+                   (1.0,
+                    Dimensionless'Adjacent
+                      (Trig_Absolute_Maximum
+                         (Arc.Tangent_Start (Axis), -Arc.Radial_Start (Axis), Theta_Low, Theta_High),
+                       Dimensionless'Last));
+               Radial_Max  : constant Dimensionless :=
+                 Dimensionless'Min
+                   (1.0,
+                    Dimensionless'Adjacent
+                      (Trig_Absolute_Maximum
+                         (Arc.Radial_Start (Axis), Arc.Tangent_Start (Axis), Theta_Low, Theta_High),
+                       Dimensionless'Last));
+            begin
+               R.Velocity (Axis) := Tangent_Max;
+               R.Acceleration (Axis) := Curvature'Adjacent (Radial_Max * K, Curvature'Last);
+               R.Jerk (Axis) := Curvature_To_2'Adjacent (Tangent_Max * K**2, Curvature_To_2'Last);
+               R.Snap (Axis) := Curvature_To_3'Adjacent (Radial_Max * K**3, Curvature_To_3'Last);
+               R.Crackle (Axis) := Curvature_To_4'Adjacent (Tangent_Max * K**4, Curvature_To_4'Last);
+            end;
+         end if;
       end loop;
       return R;
    end Arc_Bounds;
@@ -377,6 +384,12 @@ package body Prunt.Motion_Planner.Corner_Transitions is
       end if;
    end Create_Stereographic;
 
+   function Circular_Position_Error_Bound (Radius, Trim : Length) return Length
+   is (Epsilon * (Radius + Trim));
+
+   function Biarc_Position_Error_Bound (Total_Length, First_Radius, Second_Radius : Length) return Length
+   is (Epsilon * (Total_Length + First_Radius + Second_Radius));
+
    function Create_Circular
      (Start_Point, Commanded_Corner, Finish_Point : Position; Maximum_Radius : Length := 1.0E100 * mm)
       return Construction_Result
@@ -431,7 +444,7 @@ package body Prunt.Motion_Planner.Corner_Transitions is
             Circle        => Arc,
             Bounds        => Arc_Bounds (Arc),
             Envelope      => Env,
-            Error         => Epsilon * (Radius + D),
+            Error         => Circular_Position_Error_Bound (Radius, D),
             Constant_Axes => Arc_Constant_Axes (Arc),
             SCV_Limit     => Velocity'Last));
    exception
@@ -760,7 +773,8 @@ package body Prunt.Motion_Planner.Corner_Transitions is
             Two_Arcs      => Best.Data,
             Bounds        => Bounds,
             Envelope      => Env,
-            Error         => Epsilon * (Best.Data.Length_Value + Best.Data.First.Radius + Best.Data.Second.Radius),
+            Error         =>
+              Biarc_Position_Error_Bound (Best.Data.Length_Value, Best.Data.First.Radius, Best.Data.Second.Radius),
             Constant_Axes => Biarc_Constant_Axes (Best.Data),
             SCV_Limit     => Velocity'Last));
    exception
