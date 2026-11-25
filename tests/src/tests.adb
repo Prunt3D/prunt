@@ -48,6 +48,7 @@ with Prunt.Gcode_Queues.Test;
 with Prunt.Generic_Lock.Test;
 with Prunt.Indefinite_Ordered_Maps_With_Insertion_Order_Test;
 with Prunt.Integration_Config_Overlays.Test;
+with Prunt.JSON.Test;
 with Prunt.Kinematic_Transforms_Test;
 with Prunt.Kinematic_Transforms;
 with Prunt.Logger;
@@ -277,6 +278,7 @@ begin
    Trendy_Test.Register (Prunt.Gcode_Queues.Test.All_Tests);
    Trendy_Test.Register (Prunt.Indefinite_Ordered_Maps_With_Insertion_Order_Test.All_Tests);
    Trendy_Test.Register (Prunt.Integration_Config_Overlays.Test.All_Tests);
+   Trendy_Test.Register (Prunt.JSON.Test.All_Tests);
    Trendy_Test.Register (Prunt.Kinematic_Transforms_Test.All_Tests);
    Trendy_Test.Register (Prunt.Motion_Planner.Corner_Transitions.Test.All_Tests);
    Trendy_Test.Register (Prunt.Motion_Planner.Stereographic_Curves.Test.All_Tests);
