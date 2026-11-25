@@ -17,7 +17,6 @@
 --  SOFTWARE.
 --------------------------------------------------
 
-with Ada.Containers.Ordered_Sets;
 with Ada.Exceptions.Is_Null_Occurrence;
 with Ada.Strings;
 with Ada.Strings.Fixed;
@@ -3195,270 +3194,47 @@ package body Prunt.Controller is
       Log_Dependency_Tree : Boolean := False;
       Use_Scratch_Status  : Boolean) return Module_Instance_Maps.Map
    is
-      use Module_Maps;
-      use Module_Instance_Maps;
-      use type Ada.Tags.Tag;
-      use type My_Modules.Module_Instance_Shared_Pointers.Ref;
+      function Initialize_Module
+        (Module_Name        : Virtual_String;
+         Module             : My_Modules.Module'Class;
+         Get_Other_Instance :
+           access function (Tag : Ada.Tags.Tag) return My_Modules.Module_Instance_Shared_Pointers.Ref)
+         return My_Modules.Module_Instance'Class;
+      --  Initialize Module with its configuration, its status emitter and Get_Other_Instance.
 
-      type Dependency_Request is record
-         Requester     : Virtual_String;
-         Requested_Tag : Ada.Tags.Tag;
-      end record;
+      function Initialize_Module
+        (Module_Name        : Virtual_String;
+         Module             : My_Modules.Module'Class;
+         Get_Other_Instance :
+           access function (Tag : Ada.Tags.Tag) return My_Modules.Module_Instance_Shared_Pointers.Ref)
+         return My_Modules.Module_Instance'Class
+      is
+         Config_Data : constant Config.Config_Data := My_Config_File.Get_Data (Module_Name);
 
-      package Dependency_Request_Vectors is new Ada.Containers.Vectors (Positive, Dependency_Request);
-      package String_Sets is new Ada.Containers.Ordered_Sets (Virtual_String);
-      package String_Vectors is new Ada.Containers.Vectors (Positive, Virtual_String);
+         procedure Report_Config_Error_With_Module (Path : Config.Config_Path; Message : Virtual_String);
+         --  Resolve and validate the typed path before prefixing it with the module location.
 
-      Result               : Module_Instance_Maps.Map := [];
-      Initializing         : String_Sets.Set := [];
-      Initialization_Stack : String_Vectors.Vector := [];
-      Dependency_Requests  : Dependency_Request_Vectors.Vector := [];
+         procedure Report_Config_Error_With_Module (Path : Config.Config_Path; Message : Virtual_String) is
+            use type Config.Config_Data_Paths.Vector;
 
-      function Find_Existing_Instance (Tag : Ada.Tags.Tag) return My_Modules.Module_Instance_Shared_Pointers.Ref;
-      --  Return the initialized module instance with Tag, or Null_Ref if none has been initialized.
-
-      function Find_Existing_Instance (Tag : Ada.Tags.Tag) return My_Modules.Module_Instance_Shared_Pointers.Ref is
-      begin
-         for I of Result loop
-            if I.Get.Element'Tag = Tag then
-               return I;
-            end if;
-         end loop;
-
-         return My_Modules.Module_Instance_Shared_Pointers.Null_Ref;
-      end Find_Existing_Instance;
-
-      function Find_Module_By_Tag (Tag : Ada.Tags.Tag) return Virtual_String;
-      --  Return the configured module name for an initialized instance tag.
-
-      function Find_Module_By_Tag (Tag : Ada.Tags.Tag) return Virtual_String is
-      begin
-         for I in Result.Iterate loop
-            if Element (I).Get.Element'Tag = Tag then
-               return Key (I);
-            end if;
-         end loop;
-
-         raise Constraint_Error;
-      end Find_Module_By_Tag;
-
-      procedure Record_Dependency_Request (Requester : Virtual_String; Requested_Tag : Ada.Tags.Tag);
-      --  Record a dependency request unless the same requester and requested tag have already been recorded.
-
-      procedure Record_Dependency_Request (Requester : Virtual_String; Requested_Tag : Ada.Tags.Tag) is
-      begin
-         for Request of Dependency_Requests loop
-            if Request.Requester = Requester and then Request.Requested_Tag = Requested_Tag then
-               return;
-            end if;
-         end loop;
-
-         Dependency_Requests.Append (Dependency_Request'(Requester => Requester, Requested_Tag => Requested_Tag));
-      end Record_Dependency_Request;
-
-      function Direct_Dependencies (Module_Name : Virtual_String) return String_Vectors.Vector;
-      --  Return the unique module names directly requested by Module_Name during initialization.
-
-      function Direct_Dependencies (Module_Name : Virtual_String) return String_Vectors.Vector is
-         Dependencies : String_Vectors.Vector := [];
-         Seen         : String_Sets.Set := [];
-      begin
-         for Request of Dependency_Requests loop
-            if Request.Requester = Module_Name then
-               declare
-                  Dependency_Name : constant Virtual_String := Find_Module_By_Tag (Request.Requested_Tag);
-               begin
-                  if not Seen.Contains (Dependency_Name) then
-                     Dependencies.Append (Dependency_Name);
-                     Seen.Insert (Dependency_Name);
-                  end if;
-               end;
-            end if;
-         end loop;
-
-         return Dependencies;
-      end Direct_Dependencies;
-
-      function Has_Incoming_Dependency (Module_Name : Virtual_String) return Boolean;
-      --  Return True when another active module directly depends on Module_Name.
-
-      function Has_Incoming_Dependency (Module_Name : Virtual_String) return Boolean is
-      begin
-         for C in Active_Modules.Iterate loop
-            for Dependency_Name of Direct_Dependencies (Key (C)) loop
-               if Dependency_Name = Module_Name then
-                  return True;
-               end if;
-            end loop;
-         end loop;
-
-         return False;
-      end Has_Incoming_Dependency;
-
-      procedure Log_Module_Dependency_Tree;
-      --  Log the module dependency tree using the dependency requests recorded during initialization.
-
-      procedure Log_Module_Dependency_Tree is
-         Expanded : Config.Discrete_String_Sets.Set := [];
-         Path     : Config.Discrete_String_Sets.Set := [];
-
-         procedure Log_Subtree (Module_Name : Virtual_String; Prefix : Virtual_String);
-
-         procedure Log_Subtree (Module_Name : Virtual_String; Prefix : Virtual_String) is
+            Resolved_Path : constant Config.Config_Data_Paths.Vector := Config.Resolve_Config_Path (Config_Data, Path);
          begin
-            if Path.Contains (Module_Name) then
-               My_Logger.Log (Prefix & Module_Name & " (cycle)");
-               return;
-            end if;
-
-            if Expanded.Contains (Module_Name) then
-               My_Logger.Log (Prefix & Module_Name & " (already shown)");
-               return;
-            end if;
-
-            My_Logger.Log (Prefix & Module_Name);
-            Expanded.Insert (Module_Name);
-            Path.Insert (Module_Name);
-
-            for Dependency_Name of Direct_Dependencies (Module_Name) loop
-               Log_Subtree (Dependency_Name, "  " & Prefix);
-            end loop;
-
-            Path.Delete (Module_Name);
-         end Log_Subtree;
+            Report_Config_Error (["Config", Module_Name, "Config"] & Resolved_Path, Message);
+         end Report_Config_Error_With_Module;
       begin
-         My_Logger.Log ("Module dependency tree:");
+         return
+           Module.Initialize
+             (Config_Data,
+              Report_Config_Error_With_Module'Access,
+              (if Use_Scratch_Status
+               then Status_Manager.Get_Emitter (Scratch_Status_Data, Module_Name)
+               else Status_Manager.Get_Emitter (My_Status_Data, Module_Name)),
+              Get_Other_Instance);
+      end Initialize_Module;
 
-         for C in Active_Modules.Iterate loop
-            if not Has_Incoming_Dependency (Key (C)) then
-               Log_Subtree (Key (C), "- ");
-            end if;
-         end loop;
-
-         for C in Active_Modules.Iterate loop
-            if not Expanded.Contains (Key (C)) then
-               Log_Subtree (Key (C), "- ");
-            end if;
-         end loop;
-      end Log_Module_Dependency_Tree;
-
-      function Recurse return Natural;
-      --  Initialize all currently unblocked modules and return the number initialized in this pass.
-
-      function Recurse return Natural is
-         function Get_Other_Instance (Tag : Ada.Tags.Tag) return My_Modules.Module_Instance_Shared_Pointers.Ref;
-         --  Resolve a requested module dependency, recursively initializing modules if needed.
-
-         function Get_Other_Instance (Tag : Ada.Tags.Tag) return My_Modules.Module_Instance_Shared_Pointers.Ref is
-            Requester : constant Virtual_String := Initialization_Stack.Last_Element;
-            Existing  : My_Modules.Module_Instance_Shared_Pointers.Ref :=
-              My_Modules.Module_Instance_Shared_Pointers.Null_Ref;
-         begin
-            Record_Dependency_Request (Requester, Tag);
-
-            loop
-               Existing := Find_Existing_Instance (Tag);
-               exit when Existing /= My_Modules.Module_Instance_Shared_Pointers.Null_Ref;
-               exit when Recurse = 0;
-            end loop;
-
-            if Existing = My_Modules.Module_Instance_Shared_Pointers.Null_Ref then
-               My_Logger.Log
-                 ("Module dependency could not be resolved: "
-                  & (+Ada.Tags.Expanded_Name (Tag))
-                  & " requested by "
-                  & Requester
-                  & ". Attempted initialization chain: "
-                  & (+Initialization_Stack'Image)
-                  & ". If this tag belongs to one of these modules then there is a dependency loop, otherwise no "
-                  & "module with the requested tag is in the initialization set.");
-
-               raise Program_Error with "Module dependency resolution error, refer to log.";
-            end if;
-
-            return Existing;
-         end Get_Other_Instance;
-
-         Modules_Initialized : Natural := 0;
-      begin
-         for C in Active_Modules.Iterate loop
-            if not Result.Contains (Key (C)) and then not Initializing.Contains (Key (C)) then
-               declare
-                  Module_Name : constant Virtual_String := Key (C);
-
-                  function Get_Data return My_Modules.Module_Instance_Parent'Class
-                  with Post => Get_Data'Result in My_Modules.Module_Instance'Class;
-                  --  Initialize the module selected by the current cursor and return its instance data.
-
-                  function Get_Data return My_Modules.Module_Instance_Parent'Class is
-                     Config_Data : constant Config.Config_Data := My_Config_File.Get_Data (Module_Name);
-
-                     procedure Report_Config_Error_With_Module (Path : Config.Config_Path; Message : Virtual_String);
-                     --  Resolve and validate the typed path before prefixing it with the module location.
-
-                     procedure Report_Config_Error_With_Module (Path : Config.Config_Path; Message : Virtual_String) is
-                        use type Config.Config_Data_Paths.Vector;
-
-                        Resolved_Path : constant Config.Config_Data_Paths.Vector :=
-                          Config.Resolve_Config_Path (Config_Data, Path);
-                     begin
-                        Report_Config_Error (["Config", Module_Name, "Config"] & Resolved_Path, Message);
-                     end Report_Config_Error_With_Module;
-                  begin
-                     return
-                       Element (C).Initialize
-                         (Config_Data,
-                          Report_Config_Error_With_Module'Access,
-                          (if Use_Scratch_Status
-                           then Status_Manager.Get_Emitter (Scratch_Status_Data, Module_Name)
-                           else Status_Manager.Get_Emitter (My_Status_Data, Module_Name)),
-                          Get_Other_Instance'Access);
-                  end Get_Data;
-
-                  Ref : My_Modules.Module_Instance_Shared_Pointers.Ref :=
-                    My_Modules.Module_Instance_Shared_Pointers.Null_Ref;
-               begin
-                  Initializing.Insert (Module_Name);
-                  Initialization_Stack.Append (Module_Name);
-
-                  begin
-                     Ref.Set (Get_Data'Access);
-                  exception
-                     when others =>
-                        Initialization_Stack.Delete_Last;
-                        Initializing.Delete (Module_Name);
-                        raise;
-                  end;
-
-                  Initialization_Stack.Delete_Last;
-                  Initializing.Delete (Module_Name);
-
-                  Result.Insert (Module_Name, Ref);
-
-                  for Other in Result.Iterate loop
-                     if Key (Other) /= Module_Name
-                       and then Element (Other).Get.Element'Tag = Result (Module_Name).Get.Element'Tag
-                     then
-                        raise Program_Error
-                          with "Duplicate module tag: " & Module_Name'Image & " and " & Key (Other)'Image;
-                     end if;
-                  end loop;
-
-                  Modules_Initialized := @ + 1;
-               end;
-            end if;
-         end loop;
-
-         return Modules_Initialized;
-      end Recurse;
-
-      Ignored : Natural := Recurse;
+      function Initialize_Active_Modules is new Initialize_Modules (Initialize_Module, My_Logger.Log);
    begin
-      if Log_Dependency_Tree then
-         Log_Module_Dependency_Tree;
-      end if;
-
-      return Result;
+      return Initialize_Active_Modules (Active_Modules, Log_Dependency_Tree);
    end Recursive_Module_Initialization;
 
    protected body Patch_Processor is

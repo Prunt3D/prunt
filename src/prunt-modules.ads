@@ -112,6 +112,11 @@ package Prunt.Modules is
 
    type Module is abstract tagged private;
 
+   function Instance_Tag (This : Module) return Ada.Tags.Tag is abstract;
+   --  Return the tag of the instances that Initialize returns. The controller uses it to find the module that
+   --  Get_Other_Instance requests without initializing any other module, and checks it against every returned
+   --  instance.
+
    function Config_Schema (This : Module) return Config.Versioned_Config_Schema'Class
    is (Config.Versioned_Config_Schema'(Version => 1, Module_Instance_Tag => Ada.Tags.No_Tag, Top_Level_Items => []));
    --  Return this module's versioned configuration schema, or an empty version-one schema by default.
@@ -188,9 +193,11 @@ package Prunt.Modules is
       Get_Other_Instance  : access function (Tag : Ada.Tags.Tag) return Module_Instance_Shared_Pointers.Ref)
       return Module_Instance'Class
    is abstract;
-   --  Get_Other_Instance attempts to initialize all other modules and then returns the instance with a tag equal to
-   --  Tag. If the requested tag cannot be resolved, the controller raises an exception. The active initialization
-   --  chain is also logged so that dependency loops can be diagnosed.
+   --  Get_Other_Instance returns the instance of the active module whose Instance_Tag is Tag, first initializing that
+   --  module (and in turn the modules it requests) if it has not been initialized yet. No other module is initialized
+   --  on the way, so a request fails only when no active module has the requested tag or when the requested module is
+   --  still initializing because it depends on the requester, which is a dependency loop. The controller then logs
+   --  the request and the initialization chain and raises an exception.
    --
    --  All instances returned from Get_Other_Instance will not be started at this point.
    --

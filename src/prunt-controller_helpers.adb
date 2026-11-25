@@ -19,6 +19,7 @@
 
 with Ada.Strings;
 with Ada.Strings.Fixed;
+with Prunt.Config;
 with VSS.Strings.Conversions;
 
 package body Prunt.Controller_Helpers is
@@ -236,5 +237,246 @@ package body Prunt.Controller_Helpers is
 
       return Module_Maps."&" (Default_Modules, Extra_Modules);
    end Add_Extra_Modules;
+
+   function Initialize_Modules
+     (Modules : Module_Maps.Map; Log_Dependency_Tree : Boolean) return Module_Instance_Maps.Map
+   is
+      use Module_Maps;
+      use Module_Instance_Maps;
+      use type Ada.Tags.Tag;
+
+      type Dependency_Request is record
+         Requester     : Virtual_String;
+         Requested_Tag : Ada.Tags.Tag;
+      end record;
+
+      package Dependency_Request_Vectors is new Ada.Containers.Vectors (Positive, Dependency_Request);
+      package String_Vectors is new Ada.Containers.Vectors (Positive, Virtual_String);
+
+      Result               : Module_Instance_Maps.Map := [];
+      Initialization_Stack : String_Vectors.Vector := [];
+      Dependency_Requests  : Dependency_Request_Vectors.Vector := [];
+
+      function Find_Module (Tag : Ada.Tags.Tag) return Module_Maps.Cursor;
+      --  Return the module in Modules whose Instance_Tag is Tag, or No_Element if there is none.
+
+      function Find_Module (Tag : Ada.Tags.Tag) return Module_Maps.Cursor is
+      begin
+         for C in Modules.Iterate loop
+            if Element (C).Instance_Tag = Tag then
+               return C;
+            end if;
+         end loop;
+
+         return Module_Maps.No_Element;
+      end Find_Module;
+
+      procedure Record_Dependency_Request (Requester : Virtual_String; Requested_Tag : Ada.Tags.Tag);
+      --  Record a dependency request unless the same requester and requested tag have already been recorded.
+
+      procedure Record_Dependency_Request (Requester : Virtual_String; Requested_Tag : Ada.Tags.Tag) is
+      begin
+         for Request of Dependency_Requests loop
+            if Request.Requester = Requester and then Request.Requested_Tag = Requested_Tag then
+               return;
+            end if;
+         end loop;
+
+         Dependency_Requests.Append (Dependency_Request'(Requester => Requester, Requested_Tag => Requested_Tag));
+      end Record_Dependency_Request;
+
+      function Direct_Dependencies (Module_Name : Virtual_String) return String_Vectors.Vector;
+      --  Return the unique module names directly requested by Module_Name during initialization.
+
+      function Direct_Dependencies (Module_Name : Virtual_String) return String_Vectors.Vector is
+         Dependencies : String_Vectors.Vector := [];
+         Seen         : Config.Discrete_String_Sets.Set := [];
+      begin
+         for Request of Dependency_Requests loop
+            if Request.Requester = Module_Name then
+               declare
+                  Dependency_Name : constant Virtual_String := Key (Find_Module (Request.Requested_Tag));
+               begin
+                  if not Seen.Contains (Dependency_Name) then
+                     Dependencies.Append (Dependency_Name);
+                     Seen.Insert (Dependency_Name);
+                  end if;
+               end;
+            end if;
+         end loop;
+
+         return Dependencies;
+      end Direct_Dependencies;
+
+      function Has_Incoming_Dependency (Module_Name : Virtual_String) return Boolean;
+      --  Return True when another module directly depends on Module_Name.
+
+      function Has_Incoming_Dependency (Module_Name : Virtual_String) return Boolean is
+      begin
+         for C in Modules.Iterate loop
+            for Dependency_Name of Direct_Dependencies (Key (C)) loop
+               if Dependency_Name = Module_Name then
+                  return True;
+               end if;
+            end loop;
+         end loop;
+
+         return False;
+      end Has_Incoming_Dependency;
+
+      procedure Log_Module_Dependency_Tree;
+      --  Log the module dependency tree using the dependency requests recorded during initialization.
+
+      procedure Log_Module_Dependency_Tree is
+         Expanded : Config.Discrete_String_Sets.Set := [];
+         Path     : Config.Discrete_String_Sets.Set := [];
+
+         procedure Log_Subtree (Module_Name : Virtual_String; Prefix : Virtual_String);
+
+         procedure Log_Subtree (Module_Name : Virtual_String; Prefix : Virtual_String) is
+         begin
+            if Path.Contains (Module_Name) then
+               Log (Prefix & Module_Name & " (cycle)");
+               return;
+            end if;
+
+            if Expanded.Contains (Module_Name) then
+               Log (Prefix & Module_Name & " (already shown)");
+               return;
+            end if;
+
+            Log (Prefix & Module_Name);
+            Expanded.Insert (Module_Name);
+            Path.Insert (Module_Name);
+
+            for Dependency_Name of Direct_Dependencies (Module_Name) loop
+               Log_Subtree (Dependency_Name, "  " & Prefix);
+            end loop;
+
+            Path.Delete (Module_Name);
+         end Log_Subtree;
+      begin
+         Log ("Module dependency tree:");
+
+         for C in Modules.Iterate loop
+            if not Has_Incoming_Dependency (Key (C)) then
+               Log_Subtree (Key (C), "- ");
+            end if;
+         end loop;
+
+         for C in Modules.Iterate loop
+            if not Expanded.Contains (Key (C)) then
+               Log_Subtree (Key (C), "- ");
+            end if;
+         end loop;
+      end Log_Module_Dependency_Tree;
+
+      function Get_Other_Instance (Tag : Ada.Tags.Tag) return My_Modules.Module_Instance_Shared_Pointers.Ref;
+      --  Return the instance of the module whose Instance_Tag is Tag, initializing that module first if needed.
+
+      procedure Initialize_One (C : Module_Maps.Cursor);
+      --  Initialize the module at C, which initializes the modules it requests first, and add its instance to Result.
+
+      function Get_Other_Instance (Tag : Ada.Tags.Tag) return My_Modules.Module_Instance_Shared_Pointers.Ref is
+         Requester : constant Virtual_String := Initialization_Stack.Last_Element;
+         C         : constant Module_Maps.Cursor := Find_Module (Tag);
+      begin
+         if not Has_Element (C) then
+            Log
+              ("Module dependency could not be resolved: "
+               & (+Ada.Tags.Expanded_Name (Tag))
+               & " requested by "
+               & Requester
+               & ". No active module has this instance tag. Initialization chain: "
+               & (+Initialization_Stack'Image)
+               & ".");
+
+            raise Program_Error with "Module dependency resolution error, refer to log.";
+         end if;
+
+         Record_Dependency_Request (Requester, Tag);
+
+         if Initialization_Stack.Contains (Key (C)) then
+            declare
+               Loop_Text : Virtual_String := Key (C);
+            begin
+               for I in Initialization_Stack.Find_Index (Key (C)) + 1 .. Initialization_Stack.Last_Index loop
+                  Loop_Text := Loop_Text & " -> " & Initialization_Stack (I);
+               end loop;
+
+               Log ("Module dependency loop: " & Loop_Text & " -> " & Key (C) & ".");
+            end;
+
+            raise Program_Error with "Module dependency resolution error, refer to log.";
+         end if;
+
+         if not Result.Contains (Key (C)) then
+            Initialize_One (C);
+         end if;
+
+         return Result (Key (C));
+      end Get_Other_Instance;
+
+      procedure Initialize_One (C : Module_Maps.Cursor) is
+         Module_Name : constant Virtual_String := Key (C);
+
+         function Get_Data return My_Modules.Module_Instance_Parent'Class
+         with Post => Get_Data'Result in My_Modules.Module_Instance'Class;
+         --  Initialize the module at C and return its instance data.
+
+         function Get_Data return My_Modules.Module_Instance_Parent'Class is
+         begin
+            return Initialize_Module (Module_Name, Element (C), Get_Other_Instance'Access);
+         end Get_Data;
+
+         Ref : My_Modules.Module_Instance_Shared_Pointers.Ref := My_Modules.Module_Instance_Shared_Pointers.Null_Ref;
+      begin
+         Initialization_Stack.Append (Module_Name);
+
+         begin
+            Ref.Set (Get_Data'Access);
+         exception
+            when others =>
+               Initialization_Stack.Delete_Last;
+               raise;
+         end;
+
+         Initialization_Stack.Delete_Last;
+
+         if Ref.Get.Element'Tag /= Element (C).Instance_Tag then
+            raise Program_Error
+              with
+                "Module "
+                & Conversions.To_UTF_8_String (Module_Name)
+                & " returned an instance of "
+                & Ada.Tags.Expanded_Name (Ref.Get.Element'Tag)
+                & " but its Instance_Tag is "
+                & Ada.Tags.Expanded_Name (Element (C).Instance_Tag)
+                & ".";
+         end if;
+
+         Result.Insert (Module_Name, Ref);
+      end Initialize_One;
+   begin
+      for C in Modules.Iterate loop
+         for Other in Modules.Iterate loop
+            if Key (Other) /= Key (C) and then Element (Other).Instance_Tag = Element (C).Instance_Tag then
+               raise Program_Error with "Duplicate module tag: " & Key (C)'Image & " and " & Key (Other)'Image;
+            end if;
+         end loop;
+      end loop;
+
+      for C in Modules.Iterate loop
+         if not Result.Contains (Key (C)) then
+            Initialize_One (C);
+         end if;
+      end loop;
+
+      if Log_Dependency_Tree then
+         Log_Module_Dependency_Tree;
+      end if;
+
+      return Result;
+   end Initialize_Modules;
 
 end Prunt.Controller_Helpers;

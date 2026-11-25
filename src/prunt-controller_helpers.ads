@@ -23,13 +23,18 @@
 --
 --  Specifically, these are Build_Gcode_Dispatch_Map and Build_Gcode_JSON, which we want to call in the specification
 --  so we can build the G-code dispatch map and generate a string to pass to the web server generic.
+--
+--  It also holds Initialize_Modules, which resolves module dependencies, so that the tests can run it on their own
+--  modules.
 
 pragma Extensions_Allowed (On);
 
 with Ada.Containers.Ordered_Maps;
 with Ada.Containers.Vectors;
+with Ada.Tags;
 with Prunt.Controller_Generic_Types;
 with Prunt.Gcode_Arguments;
+with Prunt.Indefinite_Ordered_Maps_With_Insertion_Order;
 with Prunt.JSON;
 with Prunt.Module_Types;
 
@@ -79,6 +84,36 @@ package Prunt.Controller_Helpers is
      (Default_Modules, Reserved_Names, Extra_Modules : Module_Maps.Map) return Module_Maps.Map;
    --  Return Default_Modules followed by Extra_Modules. Raises Constraint_Error naming the first key of Extra_Modules
    --  that is also a key of Default_Modules or Reserved_Names. Only the keys of Reserved_Names are used.
+
+   package Module_Instance_Maps is new
+     Prunt.Indefinite_Ordered_Maps_With_Insertion_Order
+       (Virtual_String,
+        My_Modules.Module_Instance_Shared_Pointers.Ref,
+        "=" => My_Modules.Module_Instance_Shared_Pointers."=");
+   --  We need the insertion order here so we an start instances in the same order that they are initialised. This
+   --  allows for all of an instances dependencies to start before it.
+
+   generic
+      with
+        function Initialize_Module
+          (Module_Name        : Virtual_String;
+           Module             : My_Modules.Module'Class;
+           Get_Other_Instance :
+             access function (Tag : Ada.Tags.Tag) return My_Modules.Module_Instance_Shared_Pointers.Ref)
+           return My_Modules.Module_Instance'Class;
+      --  Return Module.Initialize called with Module_Name's configuration and status emitter and Get_Other_Instance.
+      with procedure Log (Message : Virtual_String);
+   function Initialize_Modules
+     (Modules : Module_Maps.Map; Log_Dependency_Tree : Boolean) return Module_Instance_Maps.Map;
+   --  Initialize every module in Modules and return the instances in the order their initialization finished, so that
+   --  each instance follows those of the modules it requested. A Get_Other_Instance request initializes only the
+   --  module whose Instance_Tag it names, so the order of Modules decides only the order of modules that are not
+   --  requested.
+   --
+   --  Raises Program_Error, after logging the request and the initialization chain, when a request names no module in
+   --  Modules or names a module that is still initializing, which is a dependency loop. Also raises Program_Error when
+   --  two modules have the same Instance_Tag or an instance's tag is not its module's Instance_Tag. Logs the
+   --  dependency tree once every module is initialized when Log_Dependency_Tree is True.
 
 private
 

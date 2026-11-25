@@ -24,6 +24,7 @@ with Prunt.Bounded_Indefinite_Vectors_Test;
 with Prunt.Config.Test;
 with Prunt.Controller_Generic_Types;
 with Prunt.Controller_Helpers;
+with Prunt.Controller_Helpers.Module_Initialization_Test;
 with Prunt.Default_Modules;
 with Prunt.Default_Modules.Basic_Motor_Drivers;
 with Prunt.Default_Modules.Basic_Motor_Drivers.Test;
@@ -367,6 +368,7 @@ procedure Tests is
         Axis_Is_Homed           => Status_Reporter_Axis_Is_Homed);
    package Internal_Status_Reporter_Test is new Internal_Status_Reporter_Module.Test;
    package Dispatch_Helpers is new Prunt.Controller_Helpers (Machine_Idle_Timeout_Test_Controller_Types);
+   package Module_Initialization_Test is new Dispatch_Helpers.Module_Initialization_Test;
 
    procedure Test_Smart_Plugs_Gcode_Routing (T : in out Trendy_Test.Operation'Class) is
       use VSS.Strings;
@@ -646,6 +648,7 @@ procedure Tests is
 begin
    Trendy_Test.Register (Trendy_Test.Test_Group'[Test_Smart_Plugs_Gcode_Routing'Unrestricted_Access]);
    Trendy_Test.Register (Trendy_Test.Test_Group'[Test_Extra_Modules_Reserve_Default_Names'Unrestricted_Access]);
+   Trendy_Test.Register (Module_Initialization_Test.All_Tests);
    Trendy_Test.Register (Smart_Plugs_Test.All_Tests);
    Trendy_Test.Register (Power_Control_Test.All_Tests);
    Trendy_Test.Register (Internal_Status_Reporter_Test.All_Tests);

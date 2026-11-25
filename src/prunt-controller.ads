@@ -61,7 +61,6 @@ private with Prunt.Default_Modules.TMC2240_Drivers;
 private with Prunt.Default_Modules.Tachometers;
 private with Prunt.Default_Modules.Thermistors;
 private with Prunt.Executed_Position_Rings;
-private with Prunt.Indefinite_Ordered_Maps_With_Insertion_Order;
 private with Prunt.Kinematic_Transforms;
 private with Prunt.Live_Scale_Slews;
 private with Prunt.Logger;
@@ -674,14 +673,6 @@ private
      Status_Manager.Build_Collection (Active_Module_Status_Schemas);
    --  Receives the status values of temporary instances, those created to validate a config and the estimation
    --  instances that dispatch can update, so that they never reach the live status. Nothing reads it.
-
-   package Module_Instance_Maps is new
-     Prunt.Indefinite_Ordered_Maps_With_Insertion_Order
-       (Virtual_String,
-        My_Modules.Module_Instance_Shared_Pointers.Ref,
-        "=" => My_Modules.Module_Instance_Shared_Pointers."=");
-   --  We need the insertion order here so we an start instances in the same order that they are initialised. This
-   --  allows for all of an instances dependencies to start before it.
 
    package Module_Instance_Vectors is new
      Ada.Containers.Vectors
