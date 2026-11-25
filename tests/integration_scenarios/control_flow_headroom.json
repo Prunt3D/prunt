@@ -1,5 +1,5 @@
 {
-  "description": "The extruder is planned with room for the Kinematics module's Maximum_Live_Flow_Scale, 1.3 by default, so an E-only move at the harness's 80 mm/s E velocity limit is planned at 80 / 1.3 mm/s and takes about 9.75 s for 600 mm rather than 7.5 s. With the live flow scale at its maximum of 130 %, E then runs at the limit and moves 780 mm, as the sampled positions show, before its stop gives the hardware the planned position again. A flow scale above the maximum is rejected.",
+  "description": "The extruder is planned at its configured limits whatever the Kinematics module's Maximum_Live_Flow_Scale, 1.3 by default, so an E-only move at the harness's 80 mm/s E velocity limit takes about 7.5 s for 600 mm, as it would without the live flow control. With the live flow scale at its maximum of 130 %, E then runs at 104 mm/s, 1.3 times its limit, so it moves about 312 mm in the 3 s between the two checks, and 780 mm in all, as the sampled positions show, before its stop gives the hardware the planned position again. A flow scale above the maximum is rejected.",
   "config": {},
   "actions": [
     { "kind": "submit_gcode", "command": "G28" },
@@ -7,8 +7,10 @@
     { "kind": "submit_control", "action": "flow-scale", "body": { "Scale": 1.31 }, "expect_result": "rejected" },
     { "kind": "submit_control", "action": "flow-scale", "body": { "Scale": 1.3 }, "expect_result": "applied" },
     { "kind": "submit_gcode_file", "commands": ["M83", "G1 E600 F6000"] },
-    { "kind": "advance_by_s", "duration_s": 8.5 },
-    { "kind": "check_position", "position": { "E": 650.0 }, "tolerance": 25.0 },
+    { "kind": "advance_by_s", "duration_s": 3.0 },
+    { "kind": "check_position", "position": { "E": 290.0 }, "tolerance": 15.0 },
+    { "kind": "advance_by_s", "duration_s": 3.0 },
+    { "kind": "check_position", "position": { "E": 602.0 }, "tolerance": 15.0 },
     { "kind": "wait_idle", "timeout_s": 30.0 }
   ],
   "expect": {

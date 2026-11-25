@@ -30,6 +30,9 @@ package body Prunt.Step_Generator is
 
    type Stop_Report is record
       Known              : Boolean := True;
+      --  False if the hardware may never execute through Last_Command_Index.
+      Position_Known     : Boolean := True;
+      --  False if the motors will not be at Stop_Position, see Command_State.Motors_Pinned_Away.
       Last_Command_Index : Command_Index := 0;
       Stop_Position      : Position := [others => 0.0 * mm];
    end record;
@@ -137,7 +140,7 @@ package body Prunt.Step_Generator is
 
       procedure Acknowledge_Termination is
       begin
-         Lifecycle.Acknowledge ((Known => False, others => <>));
+         Lifecycle.Acknowledge ((Known => False, Position_Known => False, others => <>));
       end Acknowledge_Termination;
 
       procedure Get_Stop (Runner_Stopped : out Boolean; Stop : out Stop_Report) is
@@ -153,7 +156,7 @@ package body Prunt.Step_Generator is
          or
             delay Timeout;
             Acknowledged := False;
-            Stop := (Known => False, others => <>);
+            Stop := (Known => False, Position_Known => False, others => <>);
          end select;
       end Wait_For_Acknowledgement;
    end Reset_Control;
@@ -196,6 +199,9 @@ package body Prunt.Step_Generator is
    with Atomic, Volatile;
    Paused   : Boolean := False
    with Atomic, Volatile;
+   Resuming : Boolean := False
+   with Atomic, Volatile;
+   --  True while Run_Pause_Cycle runs a resume plan.
 
    Last_Executed_Primary_Corner_ID : Planner_Corner_ID := 0
    with Atomic, Volatile;
@@ -212,12 +218,12 @@ package body Prunt.Step_Generator is
 
          if Runner'Terminated then
             Reset_Control.Acknowledge_Termination;
-            Stop := (Known => False, others => <>);
+            Stop := (Known => False, Position_Known => False, others => <>);
             exit;
          end if;
       end loop;
 
-      Stop_Known := Stop.Known;
+      Stop_Known := Stop.Known and then Stop.Position_Known;
       Last_Command_Index := Stop.Last_Command_Index;
       Stop_Position := Stop.Stop_Position;
    end Reset;
@@ -252,7 +258,7 @@ package body Prunt.Step_Generator is
       if Runner_Stopped then
          --  A reset has already stopped the worker, for example a cancellation that could not confirm its stop. It
          --  queues nothing until the next setup, so it can not acknowledge a halt, but the hardware may still be
-         --  executing what it queued.
+         --  executing what it queued. It does so even when the stop has no known position.
          Last_Command_Index := Stop.Last_Command_Index;
          if Stop.Known then
             begin
@@ -316,6 +322,11 @@ package body Prunt.Step_Generator is
    begin
       return Do_Pause;
    end Is_Pause_Requested;
+
+   function Is_Pause_Waiting_For_Resume return Boolean is
+   begin
+      return Resuming and then Do_Pause and then not Do_Halt and then not Cancellation_Is_Active;
+   end Is_Pause_Waiting_For_Resume;
 
    function Get_Last_Executed_Primary_Corner_ID return Planner_Corner_ID is
    begin
@@ -395,10 +406,12 @@ package body Prunt.Step_Generator is
       procedure Emit (Emit_Pos : Position; Emit_Safe_Stop_After : Boolean);
 
       procedure Emit (Emit_Pos : Position; Emit_Safe_Stop_After : Boolean) is
-         Motor_Pos : Motor_Position := Transform_To_Motor_Position (Emit_Pos, Transform);
+         Motor_Pos   : Motor_Position := Transform_To_Motor_Position (Emit_Pos, Transform);
+         Pinned_Away : Boolean := False;
       begin
          for Motor in Motor_Name loop
             if Pin_To_Block_Start (Motor) then
+               Pinned_Away := @ or else Motor_Pos (Motor) /= Stationary_Pos (Motor);
                Motor_Pos (Motor) := Stationary_Pos (Motor);
             end if;
          end loop;
@@ -419,6 +432,7 @@ package body Prunt.Step_Generator is
 
          State.Current_Command_Index := @ + 1;
          State.Last_Queued_Position := Emit_Pos;
+         State.Motors_Pinned_Away := Pinned_Away;
          Enqueue_Command
            (Pos             => Emit_Pos,
             Motor_Pos       => Motor_Pos,
@@ -726,6 +740,7 @@ package body Prunt.Step_Generator is
       begin
          Reset_Requested := False;
          Paused := True;
+         Commands.Coordinate_Shift := [others => 0.0 * mm];
 
          if Do_Halt then
             Enter_Halted_State (Reset_Requested);
@@ -753,7 +768,10 @@ package body Prunt.Step_Generator is
             return;
          end if;
 
+         --  A pause requested from here on is seen once the plan has ended, see Is_Pause_Waiting_For_Resume.
+         Resuming := True;
          Execute_Pause_Plan (Resume_Plan => True);
+         Resuming := False;
          if Reset_Requested then
             return;
          end if;
@@ -762,10 +780,24 @@ package body Prunt.Step_Generator is
             raise Constraint_Error with "Pause resume plan did not return to the pause position.";
          end if;
 
+         --  A position reset moves the coordinates without moving the machine, so a plan can end at the pause
+         --  position's coordinates with the machine elsewhere, such as one that resets to them at the park instead of
+         --  moving back. Primary motion would then go on from the wrong place. E has no such position: the hardware is
+         --  given the commanded E at the end of every stopped block, which path-length extrusion correction and its
+         --  rounding can move the last command away from.
+         for A in Axis_Name loop
+            if A /= E_Axis and then Commands.Coordinate_Shift (A) /= 0.0 * mm then
+               raise Constraint_Error
+                 with "Pause resume plan did not move the machine back to the pause position: position resets moved "
+                      & A'Image & " by" & Dimensionless'Image (Commands.Coordinate_Shift (A) / mm) & " mm.";
+            end if;
+         end loop;
+
          Paused := False;
       exception
          when others =>
             Paused := False;
+            Resuming := False;
             raise;
       end Run_Pause_Cycle;
 
@@ -820,9 +852,12 @@ package body Prunt.Step_Generator is
          Pause_Planner.Release (Pause_Block);
          --  Main only exits once the last queued command is a safe stop. Unless hardware communication failed,
          --  Last_Queued_Position is then where the hardware will be after executing it: the slewed stop of a reset,
-         --  or the position the last finished block reset the hardware to.
+         --  or the position the last finished block reset the hardware to. A reset or a halt may stop a block that
+         --  holds motors at their block start before the block's end gives the hardware their positions, and those
+         --  motors are then not where that stop puts them.
          Reset_Control.Acknowledge
            ((Known              => Stop_Known,
+             Position_Known     => not Commands.Motors_Pinned_Away,
              Last_Command_Index => Commands.Current_Command_Index,
              Stop_Position      => Commands.Last_Queued_Position));
          Commands.Extrusion_Check_Cycles_Remaining := 0;
@@ -836,6 +871,7 @@ package body Prunt.Step_Generator is
             Active_Transform := Transform;
             --  A pause before the first block pauses here. Cancellation restarts wherever the machine stopped.
             Commands.Last_Queued_Position := Start_Position;
+            Commands.Motors_Pinned_Away := False;
             if Reset_Command_Index then
                Commands.Current_Command_Index := 0;
             end if;

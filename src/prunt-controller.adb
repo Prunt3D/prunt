@@ -1309,7 +1309,7 @@ package body Prunt.Controller is
       case This.Target is
          when Primary_Planner_Target  =>
             My_Motion_Planner.Enqueue_Flush_And_Change_Kinematic_Parameters
-              (Build_Block_End_Data (This, Extra_Data), With_Flow_Headroom (Limited_Params));
+              (Build_Block_End_Data (This, Extra_Data), Limited_Params);
             Primary_Planner_State.Set_Last_Kinematic_Parameters (Limited_Params);
             Primary_Planner_State.Set_Next_Move_Starts_From_Stop (True);
 
@@ -1320,7 +1320,7 @@ package body Prunt.Controller is
 
          when Estimate_Planner_Target =>
             My_Estimating_Motion_Planner.Enqueue_Flush_And_Change_Kinematic_Parameters
-              (Build_Block_End_Data (This, Extra_Data), With_Flow_Headroom (Limited_Params));
+              (Build_Block_End_Data (This, Extra_Data), Limited_Params);
             Estimate_Planner_State.Set_Last_Kinematic_Parameters (Limited_Params);
             Estimate_Planner_State.Set_Next_Move_Starts_From_Stop (True);
       end case;
@@ -1400,8 +1400,7 @@ package body Prunt.Controller is
       Pause_Started   : Boolean := False;
    begin
       --  The live flow scale can scale primary-planner motion but not pause plans.
-      My_Motion_Planner.Runner.Setup
-        (With_Flow_Headroom (Limited_Params), With_Flow_Headroom (Motor_Map), Start_Position);
+      My_Motion_Planner.Runner.Setup (Limited_Params, With_Flow_Headroom (Motor_Map), Start_Position);
       Primary_Started := True;
       My_Pause_Motion_Planner.Runner.Setup (Limited_Params, Motor_Map, Start_Position);
       Pause_Started := True;
@@ -1428,25 +1427,6 @@ package body Prunt.Controller is
          end if;
          raise;
    end Setup_Planner_Runners;
-
-   function With_Flow_Headroom
-     (Params : Motion_Planner.Kinematic_Parameters) return Motion_Planner.Kinematic_Parameters
-   is
-      Scale  : constant Dimensionless := Maximum_Live_Flow_Scale_Value;
-      Result : Motion_Planner.Kinematic_Parameters := Params;
-   begin
-      --  Leave unscaled planning bit for bit as it was.
-      if Scale = 1.0 then
-         return Result;
-      end if;
-
-      Result.Axial_Velocity_Maxes (E_Axis) := Params.Axial_Velocity_Maxes (E_Axis) / Scale;
-      Result.Axial_Acceleration_Maxes (E_Axis) := Params.Axial_Acceleration_Maxes (E_Axis) / Scale;
-      Result.Axial_Jerk_Maxes (E_Axis) := Params.Axial_Jerk_Maxes (E_Axis) / Scale;
-      Result.Axial_Snap_Maxes (E_Axis) := Params.Axial_Snap_Maxes (E_Axis) / Scale;
-      Result.Axial_Crackle_Maxes (E_Axis) := Params.Axial_Crackle_Maxes (E_Axis) / Scale;
-      return Result;
-   end With_Flow_Headroom;
 
    function With_Flow_Headroom (Motor_Map : Transforms.Motor_Position_Map) return Transforms.Motor_Position_Map is
       Scale  : constant Dimensionless := Maximum_Live_Flow_Scale_Value;
@@ -2224,6 +2204,7 @@ package body Prunt.Controller is
          Current_Kinematic_Transform := Startup_Transform;
          --  Before the planners are set up, which plan E with room for it.
          Maximum_Live_Flow_Scale_Value := Startup_Configuration.Maximum_Live_Flow_Scale;
+         Live_Scale_Overshoot_Value := Startup_Configuration.Maximum_Pause_Overshoot;
          --  Hardware command history starts over on a reload. Startup's empty homing-update block must not wait
          --  for the last command from the previous run before the G-code processor can start.
          Setup_Planner_Runners
@@ -3639,7 +3620,8 @@ package body Prunt.Controller is
                end if;
 
             when Flow_Scale_Request     =>
-               --  The extruder is only planned with room for flow up to the configured maximum.
+               --  The extruder motors' steps are only planned with room for flow up to the configured maximum, and the
+               --  flow is changed as if the extruder's limits were that much above the configured ones.
                if not (Request.Scale > 0.0 and then Request.Scale <= Maximum_Live_Flow_Scale_Value) then
                   Reject
                     ("The live flow scale must be above 0 % and at most"
@@ -4463,6 +4445,11 @@ package body Prunt.Controller is
    begin
       return My_Step_Generator.Is_Paused;
    end Stepgen_Paused;
+
+   function Stepgen_Pause_Waits_For_Resume return Boolean is
+   begin
+      return My_Step_Generator.Is_Pause_Waiting_For_Resume;
+   end Stepgen_Pause_Waits_For_Resume;
 
    function Live_Feedrate_Scale return Dimensionless is
    begin

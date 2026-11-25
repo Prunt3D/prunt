@@ -44,6 +44,7 @@ export async function initUI() {
     wsClient.on('serverException', (serverException: ServerException | null) => {
         updateServerExceptionBanner(serverException);
     });
+    setupPauseWaitBanner();
 
     wsClient.connect();
 }
@@ -122,6 +123,22 @@ function setupUpdatePrompt() {
         render();
     });
     onLocaleChange(render);
+}
+
+// A pause requested while the machine resumes from a pause waits for the resume to finish, a reheat included, as the
+// modules that planned the resume can not take part of it back. The machine then pauses again where it paused. The
+// banner says so while it waits, so that the machine carrying on after Pause is pressed is no surprise.
+function setupPauseWaitBanner() {
+    const banner = document.getElementById('pause-wait-banner');
+    if (!banner) return;
+    wsClient.on('tick', (msg: any) => {
+        if (!msg.Status_Values) return;
+        banner.hidden =
+            msg.Status_Values['Internal Status Reporter']?.['Print status']?.['Pause waits for resume'] !== true;
+    });
+    wsClient.on('disconnected', () => {
+        banner.hidden = true;
+    });
 }
 
 function updateServerExceptionBanner(serverException: ServerException | null) {

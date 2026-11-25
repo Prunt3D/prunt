@@ -1426,8 +1426,7 @@ package body Estimates is
       Estimate_Planner_State.Set_Last_Kinematic_Parameters (Item.Params);
       Estimate_Planner_State.Set_Homed_Axes (Item.Homed);
       --  Plan with the primary planner's room for the live flow scale, as the primary planner does.
-      My_Estimating_Motion_Planner.Runner.Setup
-        (With_Flow_Headroom (Item.Params), With_Flow_Headroom (Item.Motor_Map), Item.Start);
+      My_Estimating_Motion_Planner.Runner.Setup (Item.Params, With_Flow_Headroom (Item.Motor_Map), Item.Start);
       Planner_Set_Up := True;
       Requests.Set_Planner_Active (True);
       if Motion_Planner.Motion_Limits_Are_Valid (Item.Move_Limits) then

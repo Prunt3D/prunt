@@ -47,8 +47,9 @@ package Prunt.Machine_Control is
    --  Requests that take effect at once, at any time, without the G-code queue or the motion planner, and so get no
    --  command ID. A heater target is set on the hardware as soon as it has been checked. The feedrate and flow scales
    --  are live overrides that the step generator applies to motion as it executes it, on top of the M220 and M221
-   --  scales that motion was planned with, slewing smoothly to a new value as a pause slews the speed. Neither applies
-   --  to homing or to the motion of an Idle_Request_Kind, which is planned with flushes that turn them off.
+   --  scales that motion was planned with, moving smoothly to a new value within the limits that the motion was
+   --  planned with and the Kinematics module's Maximum_Pause_Overshoot, as a pause moves the speed. Neither applies to
+   --  homing or to the motion of an Idle_Request_Kind, which is planned with flushes that turn them off.
 
    Maximum_Live_Feedrate_Scale : constant := 1.0;
    --  The live feedrate scale only slows motion down. Speeding up executed motion would multiply its acceleration and
@@ -56,7 +57,8 @@ package Prunt.Machine_Control is
 
    Maximum_Live_Flow_Scale_Bound : constant := 2.0;
    --  The largest value of the Kinematics module's Maximum_Live_Flow_Scale setting. That setting is the real limit on
-   --  the live flow scale, as the extruder is planned with room for that much, and the controller checks it.
+   --  the live flow scale, as the extruder motors' steps are planned with room for that much, and the controller
+   --  checks it.
 
    type Axis_Set is array (Axis_Name) of Boolean;
 

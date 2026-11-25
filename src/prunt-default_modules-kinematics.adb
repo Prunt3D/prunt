@@ -331,16 +331,101 @@ package body Prunt.Default_Modules.Kinematics is
              & " mm/s instead.");
    end Slow_Limit_Message;
 
+   function Slow_Slew_Message
+     (Kind     : Live_Scale_Slews.Scale_Kind;
+      Seconds  : Time;
+      Cause    : Live_Scale_Slews.Slew_Cause;
+      Settings : Live_Scale_Settings) return String
+   is
+      use type Live_Scale_Slews.Coordinate_Kind;
+
+      Path_Limit : constant Boolean := Cause.Coordinate.Kind = Live_Scale_Slews.Path_Coordinate;
+
+      Whose : constant String :=
+        (if Path_Limit
+         then "The tangential"
+         else
+           "The "
+           & (case Cause.Coordinate.Axis is
+                when X_Axis => "X",
+                when Y_Axis => "Y",
+                when Z_Axis => "Z",
+                when E_Axis => "E")
+           & " axis");
+
+      Name : constant String :=
+        (case Cause.Order is
+           when Live_Scale_Slews.Acceleration_Order => "acceleration",
+           when Live_Scale_Slews.Jerk_Order         => "jerk",
+           when Live_Scale_Slews.Snap_Order         => "snap",
+           when Live_Scale_Slews.Crackle_Order      => "crackle");
+
+      Below : constant String :=
+        (case Cause.Order is
+           when Live_Scale_Slews.Acceleration_Order => "velocity",
+           when Live_Scale_Slews.Jerk_Order         => "acceleration or velocity",
+           when Live_Scale_Slews.Snap_Order         => "jerk, acceleration or velocity",
+           when Live_Scale_Slews.Crackle_Order      => "snap, jerk, acceleration or velocity");
+   begin
+      return
+        (case Kind is
+           when Live_Scale_Slews.Speed_Scale => "Pausing from full speed",
+           when Live_Scale_Slews.Flow_Scale  => "Changing the live flow scale over its whole range")
+        & " would take "
+        & Number_Image (Seconds / s, Round_Up => True)
+        & " seconds within these limits and a Maximum Pause Overshoot of "
+        & Number_Image (Settings.Overshoot * 100.0)
+        & " %, more than the Maximum Pause Time of "
+        & Number_Image (Settings.Maximum_Time / s)
+        & " seconds, as Prunt changes the speed and the flow only as fast as keeps within them. "
+        & Whose
+        & " "
+        & Name
+        & " limit is what makes it slow: raise it, lower the "
+        & (if Path_Limit then "tangential " else "same axis's ")
+        & Below
+        & " limit, or raise Maximum Pause Overshoot or Maximum Pause Time.";
+   end Slow_Slew_Message;
+
+   procedure Find_Slow_Slews
+     (Params   : Motion_Planner.Kinematic_Parameters;
+      Settings : Live_Scale_Settings;
+      Report   :
+        not null access procedure
+          (Kind : Live_Scale_Slews.Scale_Kind; Seconds : Time; Cause : Live_Scale_Slews.Slew_Cause))
+   is
+      Limits : constant Live_Scale_Slews.Slew_Limits :=
+        Live_Scale_Slews.Planned_Slew_Limits (Params, Settings.Maximum_Flow_Scale, Settings.Overshoot);
+   begin
+      for Kind in Live_Scale_Slews.Scale_Kind loop
+         declare
+            Seconds : constant Time := Live_Scale_Slews.Full_Slew_Time (Live_Scale_Slews.Timing (Limits, Kind));
+         begin
+            --  Written as a negated comparison so that NaN fails as well.
+            if not (Seconds <= Settings.Maximum_Time) then
+               Report (Kind, Seconds, Live_Scale_Slews.Slowest_Limit (Limits, Kind));
+            end if;
+         end;
+      end loop;
+   end Find_Slow_Slews;
+
    procedure Report_Slow_Limits
      (Params              : Motion_Planner.Kinematic_Parameters;
+      Settings            : Live_Scale_Settings;
       Report_Config_Error : not null access procedure (Path : Config.Config_Path; Message : Virtual_String))
    is
+      Any_Slow : Boolean := False;
+
       procedure Report (Problem : Slow_Limit);
       --  Report Problem at the setting of its limit.
+
+      procedure Report_Slew (Kind : Live_Scale_Slews.Scale_Kind; Seconds : Time; Cause : Live_Scale_Slews.Slew_Cause);
+      --  Report a scale that would move too slowly at the setting of the limit that makes it slow.
 
       procedure Report (Problem : Slow_Limit) is
          Kinematics_Path : constant My_Config_Paths.Path_Node_2 := My_Config_Paths.Root.Kinematics;
       begin
+         Any_Slow := True;
          Report_Config_Error
            ((case Problem.Derivative is
                when Acceleration_Limit =>
@@ -361,21 +446,59 @@ package body Prunt.Default_Modules.Kinematics is
                   else Kinematics_Path.Axial_Crackle_Limits (Problem.Axis))),
             +Slow_Limit_Message (Problem));
       end Report;
+
+      procedure Report_Slew (Kind : Live_Scale_Slews.Scale_Kind; Seconds : Time; Cause : Live_Scale_Slews.Slew_Cause)
+      is
+         use type Live_Scale_Slews.Coordinate_Kind;
+
+         K : constant My_Config_Paths.Path_Node_2 := My_Config_Paths.Root.Kinematics;
+      begin
+         if Cause.Coordinate.Kind = Live_Scale_Slews.Path_Coordinate then
+            Report_Config_Error
+              ((case Cause.Order is
+                  when Live_Scale_Slews.Acceleration_Order => K.Maximum_Tangential_Acceleration,
+                  when Live_Scale_Slews.Jerk_Order         => K.Maximum_Tangential_Jerk,
+                  when Live_Scale_Slews.Snap_Order         => K.Maximum_Tangential_Snap,
+                  when Live_Scale_Slews.Crackle_Order      => K.Maximum_Tangential_Crackle),
+               +Slow_Slew_Message (Kind, Seconds, Cause, Settings));
+         else
+            Report_Config_Error
+              ((case Cause.Order is
+                  when Live_Scale_Slews.Acceleration_Order => K.Axial_Acceleration_Limits (Cause.Coordinate.Axis),
+                  when Live_Scale_Slews.Jerk_Order         => K.Axial_Jerk_Limits (Cause.Coordinate.Axis),
+                  when Live_Scale_Slews.Snap_Order         => K.Axial_Snap_Limits (Cause.Coordinate.Axis),
+                  when Live_Scale_Slews.Crackle_Order      => K.Axial_Crackle_Limits (Cause.Coordinate.Axis)),
+               +Slow_Slew_Message (Kind, Seconds, Cause, Settings));
+         end if;
+      end Report_Slew;
    begin
       Find_Slow_Limits (Params, Report'Access);
+      --  A slow limit also makes the scales move slowly, so its own message says enough.
+      if not Any_Slow then
+         Find_Slow_Slews (Params, Settings, Report_Slew'Access);
+      end if;
    end Report_Slow_Limits;
 
    procedure Check_No_Slow_Limits
      (Params                         : Motion_Planner.Kinematic_Parameters;
       Caps                           : Motion_Planner.Motion_Limits;
-      Configured_Tangential_Velocity : Velocity)
+      Configured_Tangential_Velocity : Velocity;
+      Settings                       : Live_Scale_Settings)
    is
       procedure Reject (Problem : Slow_Limit);
+
+      procedure Reject_Slew (Kind : Live_Scale_Slews.Scale_Kind; Seconds : Time; Cause : Live_Scale_Slews.Slew_Cause);
 
       procedure Reject (Problem : Slow_Limit) is
       begin
          raise Gcode_Bad_Inputs_Error with Slow_Limit_Message (Problem);
       end Reject;
+
+      procedure Reject_Slew (Kind : Live_Scale_Slews.Scale_Kind; Seconds : Time; Cause : Live_Scale_Slews.Slew_Cause)
+      is
+      begin
+         raise Gcode_Bad_Inputs_Error with Slow_Slew_Message (Kind, Seconds, Cause, Settings);
+      end Reject_Slew;
    begin
       Find_Slow_Limits
         ((Params
@@ -383,6 +506,7 @@ package body Prunt.Default_Modules.Kinematics is
             Velocity'Max (Params.Tangential_Velocity_Max, Configured_Tangential_Velocity)),
          Reject'Access);
       Find_Slow_Limits (Motion_Planner.Capped_Parameters (Params, Caps), Reject'Access);
+      Find_Slow_Slews (Params, Settings, Reject_Slew'Access);
    end Check_No_Slow_Limits;
 
    procedure Change_Planner_Parameters
@@ -390,11 +514,12 @@ package body Prunt.Default_Modules.Kinematics is
       Self_Ref                       : My_Modules.Module_Instance_Shared_Pointers.Ref;
       Params                         : Motion_Planner.Kinematic_Parameters;
       Updates                        : Runtime_Kinematics_Updates;
-      Configured_Tangential_Velocity : Velocity)
+      Configured_Tangential_Velocity : Velocity;
+      Settings                       : Live_Scale_Settings)
    is
       Bounded : constant Motion_Planner.Kinematic_Parameters := Bounded_Limits (Params);
    begin
-      Check_No_Slow_Limits (Bounded, Planner.Get_Move_Limits, Configured_Tangential_Velocity);
+      Check_No_Slow_Limits (Bounded, Planner.Get_Move_Limits, Configured_Tangential_Velocity, Settings);
       Planner.Flush_And_Change_Kinematic_Parameters
         (Params     => Bounded,
          Extra_Data => Kinematics_Config_Update'(Module_Instance_Ref => Self_Ref, Updates => Updates));
@@ -543,7 +668,8 @@ package body Prunt.Default_Modules.Kinematics is
               Axial_Shapers               => <>,
               Continuous_Timing           => <>),
          Transform               => (Kind => Linear_Transform, others => <>),
-         Maximum_Live_Flow_Scale => Config.Kinematics.Maximum_Live_Flow_Scale);
+         Maximum_Live_Flow_Scale => Config.Kinematics.Maximum_Live_Flow_Scale,
+         Maximum_Pause_Overshoot => Config.Kinematics.Maximum_Pause_Overshoot);
    begin
       Result.Parameters := Bounded_Limits (Result.Parameters);
 
@@ -734,7 +860,10 @@ package body Prunt.Default_Modules.Kinematics is
                Motor_Drivers_Module_Instance.Set_Motor_Axis_Map
                  ([for Axis in Axis_Name =>
                      [for Motor in Motor_Name => Motor_Affects_Axis (Planner_Config.Transform, Motor, Axis)]]);
-               Report_Slow_Limits (Planner_Config.Parameters, Report_Config_Error);
+               Report_Slow_Limits
+                 (Planner_Config.Parameters,
+                  Live_Scale_Settings_Of (Parsed_Config.Kinematics),
+                  Report_Config_Error);
             end;
 
             case Parsed_Config.Kinematics.Workspace_Bounds.Kind is
@@ -1032,7 +1161,12 @@ package body Prunt.Default_Modules.Kinematics is
       Reject_Overridden_Limits (This, Updates);
 
       Change_Planner_Parameters
-        (Planner, Self_Ref, New_Params, Updates, This.Get_Config.Kinematics.Maximum_Tangential_Velocity);
+        (Planner,
+         Self_Ref,
+         New_Params,
+         Updates,
+         This.Get_Config.Kinematics.Maximum_Tangential_Velocity,
+         Live_Scale_Settings_Of (This.Get_Config.Kinematics));
    end Set_Max_Feedrate;
 
    procedure Set_Dynamic_Kinematic_Limits
@@ -1103,7 +1237,12 @@ package body Prunt.Default_Modules.Kinematics is
       Reject_Overridden_Limits (This, Updates);
 
       Change_Planner_Parameters
-        (Planner, Self_Ref, New_Params, Updates, This.Get_Config.Kinematics.Maximum_Tangential_Velocity);
+        (Planner,
+         Self_Ref,
+         New_Params,
+         Updates,
+         This.Get_Config.Kinematics.Maximum_Tangential_Velocity,
+         Live_Scale_Settings_Of (This.Get_Config.Kinematics));
    end Set_Dynamic_Kinematic_Limits;
 
    function Updated_Move_Limits
@@ -1245,7 +1384,10 @@ package body Prunt.Default_Modules.Kinematics is
            Updated_Move_Limits (Planner.Get_Move_Limits, A, J, S, C, X, Y, Z, E);
       begin
          Check_No_Slow_Limits
-           (Planner.Get_Last_Kinematic_Parameters, Limits, This.Get_Config.Kinematics.Maximum_Tangential_Velocity);
+           (Planner.Get_Last_Kinematic_Parameters,
+            Limits,
+            This.Get_Config.Kinematics.Maximum_Tangential_Velocity,
+            Live_Scale_Settings_Of (This.Get_Config.Kinematics));
          Planner.Change_Move_Limits (Limits);
       end;
    end Set_Move_Limits;

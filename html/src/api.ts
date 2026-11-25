@@ -135,12 +135,13 @@ export async function runCommand(command: string): Promise<GcodeCommandSubmissio
 // waitForCommandEnd in ws.ts).
 //
 // A heater target and the live feedrate and flow scales take effect at once, at any time, without being queued, and
-// the reply says so. The live scales act on motion as the machine executes it, on top of M220 and M221, and slew to a
-// new value along the curve a pause slows down along, over the 3 s of a full pause whatever the size of the change.
-// A change sent during a slew takes effect when that slew ends, and only the latest value sent counts. The live
-// feedrate scale is at most 1 (100 %), as speeding up executed motion would exceed its planned acceleration. The live
-// flow scale is at most the Kinematics module's Maximum live flow scale (from 1 to 2, reported as Live overrides /
-// Maximum flow scale), as the extruder is planned with that much room.
+// the reply says so. The live scales act on motion as the machine executes it, on top of M220 and M221, and move to a
+// new value as fast as the Kinematics module's limits and Maximum pause overshoot allow, as a pause slows down. A
+// change sent while one moves is taken up at once, or once a change of its rate has ended, and only the latest value
+// sent counts. The live feedrate scale is at most 1 (100 %), as speeding up executed motion would exceed its planned
+// acceleration. The live flow scale is at most the Kinematics module's Maximum live flow scale (from 1 to 2, reported
+// as Live overrides / Maximum flow scale), as the extruder motors' step rate is planned with that much room. Above 1
+// it takes the extruder over its configured limits in proportion.
 
 /** The command ID of a queued request, or null for one that has already taken effect. */
 async function postControl(path: string, body: object): Promise<string | null> {

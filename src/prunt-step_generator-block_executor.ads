@@ -100,42 +100,27 @@ is
       Commands        : in out Command_State;
       Reset_Requested : out Boolean);
    --  Stream through accepted successors until a stopped boundary, leaving Block at the last visited block and
-   --  Commands.Last_Queued_Position at the position the next block starts from. A reset slews to a standstill like a
+   --  Commands.Last_Queued_Position at the position the next block starts from, and adding how far that is from where
+   --  the block's commands left the machine to Commands.Coordinate_Shift. A reset slews to a standstill like a
    --  pause, then returns with Reset_Requested True and without Finish_Block_Callback. A homing move runs to its end
    --  before either takes effect, and a block that pins a motor to its block start runs to its end before a pause,
    --  unless it is a halt. Loop_Move_Rejected from Check_Loop_Move_Callback propagates with nothing of Block queued.
+   --
+   --  Pausing, resuming and the live feedrate scale all move one speed scale, see Live_Scale_Slews: a pause, halt or
+   --  reset takes it to 0.0, and otherwise it goes to the live feedrate scale, or to 1.0 for a run that
+   --  Uses_Live_Scales_Callback excludes. The live flow scale moves separately. Both start the run at rest at their
+   --  latest values, as the run starts from a stop.
 
 private
 
-   type Pause_Slew_Index is new Integer range 0 .. Integer (3.0 * s / Interpolation_Time);
-   --  Index into the pause slew curve. The first index uses the normal interpolation period and the last is stopped.
-
-   function Pause_Slew_Fraction (Value : Pause_Slew_Index) return Dimensionless;
-   --  Return the fraction of the full speed that the smooth pause slew curve keeps at Value: a smooth step from 1.0 at
-   --  the first index to 0.0 at the last, whose slope is zero at both ends.
-
-   function Pause_Slew_Interpolation_Time (Value : Pause_Slew_Index) return Time;
-   --  Return the interpolation period selected by Value on the smooth pause or resume slew curve.
-
-   type Live_Scale_Slew is record
-      Value  : Dimensionless := 1.0;
-      --  The scale in use for the current command.
-      From   : Dimensionless := 1.0;
-      To     : Dimensionless := 1.0;
-      Cursor : Pause_Slew_Index := Pause_Slew_Index'Last;
-      --  How far the slew from From to To has gone along the pause slew curve. At the last index there is no slew.
+   type Slew_Timings is record
+      Speed : Live_Scale_Slews.Slew_Timing;
+      Flow  : Live_Scale_Slews.Slew_Timing;
    end record;
-   --  A live scale, see Set_Live_Feedrate_Scale, moving smoothly to the latest value set.
+   --  How fast the speed and flow scales may move for a run's limits.
 
-   function Start_Live_Scale_Slew (Scale : Dimensionless) return Live_Scale_Slew
-   is ((Value => Scale, From => Scale, To => Scale, Cursor => Pause_Slew_Index'Last));
-   --  Return a slew that is at Scale and not moving.
-
-   procedure Advance_Live_Scale_Slew (Slew : in out Live_Scale_Slew; Requested : Dimensionless);
-   --  Move Slew on by one command. Outside a slew, a Requested that differs from the value in use starts a slew to
-   --  it. A slew follows the pause slew curve from From to To over as many commands as a full pause slew,
-   --  Pause_Slew_Index'Last, whatever the size of the change, so no change is harsher than pausing from full speed.
-   --  A slew always runs to its end; Requested is only looked at again once it has, and the latest value set then
-   --  starts the next slew, so values set in between are skipped.
+   function Run_Slew_Timings (Params : Motion_Planner.Kinematic_Parameters) return Slew_Timings;
+   --  Return the timings for a run planned with Params, see Live_Scale_Slews.Timing. The last ones worked out are
+   --  kept, and returned again while Params, Maximum_Live_Flow_Scale and Live_Scale_Overshoot stay the same.
 
 end Prunt.Step_Generator.Block_Executor;

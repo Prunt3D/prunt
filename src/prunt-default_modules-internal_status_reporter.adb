@@ -91,22 +91,29 @@ package body Prunt.Default_Modules.Internal_Status_Reporter is
                Description => "Position of axis " & Conversions.To_Virtual_String (A'Image),
                Condition   => "")],
          "Print status" =>
-           ["File name"    =>
+           ["File name"              =>
               (Kind        => Status_Manager.String_Kind,
                Unit        => "",
                Description => "Name of the running g-code file.",
                Condition   => ""),
-            "Current line" =>
+            "Current line"           =>
               (Kind        => Status_Manager.Integer_Kind,
                Unit        => "",
                Description =>
                  "Line of the running g-code file whose motion or block end, such as a heater wait, the machine has "
                  & "most recently reached.",
                Condition   => ""),
-            "Paused"       =>
+            "Paused"                 =>
               (Kind        => Status_Manager.Boolean_Kind,
                Unit        => "",
                Description => "True if printer is currently paused.",
+               Condition   => ""),
+            "Pause waits for resume" =>
+              (Kind        => Status_Manager.Boolean_Kind,
+               Unit        => "",
+               Description =>
+                 "True while a pause requested during a resume waits for the resume to finish, a reheat included. "
+                 & "The machine then pauses again where it paused before.",
                Condition   => "")],
          "Live overrides" =>
            ["Feedrate scale"     =>
@@ -281,6 +288,7 @@ package body Prunt.Default_Modules.Internal_Status_Reporter is
                Status_Ref.Set_Value ("Print status", "File name", Get_File_Name);
                Status_Ref.Set_Value ("Print status", "Current line", Long_Long_Integer (File_Line_Count'(Get_Line)));
                Status_Ref.Set_Value ("Print status", "Paused", Stepgen_Paused);
+               Status_Ref.Set_Value ("Print status", "Pause waits for resume", Stepgen_Pause_Waits);
                Status_Ref.Set_Value ("Live overrides", "Feedrate scale", Live_Feedrate_Scale);
                Status_Ref.Set_Value ("Live overrides", "Flow scale", Live_Flow_Scale);
                Status_Ref.Set_Value ("Live overrides", "Maximum flow scale", Maximum_Live_Flow_Scale);

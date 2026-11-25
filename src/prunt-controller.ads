@@ -63,6 +63,7 @@ private with Prunt.Executed_Position_Rings;
 private with Prunt.Gcode_Queues;
 private with Prunt.Indefinite_Ordered_Maps_With_Insertion_Order;
 private with Prunt.Kinematic_Transforms;
+private with Prunt.Live_Scale_Slews;
 private with Prunt.Logger;
 private with Prunt.Module_Types;
 private with Prunt.Idle_Scheduling;
@@ -313,6 +314,10 @@ package Prunt.Controller is
    function Stepgen_Paused return Boolean;
    --  Return True while the step generator is paused.
 
+   function Stepgen_Pause_Waits_For_Resume return Boolean;
+   --  Return True while a pause requested during a resume waits for the resume to end, see
+   --  Step_Generator.Is_Pause_Waiting_For_Resume.
+
    function Live_Feedrate_Scale return Dimensionless;
    --  Return the live feedrate scale that the web interface last set, see Prunt.Machine_Control.
 
@@ -450,6 +455,7 @@ private
            Get_Line                => Get_Current_File_Line,
            Get_Print_Time_Estimate => Get_Print_Time_Estimate,
            Stepgen_Paused          => Stepgen_Paused,
+           Stepgen_Pause_Waits     => Stepgen_Pause_Waits_For_Resume,
            Live_Feedrate_Scale     => Live_Feedrate_Scale,
            Live_Flow_Scale         => Live_Flow_Scale,
            Maximum_Live_Flow_Scale => Maximum_Live_Flow_Scale,
@@ -519,18 +525,23 @@ private
    --  The Kinematics module's Maximum_Live_Flow_Scale for this run of the controller. Set before the planners are,
    --  and read by Submit_Machine_Control on the web server's task.
 
-   function With_Flow_Headroom
-     (Params : Motion_Planner.Kinematic_Parameters) return Motion_Planner.Kinematic_Parameters;
-   --  Return Params with the E axis velocity, acceleration, jerk, snap and crackle limits divided by
-   --  Maximum_Live_Flow_Scale_Value, for the planners whose motion the live flow scale may scale: the primary planner
-   --  and the estimating planner, which must plan as the primary one does. E motion scaled by at most that much then
-   --  stays within the configured limits. Planner state and Get_Last_Kinematic_Parameters keep the configured limits,
-   --  so that a module changing them, such as for M203, does not divide them again.
+   Live_Scale_Overshoot_Value : Dimensionless := Live_Scale_Slews.Default_Overshoot
+   with Atomic, Volatile;
+   --  The Kinematics module's Maximum_Pause_Overshoot for this run of the controller. Set before the planners are,
+   --  and read by the step generator's runner.
+
+   function Live_Scale_Overshoot return Dimensionless
+   is (Live_Scale_Overshoot_Value);
+   --  Return Live_Scale_Overshoot_Value, for the step generator.
 
    function With_Flow_Headroom (Motor_Map : Transforms.Motor_Position_Map) return Transforms.Motor_Position_Map;
-   --  Return Motor_Map with the E axis's entries multiplied by Maximum_Live_Flow_Scale_Value, for the same planners,
-   --  so that the planner caps each extruder motor's steps per command with the same room. The planner uses E's
-   --  entries only for such limits, and the step generator uses the real transform.
+   --  Return Motor_Map with the E axis's entries multiplied by Maximum_Live_Flow_Scale_Value, for the planners whose
+   --  motion the live flow scale may scale: the primary planner and the estimating planner, which must plan as the
+   --  primary one does. The planner then caps each extruder motor's steps per command with room for that flow scale,
+   --  which the hardware cannot exceed. The planner uses E's entries only for such limits, and the step generator uses
+   --  the real transform. Every kinematic limit, E's included, is planned as configured: a live flow scale above 1.0
+   --  takes E over its limits in proportion, and the step generator pauses and changes the live scales within
+   --  Live_Scale_Overshoot of the limits, E's taken as Maximum_Live_Flow_Scale_Value times the configured ones.
 
    type Executed_Command_Position is record
       Index : Command_Index;
@@ -953,6 +964,8 @@ private
         Check_Loop_Move              => Check_Loop_Move,
         Pin_Motor_To_Block_Start     => Pin_Motor_To_Block_Start,
         Block_Uses_Live_Scales       => Block_Uses_Live_Scales,
+        Maximum_Live_Flow_Scale      => Maximum_Live_Flow_Scale,
+        Live_Scale_Overshoot         => Live_Scale_Overshoot,
         Kinematic_Transform          => Transforms.Kinematic_Transform,
         Transform_To_Motor_Position  => Transforms.To_Motor_Position,
         Transform_Motor_Affects_Axis => Transforms.Motor_Affects_Axis,

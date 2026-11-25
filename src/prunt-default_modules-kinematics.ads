@@ -25,6 +25,7 @@ with Prunt.Default_Modules.Config_Saving;
 with Prunt.Default_Modules.Motor_Drivers;
 with Prunt.Gcode_Arguments;
 with Prunt.Kinematic_Transforms;
+with Prunt.Live_Scale_Slews;
 with Prunt.Motion_Planner;
 with Prunt.Module_Types; use Prunt.Module_Types;
 
@@ -42,8 +43,9 @@ package Prunt.Default_Modules.Kinematics is
       Parameters              : Motion_Planner.Kinematic_Parameters;
       Transform               : Transforms.Kinematic_Transform := Transforms.Default_Transform;
       Maximum_Live_Flow_Scale : Dimensionless := 1.0;
-      --  The configured Maximum_Live_Flow_Scale. Parameters holds the configured E limits, without the headroom
-      --  that the controller plans E with for it.
+      --  The configured Maximum_Live_Flow_Scale, which the controller gives the extruder motors' step rate room for.
+      Maximum_Pause_Overshoot : Dimensionless := Live_Scale_Slews.Default_Overshoot;
+      --  The configured Maximum_Pause_Overshoot, which the step generator pauses and changes the live scales within.
    end record;
 
    type Kinematics_Homing_Kind is (Non_Delta_Kinematics, Linear_Delta_Kinematics);
@@ -528,13 +530,19 @@ private
 
       Axial_Velocity_Limits : User_Config_Axial_Velocity_Limits_Array := [others => 10.0 * mm / s];
       --  Maximum speed for each axis (X, Y, Z, and E). Can also be adjusted at runtime with
-      --  [M203](gcode:Kinematics.Set_Max_Feedrate).
+      --  [M203](gcode:Kinematics.Set_Max_Feedrate). A live flow above 100 % runs the extruder faster in proportion,
+      --  see `Maximum Live Flow Scale`.
 
       Axial_Acceleration_Limits : User_Config_Axial_Acceleration_Limits_Array := [others => 100.0 * mm / s**2];
       --  Maximum acceleration for each axis (how quickly the axis can speed up or slow down).
       --
       --  Set to `1E100` to disable this limit and rely on higher-order limits below (values above `1E24` are treated
       --  as `1E24`). Cannot be set so low that an axis would need more than 30 seconds to reach its top speed.
+      --
+      --  Pausing, and the live feedrate and flow controls, change the speed of motion as it runs, and keep within
+      --  `Maximum Pause Overshoot` of these limits while they do, so they take longer the longer an axis takes to
+      --  reach its top speed. Limits for which a pause from full speed would take longer than `Maximum Pause Time`
+      --  are rejected.
 
       --  TODO: Add an interactive motion-profile animation/widget showing how Acceleration, Jerk, Snap, and Crackle
       --  shape a velocity ramp (trapezoidal vs S-curve vs high-order smooth), plus a "Fill recommended Jerk / Snap /
@@ -564,14 +572,35 @@ private
 
       Maximum_Live_Flow_Scale : Dimensionless range 1.0 .. 2.0 := 1.3;
       --  The highest flow scale that the web interface's live flow control can set, where 1.3 is 130 %. That control
-      --  changes extrusion as the machine executes it, after the motion has been planned, so the extruder is planned
-      --  with room for it: its velocity, acceleration, jerk, snap and crackle limits above, and the step rate of its
-      --  motors, are divided by this value while planning. A higher value allows more live flow, but slows the moves
-      --  that the extruder's limits are what slows. A value of 1 plans the extruder at its full limits, and the live
-      --  flow control can then only lower the flow. A change of the live flow is eased in over 3 seconds, as a pause
-      --  eases motion to a stop, and like a pause that easing is not held to the limits above: it briefly adds to the
-      --  extruder's acceleration in proportion to its speed. The M221 flow scale is planned with the motion, so it
-      --  stays within the extruder's limits without this.
+      --  changes extrusion as the machine executes it, after the motion has been planned at the extruder's limits
+      --  above, so a live flow above 100 % takes the extruder over them in proportion: at 130 % it may run at 1.3
+      --  times its velocity limit, and likewise for its acceleration, jerk, snap and crackle. Only the step rate of
+      --  the extruder's motors, which the hardware cannot exceed, is planned with room for this value, so a higher
+      --  value allows more live flow and slows only the moves that that step rate is what slows. A value of 1 leaves
+      --  no such room, and the live flow control can then only lower the flow. A change of the live flow is eased in
+      --  as fast as keeps the extruder within `Maximum Pause Overshoot` of the limits above times this value, since
+      --  the easing adds to its acceleration in proportion to its speed. The M221 flow scale is planned with the
+      --  motion, so it stays within the extruder's limits without this.
+
+      Maximum_Pause_Overshoot : Dimensionless range 0.001 .. 0.1 := 0.01;
+      --  How far pausing may take the motion over the acceleration, jerk, snap and crackle limits above, as a
+      --  fraction of them, where 0.01 is 1 %. Motion is planned to use those limits in full, and slowing it down adds
+      --  to its acceleration in proportion to its speed, and likewise to its jerk, snap and crackle, so a pause needs
+      --  some room over the limits. Prunt slows the motion as fast as keeps it within this room, and never above the
+      --  velocity limits. Resuming, and the live feedrate and flow controls, change the speed and the flow within the
+      --  same room.
+      --
+      --  More room makes pausing faster: from full speed it takes about 4.6 times as long as the slowest axis takes
+      --  to reach its top speed at its acceleration limit with `0.001`, 3.4 times with `0.01` and 2.2 times with
+      --  `0.1`. The extruder shares its room between pausing and the live flow control, as both can change its motion
+      --  at once, so for it pausing takes about twice as long, and a change of the live flow over its whole range
+      --  about 14, 9.4 and 4.7 times as long as the extruder takes to reach its top speed with those overshoots.
+
+      Maximum_Pause_Time : Time range 1.0 * s .. 10.0 * s := 5.0 * s;
+      --  The longest that pausing from full speed, and a change of the live flow over its whole range, may take
+      --  within the limits above and `Maximum Pause Overshoot`. Limits for which either would take longer are
+      --  rejected, with the limit that makes it slow named: to allow them, raise that limit, lower the limits below
+      --  it, or raise `Maximum Pause Overshoot` or this time.
 
       Cornering : User_Config_Cornering := (others => <>);
       --  Choose how Prunt rounds or limits speed at path corners.
@@ -687,15 +716,53 @@ private
    function Slow_Limit_Message (Problem : Slow_Limit) return String;
    --  What is wrong with the limit and what would put it right, for the user.
 
+   type Live_Scale_Settings is record
+      Maximum_Flow_Scale : Dimensionless := 1.0;
+      Overshoot          : Dimensionless := Live_Scale_Slews.Default_Overshoot;
+      Maximum_Time       : Time := 5.0 * s;
+   end record;
+   --  The configured Maximum_Live_Flow_Scale, Maximum_Pause_Overshoot and Maximum_Pause_Time, which the scales that
+   --  the step generator pauses and applies the live controls with are checked against.
+
+   function Live_Scale_Settings_Of (Kinematics : User_Config_Kinematics) return Live_Scale_Settings
+   is ((Maximum_Flow_Scale => Kinematics.Maximum_Live_Flow_Scale,
+        Overshoot          => Kinematics.Maximum_Pause_Overshoot,
+        Maximum_Time       => Kinematics.Maximum_Pause_Time));
+
+   function Slow_Slew_Message
+     (Kind     : Live_Scale_Slews.Scale_Kind;
+      Seconds  : Time;
+      Cause    : Live_Scale_Slews.Slew_Cause;
+      Settings : Live_Scale_Settings) return String;
+   --  What is wrong with limits that make pausing from full speed, for Live_Scale_Slews.Speed_Scale, or a change of
+   --  the live flow scale over its whole range, take Seconds, more than Settings.Maximum_Time, and what would put it
+   --  right, for the user. Cause is the limit that makes it slow.
+
+   procedure Find_Slow_Slews
+     (Params   : Motion_Planner.Kinematic_Parameters;
+      Settings : Live_Scale_Settings;
+      Report   :
+        not null access procedure
+          (Kind : Live_Scale_Slews.Scale_Kind; Seconds : Time; Cause : Live_Scale_Slews.Slew_Cause));
+   --  Call Report for each scale that the step generator would move for longer than Settings.Maximum_Time over its
+   --  whole range with the configured limits Params, room for live flow scales of up to Settings.Maximum_Flow_Scale
+   --  and Settings.Overshoot, see Live_Scale_Slews.Full_Slew_Time.
+
    procedure Report_Slow_Limits
      (Params              : Motion_Planner.Kinematic_Parameters;
+      Settings            : Live_Scale_Settings;
       Report_Config_Error : not null access procedure (Path : Config.Config_Path; Message : Virtual_String));
-   --  Report each slow limit of Params at the setting which holds it.
+   --  Report each slow limit of Params at the setting which holds it. If none is slow, report each scale that
+   --  Find_Slow_Slews finds at the setting of the limit that makes it slow.
 
    procedure Check_No_Slow_Limits
      (Params                         : Motion_Planner.Kinematic_Parameters;
       Caps                           : Motion_Planner.Motion_Limits;
-      Configured_Tangential_Velocity : Velocity);
+      Configured_Tangential_Velocity : Velocity;
+      Settings                       : Live_Scale_Settings);
+   --  Raise Gcode_Bad_Inputs_Error if a limit of Params is slow, by itself for Configured_Tangential_Velocity or with
+   --  Caps, or if Find_Slow_Slews finds a scale that would move too slowly for Params. The caps lower the planned
+   --  limits of some moves, not the limits that the scales move within.
    --  Raise Gcode_Bad_Inputs_Error with the message of the first slow limit of Params, the parameters which the
    --  planner holds or is to hold, or of Params as Caps lower them. Params must pass by themselves as well as with the
    --  caps, because g-code cancellation removes the caps and a cap on a velocity can be what keeps a limit from being
@@ -741,11 +808,13 @@ private
       Self_Ref                       : My_Modules.Module_Instance_Shared_Pointers.Ref;
       Params                         : Motion_Planner.Kinematic_Parameters;
       Updates                        : Runtime_Kinematics_Updates;
-      Configured_Tangential_Velocity : Velocity);
+      Configured_Tangential_Velocity : Velocity;
+      Settings                       : Live_Scale_Settings);
    --  Give the planner Params with their limits bounded, as M203 or M205 leaves them, and have Updates applied to
    --  the configuration once the planner has changed over. Raises Gcode_Bad_Inputs_Error instead if a limit would
-   --  then be slow, by itself for Configured_Tangential_Velocity or with the planner's caps, as Check_No_Slow_Limits
-   --  defines. Updates holds the values as they were given, which is what M500 saves.
+   --  then be slow, by itself for Configured_Tangential_Velocity or with the planner's caps, or a scale would move too
+   --  slowly, as Check_No_Slow_Limits defines. Updates holds the values as they were given, which is what M500
+   --  saves.
 
    function Build_Motion_Planner_Configuration
      (Config : User_Config; Motor_Drivers_Module_Instance : Motor_Drivers_Module.Module_Instance_Interface'Class)

@@ -92,6 +92,8 @@ body {
   max-height: 25vh; overflow: auto; padding: var(--space-3) var(--space-4); white-space: pre-wrap; overflow-wrap: anywhere;
   font: 13px/1.5 var(--font-mono); color: inherit;
 }
+/* A state of the machine that the user should know about, shown like a server error but without the error. */
+.state-banner p { align-self: center; padding: var(--space-3) var(--space-4); font: 14px/1.5 var(--font-body); color: inherit; }
 
 /* ---------- Top bar ---------- */
 

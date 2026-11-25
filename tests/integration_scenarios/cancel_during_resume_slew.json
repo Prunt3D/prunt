@@ -1,5 +1,5 @@
 {
-  "description": "Pause a long move at full speed, resume, and cancel 0.2 s into the resume slew. The resume slew is still barely moving then, so the step generator must turn it around where it is and stop close to the pause point. Finishing the resume slew first and then slewing down from full speed would carry X about 30 mm past the pause point.",
+  "description": "Pause a long move at full speed, resume, and cancel 0.2 s into the resume slew. The resume slew is still barely moving then, so the step generator must turn it around, smoothly over about twice as long as the resume had run, and stop close to the pause point. Finishing the resume slew first and then slewing down from full speed would carry X about 30 mm past the pause point.",
   "config": {},
   "actions": [
     { "kind": "submit_gcode", "command": "G28" },

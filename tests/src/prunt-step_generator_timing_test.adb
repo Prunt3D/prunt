@@ -20,6 +20,7 @@
 with Ada.Synchronous_Task_Control;
 with System.Multiprocessors;
 with Prunt.Input_Shapers.Shapers;
+with Prunt.Live_Scale_Slews;
 with Prunt.Module_Types;
 with Prunt.Motion_Planner.Planner;
 with Prunt.Step_Generator;
@@ -37,7 +38,10 @@ package body Prunt.Step_Generator_Timing_Test is
       return True;
    end Block_Allows_Blended_Entry;
 
-   procedure Check_Stop_During_Resume_Slew (T : in out Trendy_Test.Operation'Class; Reset_Instead : Boolean) is
+   procedure Check_Stop_During_Resume_Slew
+     (T : in out Trendy_Test.Operation'Class; Reset_Instead : Boolean; Request_At : Dimensionless)
+   is
+      --  Request_At is how far into the resume the pause or reset is requested, as a fraction of a full resume.
    begin
       declare
          type Motor_Name is (X_Motor);
@@ -45,15 +49,39 @@ package body Prunt.Step_Generator_Timing_Test is
          type Motor_Position_Map is array (Axis_Name, Motor_Name) of Curvature;
          type Motor_Delta_Limits is array (Motor_Name) of Dimensionless;
 
-         Tick                 : constant Time := 0.001 * s;
-         Feedrate             : constant Velocity := 10.0 * mm / s;
-         Full_Speed_Step      : constant Length := Feedrate * Tick;
-         Slew_Commands        : constant := 3_000;
-         --  The executor's pause and resume slews each last 3 s, which is 3000 ticks here.
-         First_Pause_At       : constant := 1_000;
+         Tick           : constant Time := 0.001 * s;
+         Feedrate       : constant Velocity := 10.0 * mm / s;
+         First_Pause_At : constant := 1_000;
          --  The move is at full speed long before this command.
-         Request_After_Resume : constant Natural := (if Reset_Instead then 200 else 1_500);
-         --  A cancel 0.2 s into the resume, or a pause halfway up the resume slew, where its speed changes fastest.
+         Limit_Room     : constant := (1.0 + Live_Scale_Slews.Default_Overshoot) * 1.002;
+         --  The executed motion stays within 1 + Live_Scale_Slews.Default_Overshoot times the limits that it was
+         --  planned with, and the differences of the steps, a tick apart, are a little off the derivatives of that
+         --  motion.
+
+         Params      : constant Motion_Planner.Kinematic_Parameters :=
+           (Tangential_Velocity_Max  => Feedrate,
+            Axial_Velocity_Maxes     => [others => Feedrate],
+            Axial_Acceleration_Maxes => [others => 100.0 * mm / s**2],
+            Axial_Jerk_Maxes         => [others => 10_000.0 * mm / s**3],
+            Axial_Snap_Maxes         => [others => 1.0E7 * mm / s**4],
+            Axial_Crackle_Maxes      => [others => 1.0E11 * mm / s**5],
+            others                   => <>);
+         Speed       : constant Live_Scale_Slews.Slew_Timing :=
+           Live_Scale_Slews.Timing
+             (Live_Scale_Slews.Planned_Slew_Limits
+                (Params, Live_Scale_Slews.No_Flow_Headroom, Live_Scale_Slews.Default_Overshoot),
+              Live_Scale_Slews.Speed_Scale);
+         Full        : constant Positive :=
+           Positive (Dimensionless'Ceiling (Live_Scale_Slews.Full_Slew_Time (Speed) / Tick));
+         --  How many commands a pause from full speed, or a resume to it, takes: about 640 here, as every axis takes
+         --  0.1 s to reach its top speed and E has half of the overshoot.
+         Transitions : constant Positive :=
+           Positive (Dimensionless'Ceiling (Live_Scale_Slews.Transition_Time (Speed) / Tick));
+         --  How many commands a change of the speed scale's rate takes.
+         Request_After_Resume : constant Positive := Positive'Max (1, Natural (Request_At * Dimensionless (Full)));
+         Accel_Limit : constant Length := Limit_Room * 100.0 * mm / s**2 * Tick**2;
+         Jerk_Limit  : constant Length := Limit_Room * 10_000.0 * mm / s**3 * Tick**3;
+         --  The largest second and third differences of the steps that the limits allow.
 
          package Planner is new
            Motion_Planner.Planner
@@ -105,9 +133,15 @@ package body Prunt.Step_Generator_Timing_Test is
          --  Commands queued at the first safe stop after that request.
          Last_Pos            : Position := [others => 0.0 * mm];
          Last_Step           : Length := 0.0 * mm;
+         Step_Before_Last    : Length := 0.0 * mm;
+         Third_Last_Step     : Length := 0.0 * mm;
          Last_Safe           : Boolean := False;
-         Step_Grew           : Boolean := False;
-         Largest_Step_Change : Length := 0.0 * mm;
+         Pause_Second_Diff   : Length := 0.0 * mm;
+         Pause_Third_Diff    : Length := 0.0 * mm;
+         --  The largest second and third differences of the steps during the first pause, from full speed.
+         Request_Second_Diff : Length := 0.0 * mm;
+         Request_Third_Diff  : Length := 0.0 * mm;
+         --  The same from the request to the stop that follows it.
          Timed_Out           : Boolean := False;
          Runners_Stopped     : Boolean := False;
 
@@ -144,16 +178,21 @@ package body Prunt.Step_Generator_Timing_Test is
             Vel_Ratio       : Dimensionless)
          is
             pragma Unreferenced (Motor_Pos, Index, Vel_Ratio);
-            Step : constant Length := Pos (X_Axis) - Last_Pos (X_Axis);
+            Step        : constant Length := Pos (X_Axis) - Last_Pos (X_Axis);
+            Second_Diff : constant Length := abs (Step - 2.0 * Last_Step + Step_Before_Last);
+            Third_Diff  : constant Length := abs (Step - 3.0 * Last_Step + 3.0 * Step_Before_Last - Third_Last_Step);
          begin
             Commands := @ + 1;
 
+            if Commands > First_Pause_At + 3 and then Pause_Count = 0 then
+               --  The differences only look at steps of the cruise and the pause that follows it.
+               Pause_Second_Diff := Length'Max (Pause_Second_Diff, Second_Diff);
+               Pause_Third_Diff := Length'Max (Pause_Third_Diff, Third_Diff);
+            end if;
+
             if Request_Count > 0 and then Stop_Count = 0 then
-               Largest_Step_Change := Length'Max (Largest_Step_Change, abs (Step - Last_Step));
-               --  The command after the request was already a tick further up the resume slew when it was requested.
-               if Commands > Request_Count + 1 and then Step > Last_Step + 1.0E-9 * mm then
-                  Step_Grew := True;
-               end if;
+               Request_Second_Diff := Length'Max (Request_Second_Diff, Second_Diff);
+               Request_Third_Diff := Length'Max (Request_Third_Diff, Third_Diff);
 
                if Safe_Stop_After then
                   Stop_Count := Commands;
@@ -164,6 +203,8 @@ package body Prunt.Step_Generator_Timing_Test is
             end if;
 
             Last_Pos := Pos;
+            Third_Last_Step := Step_Before_Last;
+            Step_Before_Last := Last_Step;
             Last_Step := Step;
             Last_Safe := Safe_Stop_After;
 
@@ -265,14 +306,6 @@ package body Prunt.Step_Generator_Timing_Test is
               Interpolation_Time           => Tick,
               Runner_CPU                   => System.Multiprocessors.Not_A_Specific_CPU);
 
-         Params    : constant Motion_Planner.Kinematic_Parameters :=
-           (Tangential_Velocity_Max  => Feedrate,
-            Axial_Velocity_Maxes     => [others => Feedrate],
-            Axial_Acceleration_Maxes => [others => 100.0 * mm / s**2],
-            Axial_Jerk_Maxes         => [others => 10_000.0 * mm / s**3],
-            Axial_Snap_Maxes         => [others => 1.0E7 * mm / s**4],
-            Axial_Crackle_Maxes      => [others => 1.0E11 * mm / s**5],
-            others                   => <>);
          Motor_Map : constant Motor_Position_Map :=
            [for Axis in Axis_Name => [X_Motor => (if Axis = X_Axis then 1.0 / mm else 0.0 / mm)]];
 
@@ -333,48 +366,62 @@ package body Prunt.Step_Generator_Timing_Test is
             & Stop_Count'Image);
          T.Assert
            (Request_Count > 0 and then Stop_Count > 0,
-            "The request is made during the resume slew and motion then stops; request="
+            "The request is made during the resume and motion then stops; request="
             & Request_Count'Image
             & ", stop="
             & Stop_Count'Image);
-         if Reset_Instead then
-            --  Finishing the resume slew and then slewing down from full speed takes about 5800 commands.
-            T.Assert
-              (Stop_Count - Request_Count < Slew_Commands,
-               "A reset during the resume slew must stop in less than a full pause slew; took"
-               & Integer'Image (Stop_Count - Request_Count)
-               & " commands");
-            --  Turned around, the slew takes about as long to come down as the resume had run. Stopping at the
-            --  request takes only the few commands before the resetter runs, and moves too little at this point of
-            --  the slew for the step-change check below to notice.
-            T.Assert
-              (Stop_Count - Request_Count >= Request_After_Resume / 2,
-               "A reset during the resume slew must slew back down from where the resume had reached; took"
-               & Integer'Image (Stop_Count - Request_Count)
-               & " commands after"
-               & Request_After_Resume'Image
-               & " commands of resume slew");
-            T.Assert (Pause_Count = 1 and then Last_Safe, "The reset ends at a safe stop without a second pause");
-         else
-            --  Finishing the resume slew and then slewing down from full speed takes about 4500 commands.
-            T.Assert
-              (Stop_Count - Request_Count <= Request_After_Resume + 5,
-               "A pause during the resume slew must slew back down from where the resume had reached; took"
-               & Integer'Image (Stop_Count - Request_Count)
-               & " commands after"
-               & Request_After_Resume'Image
-               & " commands of resume slew");
-            T.Assert (not Step_Grew, "Motion slows from the first tick after the executor sees the pause");
-            T.Assert
-              (Pause_Count = 2 and then Last_Pos = End_Pos,
-               "The second pause resumes and the move finishes; pauses="
-               & Pause_Count'Image
-               & ", last="
-               & Last_Pos'Image);
-         end if;
          T.Assert
-           (Largest_Step_Change <= 0.01 * Full_Speed_Step,
-            "The speed turns around without a jump; largest step change=" & Largest_Step_Change'Image);
+           (Pause_Second_Diff > 0.0 * mm and then Pause_Third_Diff > 0.0 * mm,
+            "The first pause slows from full speed; second difference="
+            & Pause_Second_Diff'Image
+            & ", third difference="
+            & Pause_Third_Diff'Image);
+         T.Assert
+           (Pause_Second_Diff <= Accel_Limit and then Pause_Third_Diff <= Jerk_Limit,
+            "The first pause keeps to the acceleration and jerk limits; second difference"
+            & Pause_Second_Diff'Image
+            & " against"
+            & Accel_Limit'Image
+            & ", third difference"
+            & Pause_Third_Diff'Image
+            & " against"
+            & Jerk_Limit'Image);
+         T.Assert
+           (Request_Second_Diff <= Accel_Limit and then Request_Third_Diff <= Jerk_Limit,
+            "Turning the resume back down keeps to the acceleration and jerk limits; second difference"
+            & Request_Second_Diff'Image
+            & " against"
+            & Accel_Limit'Image
+            & ", third difference"
+            & Request_Third_Diff'Image
+            & " against"
+            & Jerk_Limit'Image);
+         declare
+            Took    : constant Integer := Stop_Count - Request_Count;
+            Longest : constant Integer := Full + 3 * Transitions + 10;
+            --  A request during a change of the speed scale's rate waits for it to end. The scale then slows to a stop
+            --  if it was still rising, and goes down from there, which takes no longer than a pause from full speed.
+         begin
+            T.Assert
+              (Took >= 1 and then Took <= Longest,
+               (if Reset_Instead then "A reset" else "A pause")
+               & Request_After_Resume'Image
+               & " commands into the resume took"
+               & Took'Image
+               & " commands to stop, at most"
+               & Longest'Image
+               & " expected");
+            if Reset_Instead then
+               T.Assert (Pause_Count = 1 and then Last_Safe, "The reset ends at a safe stop without a second pause");
+            else
+               T.Assert
+                 (Pause_Count = 2 and then Last_Pos = End_Pos,
+                  "The second pause resumes and the move finishes; pauses="
+                  & Pause_Count'Image
+                  & ", last="
+                  & Last_Pos'Image);
+            end if;
+         end;
       exception
          when others =>
             Stop_Runners;
@@ -385,13 +432,22 @@ package body Prunt.Step_Generator_Timing_Test is
    procedure Test_Pause_During_Resume_Slew (T : in out Trendy_Test.Operation'Class) is
    begin
       T.Register;
-      Check_Stop_During_Resume_Slew (T, Reset_Instead => False);
+      --  A third of the way into the resume, while the speed scale rises at its top rate.
+      Check_Stop_During_Resume_Slew (T, Reset_Instead => False, Request_At => 0.3);
    end Test_Pause_During_Resume_Slew;
+
+   procedure Test_Pause_Late_In_Resume_Slew (T : in out Trendy_Test.Operation'Class) is
+   begin
+      T.Register;
+      --  Near the end of the resume, while the speed scale's rise slows to its end.
+      Check_Stop_During_Resume_Slew (T, Reset_Instead => False, Request_At => 0.97);
+   end Test_Pause_Late_In_Resume_Slew;
 
    procedure Test_Reset_During_Resume_Slew (T : in out Trendy_Test.Operation'Class) is
    begin
       T.Register;
-      Check_Stop_During_Resume_Slew (T, Reset_Instead => True);
+      --  A cancel just after the resume starts, while the speed scale's rise is still speeding up.
+      Check_Stop_During_Resume_Slew (T, Reset_Instead => True, Request_At => 0.02);
    end Test_Reset_During_Resume_Slew;
 
    procedure Test_Sub_Tick_Segments (T : in out Trendy_Test.Operation'Class) is
@@ -1750,9 +1806,10 @@ package body Prunt.Step_Generator_Timing_Test is
       Tolerance : constant Length := 1.0E-9 * mm;
       Full_Step : Length;
       --  How far X moves per command while cruising at full speed, measured before the first change.
-      Slew      : constant := 3_000;
-      --  A slew lasts as long as a full pause slew, 3 s, which is 3000 commands here. Halfway through one, its step
-      --  changes by up to about 8E-6 mm a command, so the probes there allow for being a few commands off.
+      Step_Room : constant Length :=
+        (1.0 + Live_Scale_Slews.Default_Overshoot) * 1.002 * 100.0 * mm / s**2 * (0.001 * s)**2;
+      --  The largest change of the X step from one command to the next that X's acceleration limit of 100 mm/s^2
+      --  allows, with room for Live_Scale_Slews.Default_Overshoot and for the steps being a tick apart.
    begin
       T.Register;
 
@@ -1760,16 +1817,11 @@ package body Prunt.Step_Generator_Timing_Test is
       Run_Live_Scale_Move (0.5, 1.0, True, No_Live_Scale_Changes, No_Probes, Slow);
       Run_Live_Scale_Move (1.0, 0.5, True, No_Live_Scale_Changes, No_Probes, Thin);
       Run_Live_Scale_Move (0.5, 0.5, False, No_Live_Scale_Changes, No_Probes, Unscaled);
-      --  Three changes in quick succession during the cruise. The first slew runs to its end at command 5000 as if the
-      --  others had not been made, and the next one goes straight to the last value set, skipping 0.8.
+      --  Three changes in quick succession during the cruise. A pause from full speed takes about 640 commands here,
+      --  and each change is taken up as it comes, so the scale goes on to the last value set and settles there.
       Run_Live_Scale_Move
-        (1.0,
-         1.0,
-         True,
-         [(2_000, 0.5), (2_100, 0.8), (2_200, 0.3)],
-         [2_000 + Slew / 2, 2_000 + Slew - 10, 2_000 + Slew + Slew / 2, 2_000 + 2 * Slew + 100, 1_500],
-         Slowed);
-      Full_Step := Slowed.Steps (5);
+        (1.0, 1.0, True, [(2_000, 0.5), (2_100, 0.8), (2_200, 0.3)], [2_001, 3_500, 1_500], Slowed);
+      Full_Step := Slowed.Steps (3);
 
       for R of Live_Scale_Result_Array'[Plain, Slow, Thin, Unscaled, Slowed] loop
          T.Assert (not R.Timed_Out, "Timed out after" & R.Commands'Image & " commands");
@@ -1791,28 +1843,356 @@ package body Prunt.Step_Generator_Timing_Test is
          "A run that Block_Uses_Live_Scales excludes is not scaled");
 
       T.Assert
-        (abs (Slowed.Steps (1) - 0.75 * Full_Step) <= 5.0E-5 * mm,
-         "Halfway through the first slew the scale is halfway to 0.5, unmoved by the later changes; step"
-         & Dimensionless'Image (Slowed.Steps (1) / mm));
+        (abs (Slowed.Steps (1) - Full_Step) <= 1.0E-6 * mm,
+         "The scale starts to move smoothly from full speed; step" & Dimensionless'Image (Slowed.Steps (1) / mm));
       T.Assert
-        (abs (Slowed.Steps (2) - 0.5 * Full_Step) <= 1.0E-6 * mm,
-         "The first slew reaches 0.5 before anything else happens; step"
-         & Dimensionless'Image (Slowed.Steps (2) / mm));
+        (abs (Slowed.Steps (2) - 0.3 * Full_Step) <= 1.0E-9 * mm,
+         "The scale settles at the last value set; step" & Dimensionless'Image (Slowed.Steps (2) / mm));
       T.Assert
-        (abs (Slowed.Steps (3) - 0.4 * Full_Step) <= 5.0E-5 * mm,
-         "The second slew goes from 0.5 straight towards 0.3, the last value set, skipping 0.8; step"
-         & Dimensionless'Image (Slowed.Steps (3) / mm));
-      T.Assert
-        (abs (Slowed.Steps (4) - 0.3 * Full_Step) <= 1.0E-6 * mm,
-         "The scale settles at the last value set; step" & Dimensionless'Image (Slowed.Steps (4) / mm));
-      --  Each slew changes the scale by at most 0.5, and the smooth step's slope peaks at 5 over its 3000 commands,
-      --  so a step changes by at most 0.01 mm * 0.5 * 5 / 3000, about 8.3E-6 mm, from one command to the next.
-      T.Assert
-        (Slowed.Largest_Step_Change < 9.0E-6 * mm,
-         "Changes made in quick succession slew rather than jump; largest step change"
+        (Slowed.Largest_Step_Change > 0.0 * mm and then Slowed.Largest_Step_Change <= Step_Room,
+         "Changes made in quick succession move the scale within X's acceleration limit; largest step change"
          & Dimensionless'Image (Slowed.Largest_Step_Change / mm)
          & " mm");
    end Test_Live_Scales;
+
+   type Bounded_Slew_Result is record
+      Commands             : Natural := 0;
+      Final                : Position := [others => 0.0 * mm];
+      --  Where the last queued command put each axis.
+      Largest_Acceleration : Axial_Accelerations := [others => 0.0 * mm / s**2];
+      --  The largest second difference of each axis's commanded position over a tick squared.
+      Probe_Step           : Position_Offset := [others => 0.0 * mm];
+      --  How far each axis moved in the probed command.
+      Full_Step            : Position_Offset := [others => 0.0 * mm];
+      --  How far each axis moved in the command at which the scale was changed.
+      Timed_Out            : Boolean := False;
+   end record;
+
+   procedure Run_Bounded_Slew_Move
+     (Configured   : Motion_Planner.Kinematic_Parameters;
+      Maximum_Flow : Dimensionless;
+      End_Pos      : Position;
+      Feedrate     : Velocity;
+      Flow_Scale   : Dimensionless;
+      Change_At    : Positive;
+      Change_Feed  : Boolean;
+      New_Scale    : Dimensionless;
+      Probe_At     : Positive;
+      Result       : out Bounded_Slew_Result)
+   with Pre => Probe_At > Change_At;
+   --  Move from the origin to End_Pos at Feedrate, planned as the controller plans live-scaled motion for the
+   --  Configured limits and Maximum_Flow, with the live flow scale at Flow_Scale. Once Change_At commands have been
+   --  queued, set the live feedrate scale, if Change_Feed, or else the flow scale, to New_Scale.
+
+   procedure Run_Bounded_Slew_Move
+     (Configured   : Motion_Planner.Kinematic_Parameters;
+      Maximum_Flow : Dimensionless;
+      End_Pos      : Position;
+      Feedrate     : Velocity;
+      Flow_Scale   : Dimensionless;
+      Change_At    : Positive;
+      Change_Feed  : Boolean;
+      New_Scale    : Dimensionless;
+      Probe_At     : Positive;
+      Result       : out Bounded_Slew_Result)
+   is
+      type Motor_Name is (X_Motor, E_Motor);
+      type Motor_Position is array (Motor_Name) of Dimensionless;
+      type Motor_Position_Map is array (Axis_Name, Motor_Name) of Curvature;
+      type Motor_Delta_Limits is array (Motor_Name) of Dimensionless;
+
+      Tick : constant Time := 0.001 * s;
+
+      package Planner is new
+        Motion_Planner.Planner
+          (Motor_Name                        => Motor_Name,
+           Motor_Position_Map                => Motor_Position_Map,
+           Motor_Delta_Limits                => Motor_Delta_Limits,
+           Maximum_Deltas_Per_Command        => [others => 1.0],
+           Flush_Resetting_Data_Type         => Boolean,
+           Flush_Resetting_Data_Type_Default => False,
+           Corner_Extra_Data_Type            => Boolean,
+           Home_Move_Minimum_Coast_Time      => 0.005 * s,
+           Home_Move_Maximum_Tail_Time       => 1.0 * s,
+           Interpolation_Time                => Tick,
+           Max_Corners                       => 10,
+           Max_Corners_Extra_Data_Count      => 10,
+           Max_Corners_Extra_Data_Storage    => 1_024,
+           Input_Queue_Length                => 10,
+           Allow_Blended_Entry               => Block_Allows_Blended_Entry);
+
+      package Pause_Planner is new
+        Motion_Planner.Planner
+          (Motor_Name                        => Motor_Name,
+           Motor_Position_Map                => Motor_Position_Map,
+           Motor_Delta_Limits                => Motor_Delta_Limits,
+           Maximum_Deltas_Per_Command        => [others => 1.0],
+           Flush_Resetting_Data_Type         => Boolean,
+           Flush_Resetting_Data_Type_Default => False,
+           Corner_Extra_Data_Type            => Boolean,
+           Home_Move_Minimum_Coast_Time      => 0.005 * s,
+           Home_Move_Maximum_Tail_Time       => 1.0 * s,
+           Interpolation_Time                => Tick,
+           Max_Corners                       => 10,
+           Max_Corners_Extra_Data_Count      => 10,
+           Max_Corners_Extra_Data_Storage    => 1_024,
+           Input_Queue_Length                => 10,
+           Allow_Blended_Entry               => Block_Allows_Blended_Entry);
+
+      Last_Pos    : Position := [others => 0.0 * mm];
+      Before_Last : Position := [others => 0.0 * mm];
+      Set_Scale   : access procedure (Scale : Dimensionless);
+
+      protected Completion is
+         procedure Finish;
+         entry Wait;
+      private
+         Done : Boolean := False;
+      end Completion;
+
+      protected body Completion is
+         procedure Finish is
+         begin
+            Done := True;
+         end Finish;
+
+         entry Wait when Done is
+         begin
+            null;
+         end Wait;
+      end Completion;
+
+      function Affects_Axis (Transform : Boolean; Motor : Motor_Name; Axis : Axis_Name) return Boolean is
+         pragma Unreferenced (Transform);
+      begin
+         return (Motor = X_Motor and then Axis = X_Axis) or else (Motor = E_Motor and then Axis = E_Axis);
+      end Affects_Axis;
+
+      procedure Enqueue_Command
+        (Pos             : Position;
+         Motor_Pos       : Motor_Position;
+         Index           : Command_Index;
+         Safe_Stop_After : Boolean;
+         Vel_Ratio       : Dimensionless)
+      is
+         pragma Unreferenced (Motor_Pos, Index, Safe_Stop_After, Vel_Ratio);
+      begin
+         Result.Commands := @ + 1;
+         for Axis in Axis_Name loop
+            Result.Largest_Acceleration (Axis) :=
+              Acceleration'Max
+                (Result.Largest_Acceleration (Axis),
+                 abs (Pos (Axis) - 2.0 * Last_Pos (Axis) + Before_Last (Axis)) / Tick**2);
+         end loop;
+         if Result.Commands = Change_At then
+            Result.Full_Step := Pos - Last_Pos;
+            Set_Scale.all (New_Scale);
+         elsif Result.Commands = Probe_At then
+            Result.Probe_Step := Pos - Last_Pos;
+         end if;
+
+         Before_Last := Last_Pos;
+         Last_Pos := Pos;
+      end Enqueue_Command;
+
+      function Extrusion_Is_Allowed return Boolean
+      is (True);
+
+      procedure Finish_Block (Data : Boolean; Pos : Position; Motor_Pos : Motor_Position; Index : Command_Index) is
+         pragma Unreferenced (Data, Pos, Motor_Pos, Index);
+      begin
+         Completion.Finish;
+      end Finish_Block;
+
+      procedure Finish_Pause_Block (Data : Boolean; Pos : Position; Motor_Pos : Motor_Position; Index : Command_Index)
+      is null;
+
+      procedure Handle_Pause (Pos : Position; Index : Command_Index) is null;
+      procedure Handle_Resume (Pos : Position; Index : Command_Index) is null;
+
+      function Is_Pause_Plan_Done (Data : Boolean) return Boolean
+      is (Data);
+
+      function Live_Scales (Data : Boolean with Unreferenced) return Boolean
+      is (True);
+
+      function Flow_Room return Dimensionless
+      is (Maximum_Flow);
+
+      function Pin_Motor (Data, Transform : Boolean; Motor : Motor_Name) return Boolean is
+         pragma Unreferenced (Data, Transform, Motor);
+      begin
+         return False;
+      end Pin_Motor;
+
+      procedure Setup_Loop_Move (Data : Boolean; Repeated_Step : Length) is null;
+      procedure Check_Loop_Move (Data : Boolean; Repeated_Step : Length) is null;
+      procedure Start_Block (Data : Boolean; Index : Command_Index) is null;
+      procedure Start_Corner (Index : Command_Index; Data : Boolean) is null;
+
+      function To_Motor (Pos : Position; Transform : Boolean) return Motor_Position is
+         pragma Unreferenced (Transform);
+      begin
+         return [X_Motor => Pos (X_Axis) / mm, E_Motor => Pos (E_Axis) / mm];
+      end To_Motor;
+
+      procedure Wait_Until_Idle (Index : Command_Index) is null;
+
+      package Stepgen is new
+        Step_Generator
+          (Planner                      => Planner,
+           Pause_Planner                => Pause_Planner,
+           Motor_Name                   => Motor_Name,
+           Motor_Position               => Motor_Position,
+           Kinematic_Transform          => Boolean,
+           Setup_Loop_Move              => Setup_Loop_Move,
+           Check_Loop_Move              => Check_Loop_Move,
+           Pin_Motor_To_Block_Start     => Pin_Motor,
+           Block_Uses_Live_Scales       => Live_Scales,
+           Maximum_Live_Flow_Scale      => Flow_Room,
+           Transform_To_Motor_Position  => To_Motor,
+           Transform_Motor_Affects_Axis => Affects_Axis,
+           Motor_Delta_Limits           => Motor_Delta_Limits,
+           Maximum_Deltas_Per_Command   => [others => 1.0],
+           Start_Planner_Block          => Start_Block,
+           Start_Pause_Planner_Block    => Start_Block,
+           Enqueue_Command              => Enqueue_Command,
+           Extrusion_Is_Allowed         => Extrusion_Is_Allowed,
+           Start_Corner                 => Start_Corner,
+           Start_Pause_Corner           => Start_Corner,
+           Finish_Planner_Block         => Finish_Block,
+           Finish_Pause_Planner_Block   => Finish_Pause_Block,
+           Is_Pause_Plan_Done           => Is_Pause_Plan_Done,
+           Handle_Pause                 => Handle_Pause,
+           Handle_Resume                => Handle_Resume,
+           Cancellation_Is_Active       => Not_Cancelling,
+           Wait_Until_Idle              => Wait_Until_Idle,
+           Interpolation_Time           => Tick,
+           Runner_CPU                   => System.Multiprocessors.Not_A_Specific_CPU);
+
+      Motor_Map : constant Motor_Position_Map :=
+        [for Axis in Axis_Name =>
+           [X_Motor => (if Axis = X_Axis then 1.0 / mm else 0.0 / mm),
+            E_Motor => (if Axis = E_Axis then 1.0 / mm else 0.0 / mm)]];
+   begin
+      Result := (others => <>);
+      Set_Scale :=
+        (if Change_Feed then Stepgen.Set_Live_Feedrate_Scale'Access else Stepgen.Set_Live_Flow_Scale'Access);
+      Stepgen.Set_Live_Feedrate_Scale (1.0);
+      Stepgen.Set_Live_Flow_Scale (Flow_Scale);
+      Planner.Runner.Setup (Configured, Motor_Map);
+      Pause_Planner.Runner.Setup (Configured, Motor_Map);
+      Planner.Enqueue_Move (End_Pos, Feedrate, Ignore_Bounds => True);
+      Planner.Enqueue_Flush (False);
+      Stepgen.Runner.Setup (False, [others => 0.0 * mm], True);
+      select
+         Completion.Wait;
+      or
+         delay 120.0;
+         Result.Timed_Out := True;
+      end select;
+
+      Stepgen.Reset;
+      Planner.Reset;
+      Pause_Planner.Reset;
+      abort Stepgen.Runner, Planner.Runner, Pause_Planner.Runner;
+
+      Result.Final := Last_Pos;
+   end Run_Bounded_Slew_Move;
+
+   procedure Test_Live_Scale_Slews_Keep_To_Limits (T : in out Trendy_Test.Operation'Class) is
+      Weak_E : constant Motion_Planner.Kinematic_Parameters :=
+        (Tangential_Velocity_Max  => 10.0 * mm / s,
+         Axial_Velocity_Maxes     => [E_Axis => 13.0 * mm / s, others => 10.0 * mm / s],
+         Axial_Acceleration_Maxes => [E_Axis => 10.0 * mm / s**2, others => 100.0 * mm / s**2],
+         Axial_Jerk_Maxes         => [E_Axis => 1_000.0 * mm / s**3, others => 10_000.0 * mm / s**3],
+         Axial_Snap_Maxes         => [E_Axis => 1.0E6 * mm / s**4, others => 1.0E7 * mm / s**4],
+         Axial_Crackle_Maxes      => [E_Axis => 1.0E10 * mm / s**5, others => 1.0E11 * mm / s**5],
+         others                   => <>);
+      --  The extruder of the review that this was found in, planned at these limits, which 130 % flow takes E 1.3 times
+      --  over. A flow change from 10 % to 130 % over 3 s, at a constant 10 mm/s, added 20 mm/s**2 at its middle. The
+      --  Kinematics module would reject these limits, as the change takes about 12 s and a pause about 8 s, but the
+      --  step generator keeps to them all the same.
+      Weak_X : constant Motion_Planner.Kinematic_Parameters :=
+        (Tangential_Velocity_Max  => 10.0 * mm / s,
+         Axial_Velocity_Maxes     => [others => 10.0 * mm / s],
+         Axial_Acceleration_Maxes => [others => 2.0 * mm / s**2],
+         Axial_Jerk_Maxes         => [others => 200.0 * mm / s**3],
+         Axial_Snap_Maxes         => [others => 2.0E5 * mm / s**4],
+         Axial_Crackle_Maxes      => [others => 2.0E9 * mm / s**5],
+         others                   => <>);
+      --  An axis that takes 5 s to reach its top speed, which the Kinematics module would also reject. A feedrate
+      --  change from 100 % to 50 % over 3 s, at 10 mm/s, added about 8 mm/s**2 at its middle.
+      Room   : constant := (1.0 + Live_Scale_Slews.Default_Overshoot) * 1.000_1;
+      --  For the overshoot, and the commanded positions being samples, a tick apart, of the motion that the bounds
+      --  are for.
+      Flow   : Bounded_Slew_Result;
+      Slowed : Bounded_Slew_Result;
+   begin
+      T.Register;
+
+      Run_Bounded_Slew_Move
+        (Configured   => Weak_E,
+         Maximum_Flow => 1.3,
+         End_Pos      => [E_Axis => 400.0 * mm, others => 0.0 * mm],
+         Feedrate     => 10.0 * mm / s,
+         Flow_Scale   => 0.1,
+         Change_At    => 3_000,
+         Change_Feed  => False,
+         New_Scale    => 1.3,
+         Probe_At     => 6_000,
+         Result       => Flow);
+      Run_Bounded_Slew_Move
+        (Configured   => Weak_X,
+         Maximum_Flow => 1.3,
+         End_Pos      => [X_Axis => 300.0 * mm, others => 0.0 * mm],
+         Feedrate     => 10.0 * mm / s,
+         Flow_Scale   => 1.0,
+         Change_At    => 6_000,
+         Change_Feed  => True,
+         New_Scale    => 0.5,
+         Probe_At     => 9_000,
+         Result       => Slowed);
+
+      T.Assert (not Flow.Timed_Out and then not Slowed.Timed_Out, "Both moves finish");
+
+      T.Assert
+        (Flow.Largest_Acceleration (E_Axis) <= Room * 1.3 * Weak_E.Axial_Acceleration_Maxes (E_Axis),
+         "A flow change from 10 % to 130 % keeps E within 130 % of its acceleration limit; largest"
+         & Dimensionless'Image (Flow.Largest_Acceleration (E_Axis) / (mm / s**2))
+         & " mm/s**2");
+      --  E is planned at its limits, so at 130 % flow the stop decelerates E at 130 % of its limit.
+      T.Assert
+        (Flow.Largest_Acceleration (E_Axis) >= 0.99 * 1.3 * Weak_E.Axial_Acceleration_Maxes (E_Axis),
+         "The flow reaches 130 % before the stop, which then decelerates E at 130 % of its limit; largest"
+         & Dimensionless'Image (Flow.Largest_Acceleration (E_Axis) / (mm / s**2))
+         & " mm/s**2");
+      --  The extruder takes 1.3 s to reach its top speed, so the change takes about 12 s. A 3 s change would have
+      --  reached 13 times the step at 10 % flow by then.
+      T.Assert
+        (Flow.Probe_Step (E_Axis) < 12.9 * Flow.Full_Step (E_Axis),
+         "The flow change takes longer than 3 s on this extruder; three seconds in, E moves"
+         & Dimensionless'Image (Flow.Probe_Step (E_Axis) / Flow.Full_Step (E_Axis))
+         & " times as far a command as at 10 %");
+      --  About 25 mm of E at 10 %, 119 mm over the change, at about 105 % on average, and the last 256 mm at 130 %:
+      --  about 460 mm.
+      T.Assert
+        (Flow.Final (E_Axis) > 440.0 * mm and then Flow.Final (E_Axis) < 490.0 * mm,
+         "The flow change finishes well before the move ends; E ended at"
+         & Dimensionless'Image (Flow.Final (E_Axis) / mm));
+
+      T.Assert
+        (Slowed.Largest_Acceleration (X_Axis) <= Room * Weak_X.Axial_Acceleration_Maxes (X_Axis),
+         "A feedrate change from 100 % to 50 % keeps X within its acceleration limit; largest"
+         & Dimensionless'Image (Slowed.Largest_Acceleration (X_Axis) / (mm / s**2))
+         & " mm/s**2");
+      T.Assert
+        (Slowed.Probe_Step (X_Axis) > 0.9 * Slowed.Full_Step (X_Axis),
+         "The feedrate change takes longer than 3 s on this axis; three seconds in, X moves"
+         & Dimensionless'Image (Slowed.Probe_Step (X_Axis) / Slowed.Full_Step (X_Axis))
+         & " times as far a command as before it");
+      T.Assert (abs (Slowed.Final (X_Axis) - 300.0 * mm) <= 1.0E-9 * mm, "The slowed move still ends at X 300 mm");
+   end Test_Live_Scale_Slews_Keep_To_Limits;
 
    procedure Test_Lowered_Homing_Speed (T : in out Trendy_Test.Operation'Class) is
    begin
@@ -2148,10 +2528,12 @@ package body Prunt.Step_Generator_Timing_Test is
         Test_Shaped_Dwell_Ending_On_A_Tick'Access,
         Test_Dwell_Ending_On_A_Tick_Before_A_Move'Access,
         Test_Pause_During_Resume_Slew'Access,
+        Test_Pause_Late_In_Resume_Slew'Access,
         Test_Reset_During_Resume_Slew'Access,
         Test_Pause_Waits_For_Pinned_Block'Access,
         Test_Halt_Stops_Pinned_Block'Access,
         Test_Live_Scales'Access,
+        Test_Live_Scale_Slews_Keep_To_Limits'Access,
         Test_Lowered_Homing_Speed'Access]);
 
 end Prunt.Step_Generator_Timing_Test;

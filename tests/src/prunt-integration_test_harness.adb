@@ -1124,6 +1124,10 @@ package body Prunt.Integration_Test_Harness is
         (Result, "Kinematics", ["Kinematics", "Axial_Velocity_Limits", "Z_AXIS"], Create (Long_Float'(25.0)));
       Add_Override
         (Result, "Kinematics", ["Kinematics", "Axial_Velocity_Limits", "E_AXIS"], Create (Long_Float'(80.0)));
+      --  E reaches 80 mm/s in 0.4 s, so that changing the live flow scale over its whole range takes under 5 s, which
+      --  the Kinematics module requires.
+      Add_Override
+        (Result, "Kinematics", ["Kinematics", "Axial_Acceleration_Limits", "E_AXIS"], Create (Long_Float'(200.0)));
       for Axis of Axes loop
          Add_Override
            (Result,

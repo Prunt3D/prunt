@@ -64,6 +64,7 @@ with Prunt.Command_Line_Arguments.Test;
 with Prunt.Dummy_Allocator.Test;
 with Prunt.Exception_Occurrence_Holders.Test;
 with Prunt.Executed_Position_Rings_Test;
+with Prunt.Live_Scale_Slews.Test;
 with Prunt.Gcode_Arguments.Test;
 with Prunt.Gcode_Queues.Test;
 with Prunt.Idle_Scheduling.Test;
@@ -345,6 +346,8 @@ procedure Tests is
    is ((others => <>));
    function Status_Reporter_Paused return Boolean
    is (False);
+   function Status_Reporter_Pause_Waits return Boolean
+   is (False);
    function Status_Reporter_Live_Scale return Prunt.Dimensionless
    is (1.0);
    function Status_Reporter_Axis_Is_Homed (Axis : Prunt.Axis_Name) return Boolean
@@ -356,6 +359,7 @@ procedure Tests is
         Get_Line                => Status_Reporter_Line,
         Get_Print_Time_Estimate => Status_Reporter_Print_Time_Estimate,
         Stepgen_Paused          => Status_Reporter_Paused,
+        Stepgen_Pause_Waits     => Status_Reporter_Pause_Waits,
         Live_Feedrate_Scale     => Status_Reporter_Live_Scale,
         Live_Flow_Scale         => Status_Reporter_Live_Scale,
         Maximum_Live_Flow_Scale => Status_Reporter_Live_Scale,
@@ -690,6 +694,7 @@ begin
    Trendy_Test.Register (Prunt.Motion_Planner.Test.All_Tests);
    Trendy_Test.Register (Prunt.Motion_Planner.Block_Ring_Test.All_Tests);
    Trendy_Test.Register (Prunt.Executed_Position_Rings_Test.All_Tests);
+   Trendy_Test.Register (Prunt.Live_Scale_Slews.Test.All_Tests);
    Trendy_Test.Register (Prunt.Step_Generator_Restart_Test.All_Tests);
    Trendy_Test.Register (Prunt.Step_Generator_Shaping_Test.All_Tests);
    Trendy_Test.Register (Prunt.Step_Generator_Timing_Test.All_Tests);

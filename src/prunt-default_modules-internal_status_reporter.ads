@@ -35,6 +35,8 @@ generic
    with function Get_Line return File_Line_Count;
    with function Get_Print_Time_Estimate return Print_Time_Estimates.Print_Time_Estimate;
    with function Stepgen_Paused return Boolean;
+   with function Stepgen_Pause_Waits return Boolean;
+   --  True while a pause requested during a resume waits for the resume to end.
    with function Live_Feedrate_Scale return Dimensionless;
    with function Live_Flow_Scale return Dimensionless;
    with function Maximum_Live_Flow_Scale return Dimensionless;

@@ -371,17 +371,19 @@ package body Prunt.Default_Modules.Kinematics.Test is
    procedure Test_Report_Slow_Limits (T : in out Trendy_Test.Operation'Class) is
       use type Config.Config_Data_Paths.Vector;
 
-      Params : Motion_Planner.Kinematic_Parameters := Fast_Parameters;
+      Settings : constant Live_Scale_Settings := (Maximum_Flow_Scale => 1.3, others => <>);
+      --  The defaults of the configuration: an overshoot of 1 % and at most 5 s.
+      Params   : Motion_Planner.Kinematic_Parameters := Fast_Parameters;
    begin
       T.Register (Parallelize => False);
 
       Reported_Count := 0;
-      Report_Slow_Limits (Params, Collect_Config_Error'Access);
+      Report_Slow_Limits (Params, Settings, Collect_Config_Error'Access);
       T.Assert (Reported_Count = 0, "A configuration without slow limits has no such error");
 
       Params.Axial_Snap_Maxes (Z_Axis) := 0.001 * mm / s**4;
       Reported_Count := 0;
-      Report_Slow_Limits (Params, Collect_Config_Error'Access);
+      Report_Slow_Limits (Params, Settings, Collect_Config_Error'Access);
       T.Assert
         (Reported_Count = 1
          and then Reported_Path.Path = Config.Config_Data_Paths.Vector'["Kinematics", "Axial_Snap_Limits", "Z_AXIS"]
@@ -394,11 +396,74 @@ package body Prunt.Default_Modules.Kinematics.Test is
       Params := Fast_Parameters;
       Params.Tangential_Jerk_Max := 0.1 * mm / s**3;
       Reported_Count := 0;
-      Report_Slow_Limits (Params, Collect_Config_Error'Access);
+      Report_Slow_Limits (Params, Settings, Collect_Config_Error'Access);
       T.Assert
         (Reported_Count = 1
          and then Reported_Path.Path = Config.Config_Data_Paths.Vector'["Kinematics", "Maximum_Tangential_Jerk"],
          "A slow tangential limit is reported at the tangential setting");
+
+      --  Y takes 10 s to reach 300 mm/s at 30 mm/s^2, which is not slow, but pausing from full speed then takes about
+      --  30 s.
+      Params := Fast_Parameters;
+      Params.Axial_Acceleration_Maxes (Y_Axis) := 30.0 * mm / s**2;
+      Reported_Count := 0;
+      Report_Slow_Limits (Params, Settings, Collect_Config_Error'Access);
+      T.Assert
+        (Reported_Count = 1
+         and then Reported_Path.Path
+                  = Config.Config_Data_Paths.Vector'["Kinematics", "Axial_Acceleration_Limits", "Y_AXIS"]
+         and then VSS.Strings.Conversions.To_UTF_8_String (Reported_Message) (1 .. 23) = "Pausing from full speed",
+         "Limits that make pausing take more than 5 s are reported at the slowest axis's acceleration limit: "
+         & VSS.Strings.Conversions.To_UTF_8_String (Reported_Message));
+      T.Assert
+        (Ada.Strings.Fixed.Index
+           (VSS.Strings.Conversions.To_UTF_8_String (Reported_Message),
+            "a Maximum Pause Overshoot of 1 %, more than the Maximum Pause Time of 5 seconds")
+         /= 0,
+         "The message gives the overshoot and the time that the limits are checked with: "
+         & VSS.Strings.Conversions.To_UTF_8_String (Reported_Message));
+
+      --  E takes 0.6 s to reach its top speed: with its half share of the overshoot, a pause takes about 3.6 s, but a
+      --  change of the flow scale over its whole range about 5.6 s.
+      Params := Fast_Parameters;
+      Params.Axial_Acceleration_Maxes (E_Axis) := 500.0 * mm / s**2;
+      Reported_Count := 0;
+      Report_Slow_Limits (Params, Settings, Collect_Config_Error'Access);
+      T.Assert
+        (Reported_Count = 1
+         and then Reported_Path.Path
+                  = Config.Config_Data_Paths.Vector'["Kinematics", "Axial_Acceleration_Limits", "E_AXIS"]
+         and then VSS.Strings.Conversions.To_UTF_8_String (Reported_Message) (1 .. 31)
+                  = "Changing the live flow scale ov",
+         "Limits that make a flow change take more than 5 s are reported at E's acceleration limit: "
+         & VSS.Strings.Conversions.To_UTF_8_String (Reported_Message));
+
+      --  The same limits pass with more time or more overshoot, the flow change then taking about 2.9 s.
+      Reported_Count := 0;
+      Report_Slow_Limits (Params, (Settings with delta Maximum_Time => 6.0 * s), Collect_Config_Error'Access);
+      T.Assert (Reported_Count = 0, "A longer Maximum_Pause_Time allows a slower flow change");
+      Reported_Count := 0;
+      Report_Slow_Limits (Params, (Settings with delta Overshoot => 0.1), Collect_Config_Error'Access);
+      T.Assert (Reported_Count = 0, "A larger Maximum_Pause_Overshoot makes the flow change faster");
+
+      --  Less overshoot and a shorter time reject limits that the defaults allow: X and Y take 0.3 s to reach their
+      --  top speed at 1000 mm/s^2, so pausing takes about 0.9 s, and 1.3 s with the least overshoot. E takes 0.01 s,
+      --  so that its flow changes stay quick.
+      Params := Fast_Parameters;
+      Params.Axial_Acceleration_Maxes (X_Axis) := 1_000.0 * mm / s**2;
+      Params.Axial_Acceleration_Maxes (Y_Axis) := 1_000.0 * mm / s**2;
+      Params.Axial_Velocity_Maxes (E_Axis) := 30.0 * mm / s;
+      Reported_Count := 0;
+      Report_Slow_Limits (Params, Settings, Collect_Config_Error'Access);
+      T.Assert (Reported_Count = 0, "Pausing in under a second is allowed by default");
+      Reported_Count := 0;
+      Report_Slow_Limits
+        (Params, (Settings with delta Maximum_Time => 1.0 * s, Overshoot => 0.001), Collect_Config_Error'Access);
+      T.Assert
+        (Reported_Count = 1
+         and then VSS.Strings.Conversions.To_UTF_8_String (Reported_Message) (1 .. 23) = "Pausing from full speed",
+         "The least overshoot and the shortest time reject pausing in 1.3 s: "
+         & VSS.Strings.Conversions.To_UTF_8_String (Reported_Message));
    end Test_Report_Slow_Limits;
 
    --  A planner which holds parameters and caps, and counts the changes which the commands make to them.
@@ -555,6 +620,8 @@ package body Prunt.Default_Modules.Kinematics.Test is
       procedure Feedrate_Too_Low;
       procedure Feedrate_Too_High_For_Cap;
       procedure Feedrate_Too_High_For_Configuration;
+      procedure Feedrate_Pause_Too_Slow;
+      procedure Acceleration_Pause_Too_Slow;
       procedure Acceleration_Too_Low;
       procedure Jerk_Too_Low;
       procedure Snap_Too_Low;
@@ -625,6 +692,17 @@ package body Prunt.Default_Modules.Kinematics.Test is
       begin
          Set_Max_Feedrate (Instance, Self_Ref, Planner, X => Given (10.0), Y => None, Z => None, E => None);
       end Feedrate_Too_High_For_Configuration;
+
+      procedure Feedrate_Pause_Too_Slow is
+      begin
+         Set_Max_Feedrate (Instance, Self_Ref, Planner, X => Given (20_000.0), Y => None, Z => None, E => None);
+      end Feedrate_Pause_Too_Slow;
+
+      procedure Acceleration_Pause_Too_Slow is
+      begin
+         Set_Dynamic_Kinematic_Limits
+           (Instance, Self_Ref, Planner, "Prunt", A => Given (30.0), J => None, S => None, C => None);
+      end Acceleration_Pause_Too_Slow;
 
       procedure Acceleration_Too_Low is
       begin
@@ -738,14 +816,22 @@ package body Prunt.Default_Modules.Kinematics.Test is
       Cap_Changes := 0;
       Planner_Caps := Motion_Planner.No_Motion_Limits;
 
-      --  M203: 3000 mm/s^2 reaches 90000 mm/s in 30 s. The tangential velocity limit is disabled so that the axis's
-      --  own limit is its top speed.
+      --  M203: 3000 mm/s^2 reaches 2000 mm/s in 0.67 s, so pausing from full speed takes about 2 s. The tangential
+      --  velocity limit is disabled so that the axis's own limit is its top speed.
       Planner_Params := Fast_Parameters;
       Planner_Params.Tangential_Velocity_Max := 1.0E100 * mm / s;
-      Set_Max_Feedrate (Instance, Self_Ref, Planner, X => Given (90_000.0), Y => None, Z => None, E => None);
+      Set_Max_Feedrate (Instance, Self_Ref, Planner, X => Given (2_000.0), Y => None, Z => None, E => None);
       T.Assert
-        (Parameter_Changes = 1 and then Planner_Params.Axial_Velocity_Maxes (X_Axis) = 90_000.0 * mm / s,
-         "M203 accepts a feedrate which the axis reaches in 30 s");
+        (Parameter_Changes = 1 and then Planner_Params.Axial_Velocity_Maxes (X_Axis) = 2_000.0 * mm / s,
+         "M203 accepts a feedrate which the axis can pause from in under 5 s");
+
+      --  20000 mm/s takes 6.7 s to reach, which is not slow, but pausing from it would take about 20 s.
+      Planner_Params := Fast_Parameters;
+      Planner_Params.Tangential_Velocity_Max := 1.0E100 * mm / s;
+      Expect_Rejection
+        ("M203 with a feedrate which pausing from takes more than 5 s",
+         Feedrate_Pause_Too_Slow'Access,
+         Diagnostic => "Pausing from full speed");
 
       --  On a linear delta the controller lowers the planner's tangential velocity limit to what the motors allow,
       --  but loading the configuration checks the configured one, 10 mm/s here, so M203 does as well. Otherwise M500
@@ -777,15 +863,16 @@ package body Prunt.Default_Modules.Kinematics.Test is
          end loop;
       end loop;
 
-      --  M205 sets the limit of every axis.
+      --  M205 sets the limit of every axis. At 1000 mm/s^2 the axes reach 300 mm/s in 0.3 s, so pausing from full
+      --  speed, and changing the live flow over its whole range, take under 3 s.
       Planner_Params := Fast_Parameters;
       Set_Dynamic_Kinematic_Limits
-        (Instance, Self_Ref, Planner, "Prunt", A => Given (10.0), J => Given (1.0E24), S => None, C => None);
+        (Instance, Self_Ref, Planner, "Prunt", A => Given (1_000.0), J => Given (1.0E24), S => None, C => None);
       T.Assert
         (Parameter_Changes = 2
-         and then Planner_Params.Axial_Acceleration_Maxes (Z_Axis) = 10.0 * mm / s**2
+         and then Planner_Params.Axial_Acceleration_Maxes (Z_Axis) = 1_000.0 * mm / s**2
          and then Planner_Params.Axial_Jerk_Maxes (E_Axis) = 1.0E24 * mm / s**3,
-         "M205 accepts a limit of a thirtieth of the speed, and gives the planner a limit of 1E24 as it is");
+         "M205 accepts a limit which leaves pausing quick enough, and gives the planner a limit of 1E24 as it is");
 
       --  A limit above 1E24 behaves as 1E24: that is what the planner gets, while the configuration keeps the value
       --  as it was given.
@@ -797,24 +884,28 @@ package body Prunt.Default_Modules.Kinematics.Test is
          "Prunt",
          A => Given (1.0E100),
          J => Given (1.0E24),
-         S => Given (12_345.678),
+         S => Given (123_456_789.0),
          C => Given (1.0E25));
       T.Assert
         (Parameter_Changes = 3
          and then (for all Axis in Axis_Name =>
                      Planner_Params.Axial_Acceleration_Maxes (Axis) = 1.0E24 * mm / s**2
                      and then Planner_Params.Axial_Jerk_Maxes (Axis) = 1.0E24 * mm / s**3
-                     and then Planner_Params.Axial_Snap_Maxes (Axis) = 12_345.678 * mm / s**4
+                     and then Planner_Params.Axial_Snap_Maxes (Axis) = 123_456_789.0 * mm / s**4
                      and then Planner_Params.Axial_Crackle_Maxes (Axis) = 1.0E24 * mm / s**5),
          "M205 gives the planner 1E24 for a limit above it and every other limit unchanged");
       T.Assert
         (Queued_Updates.Has_Axial_Acceleration_Limit (X_Axis)
          and then Queued_Updates.Axial_Acceleration_Limits (X_Axis) = 1.0E100 * mm / s**2
-         and then Queued_Updates.Axial_Snap_Limits (Y_Axis) = 12_345.678 * mm / s**4
+         and then Queued_Updates.Axial_Snap_Limits (Y_Axis) = 123_456_789.0 * mm / s**4
          and then Queued_Updates.Axial_Crackle_Limits (E_Axis) = 1.0E25 * mm / s**5,
          "M205 leaves the limit as it was given for the configuration to store");
       Planner_Params := Fast_Parameters;
       Expect_Rejection ("M205 with a slow acceleration limit", Acceleration_Too_Low'Access);
+      Expect_Rejection
+        ("M205 with an acceleration limit which makes pausing take more than 5 s",
+         Acceleration_Pause_Too_Slow'Access,
+         Diagnostic => "Pausing from full speed");
       Expect_Rejection ("M205 with a slow jerk limit", Jerk_Too_Low'Access);
       Expect_Rejection ("M205 with a slow snap limit", Snap_Too_Low'Access);
       Expect_Rejection ("M205 with a slow crackle limit", Crackle_Too_Low'Access);
