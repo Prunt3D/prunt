@@ -40,49 +40,14 @@ generic
    --  for one.
 package Prunt.Default_Modules.Motion is
 
-   type Module is new My_Modules.Module with null record;
-
-   overriding
-   function Config_Schema (This : Module) return Config.Versioned_Config_Schema'Class;
-   --  Return the configuration schema.
-
-   overriding
-   function Gcode_Commands (This : Module) return Gcode_Command_Vectors.Vector;
-   --  Return the supported G-code commands.
-
    type Module_Instance (<>) is synchronized
      new My_Modules.Module_Instance
      and Pause_Handler
      and Planner_State_Handler
      and Config_Save_Preparer
      and Cancellation_Handler
-     and Estimation_State_Handler with private;
-
-   overriding
-   procedure Finalize (This : in out Module_Instance) is null;
-
-   overriding
-   function Initialize
-     (This                : Module;
-      Config_Data         : Config.Config_Data;
-      Report_Config_Error : access procedure (Path : Config.Config_Path; Message : Virtual_String);
-      Status_Emitter      : Status_Manager.Status_Emitter;
-      Get_Other_Instance  : access function (Tag : Ada.Tags.Tag) return My_Modules.Module_Instance_Shared_Pointers.Ref)
-      return My_Modules.Module_Instance'Class;
-   --  Create a module instance.
-
-   overriding
-   function Status_Schema (This : Module) return Status_Manager.Status_Group_Maps.Map;
-   --  Return the status schema.
-
-   overriding
-   procedure Gcode_Dispatch
-     (This               : Module_Instance;
-      Self_Ref           : My_Modules.Module_Instance_Shared_Pointers.Ref;
-      Args               : in out Gcode_Arguments.Arguments;
-      Planner            : Planner_Interface'Class;
-      Command_Identifier : Gcode_Command_Identifier);
-   --  Dispatch a G-code command.
+     and Estimation_State_Handler with private
+   with Annotate => (Prunt_Config, Module_Instance);
 
    procedure Jog
      (Self_Ref : My_Modules.Module_Instance_Shared_Pointers.Ref;
@@ -393,14 +358,90 @@ private
    end record
    with Annotate => (Prunt_Config, Root_User_Config);
 
-   function Build_Schema return Config.Config_Property_Maps.Map;
-   --  Build the configuration schema.
+   function Create
+     (Parsed_Config       : User_Config;
+      Config_Data         : Config.Config_Data;
+      Report_Config_Error : access procedure (Path : Config.Config_Path; Message : Virtual_String);
+      Status_Emitter      : Status_Manager.Status_Emitter;
+      Get_Other_Instance  : access function (Tag : Ada.Tags.Tag) return My_Modules.Module_Instance_Shared_Pointers.Ref)
+      return My_Modules.Module_Instance'Class
+   with Annotate => (Prunt_Config, Module_Constructor);
+   --  Create an instance with Parsed_Config after reporting park settings that do not fit the workspace or the
+   --  extrusion limits, and register Config_Data for saving.
 
-   function Config_Data_To_User_Config (Data : Config.Config_Data) return User_Config;
-   --  Convert validated configuration data.
+   type Status_G92_Offset is array (Axis_Name) of Dimensionless;
 
-   procedure User_Config_To_Config_Data (Data : in out Config.Config_Data; Config : User_Config);
-   --  Store the configuration in Data.
+   type Status_Modal_State is record
+      Units : Virtual_String;
+      --  Current G20/G21 motion input unit mode.
+
+      Positioning : Virtual_String;
+      --  Current G90/G91 XYZ positioning mode.
+
+      E_Positioning : Virtual_String;
+      --  Current E-axis positioning mode.
+   end record;
+
+   type Status_Feedrate is record
+      Stored_Feedrate : Dimensionless with Annotate => (Prunt_Config, Unit, "mm/s");
+      --  Feedrate used by G1 moves without an F parameter.
+
+      Feedrate_Scale : Dimensionless with Annotate => (Prunt_Config, Unit, "×");
+      --  Scale applied to newly planned feedrates by M220.
+
+      Backup_Feedrate_Scale : Dimensionless with Annotate => (Prunt_Config, Unit, "×");
+      --  Feedrate scale saved by M220 B.
+
+      Effective_Feedrate : Dimensionless with Annotate => (Prunt_Config, Unit, "mm/s");
+      --  Stored feedrate after applying the feedrate scale.
+   end record;
+
+   type Status_Flow is record
+      Flow_Scale : Dimensionless with Annotate => (Prunt_Config, Unit, "×");
+      --  Scale applied to newly planned E-axis movement by M221.
+
+      Volumetric_Enabled : Boolean;
+      --  Whether volumetric extrusion is enabled.
+
+      Filament_Diameter : Dimensionless with Annotate => (Prunt_Config, Unit, "mm");
+      --  Filament diameter used to convert E volumes to filament lengths.
+   end record;
+
+   type Status_Firmware_Retract is record
+      Retract_Length : Dimensionless with Annotate => (Prunt_Config, Unit, "mm");
+      --  Current G10 firmware retract length.
+
+      Retract_Feedrate : Dimensionless with Annotate => (Prunt_Config, Unit, "mm/s");
+      --  Current G10 firmware retract feedrate.
+
+      Retract_Z_Lift : Dimensionless with Annotate => (Prunt_Config, Unit, "mm");
+      --  Current G10 firmware retract Z lift.
+
+      Recover_Extra_Length : Dimensionless with Annotate => (Prunt_Config, Unit, "mm");
+      --  Current G11 firmware recover extra length.
+
+      Recover_Feedrate : Dimensionless with Annotate => (Prunt_Config, Unit, "mm/s");
+      --  Current G11 firmware recover feedrate.
+
+      Auto_Retract_Enabled : Boolean;
+      --  True if M209 automatic retract detection is enabled.
+
+      Is_Retracted : Boolean;
+      --  True if the firmware retract state is currently retracted.
+
+      Current_Z_Hop : Dimensionless with Annotate => (Prunt_Config, Unit, "mm");
+      --  Current firmware retract Z hop offset.
+   end record;
+
+   type Module_Status is record
+      G92_Offset       : Status_G92_Offset with Annotate => (Prunt_Config, Unit, "mm");
+      --  G92 offset of axis ?
+      Modal_State      : Status_Modal_State;
+      Feedrate         : Status_Feedrate;
+      Flow             : Status_Flow;
+      Firmware_Retract : Status_Firmware_Retract;
+   end record
+   with Annotate => (Prunt_Config, Root_Status);
 
    type Saved_Position is record
       Present : Boolean := False;

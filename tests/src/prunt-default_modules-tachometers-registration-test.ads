@@ -18,8 +18,16 @@
 --------------------------------------------------
 
 with Trendy_Test;
+with Prunt.Worker_Release_Test_Support;
 
 generic
-package Prunt.Default_Modules.Motion.Test is
+   Frequency_Reads : in out Prunt.Worker_Release_Test_Support.Read_Fault;
+   --  Counts the pulse frequency reads made through Tachometer_Hardware and can make them fail. Every test resets it
+   --  and starts an updater that reads through it, so only the updater release test registers as a parallel test. The
+   --  others run sequentially, after every parallel test has finished.
+package Prunt.Default_Modules.Tachometers.Registration.Test is
+
    function All_Tests return Trendy_Test.Test_Group;
-end Prunt.Default_Modules.Motion.Test;
+   --  Return tachometer module tests.
+
+end Prunt.Default_Modules.Tachometers.Registration.Test;

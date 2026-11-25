@@ -18,12 +18,18 @@
 --------------------------------------------------
 
 with Trendy_Test;
+with Prunt.Worker_Release_Test_Support;
 
 generic
-package Prunt.Default_Modules.Kinematics.Test is
+   State_Reads : in out Prunt.Worker_Release_Test_Support.Read_Fault;
+   --  Counts the switch state reads made through Input_Switch_Hardware and can make them fail.
+package Prunt.Default_Modules.Input_Switches.Registration.Test is
 
    function All_Tests return Trendy_Test.Test_Group;
-   --  Return the tests of the M204 arguments, of the limits which the settings and commands accept, and of
-   --  runtime limit changes under configuration overrides.
+   --  Return input switch module tests.
 
-end Prunt.Default_Modules.Kinematics.Test;
+   function Visibility_Tests return Trendy_Test.Test_Group;
+   --  Return the tests of which switches the configuration presents. They read no switch states, so they also suit
+   --  hardware whose switches are all hidden.
+
+end Prunt.Default_Modules.Input_Switches.Registration.Test;

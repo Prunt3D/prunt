@@ -23,47 +23,32 @@ with Ada.Strings;
 with Ada.Strings.Fixed;
 with VSS.Characters.Latin;
 
+with Prunt.Default_Modules.Motion.Config_Conversions;
 with Prunt.Default_Modules.Motion.Config_Paths;
+with Prunt.Default_Modules.Motion.Status_Keys;
 
 package body Prunt.Default_Modules.Motion is
 
    pragma Extensions_Allowed (On);
 
    package My_Config_Paths is new Config_Paths;
+   package My_Config_Conversions is new Config_Conversions;
+   package My_Status_Keys is new Status_Keys;
 
    package Dimensionless_Math is new Ada.Numerics.Generic_Elementary_Functions (Dimensionless);
 
    use type Gcode_Arguments.Argument_Integer;
 
-   function Build_Schema return Config.Config_Property_Maps.Map is separate;
-
-   function Config_Data_To_User_Config (Data : Config.Config_Data) return User_Config is separate;
-
-   procedure User_Config_To_Config_Data (Data : in out Config.Config_Data; Config : User_Config) is separate;
-
    Pause_Park_Out_Of_Bounds_Error : exception;
 
-   overriding
-   function Config_Schema (This : Module) return Config.Versioned_Config_Schema'Class is
-   begin
-      return
-        Config.Versioned_Config_Schema'
-          (Version => 1, Module_Instance_Tag => Module_Instance'Tag, Top_Level_Items => Build_Schema);
-   end Config_Schema;
-
-   overriding
-   function Gcode_Commands (This : Module) return Gcode_Command_Vectors.Vector is separate;
-
-   overriding
-   function Initialize
-     (This                : Module;
+   function Create
+     (Parsed_Config       : User_Config;
       Config_Data         : Config.Config_Data;
       Report_Config_Error : access procedure (Path : Config.Config_Path; Message : Virtual_String);
       Status_Emitter      : Status_Manager.Status_Emitter;
       Get_Other_Instance  : access function (Tag : Ada.Tags.Tag) return My_Modules.Module_Instance_Shared_Pointers.Ref)
       return My_Modules.Module_Instance'Class
    is
-      Parsed_Config                     : constant User_Config := Config_Data_To_User_Config (Config_Data);
       Kinematics_Module_Instance_Ref    : constant My_Modules.Module_Instance_Shared_Pointers.Ref :=
         Get_Other_Instance (Kinematics_Module.Module_Instance'Tag);
       Kinematics_Module_Instance        : Kinematics_Module.Module_Instance_Interface'Class renames
@@ -158,122 +143,7 @@ package body Prunt.Default_Modules.Motion is
            .Register_For_Saving (Config_Data);
          Result.Initialize (Parsed_Config, Config_Data, Status_Emitter);
       end return;
-   end Initialize;
-
-   overriding
-   function Status_Schema (This : Module) return Status_Manager.Status_Group_Maps.Map is
-      pragma Unreferenced (This);
-   begin
-      return
-        ["G92 offset"       =>
-           [for A in Axis_Name use Conversions.To_Virtual_String (A'Image) =>
-              (Kind        => Status_Manager.Real_Kind,
-               Unit        => "mm",
-               Description => "G92 offset of axis " & Conversions.To_Virtual_String (A'Image),
-               Condition   => "")],
-         "Modal state"      =>
-           ["Units"         =>
-              (Kind        => Status_Manager.String_Kind,
-               Unit        => "",
-               Description => "Current G20/G21 motion input unit mode.",
-               Condition   => ""),
-            "Positioning"   =>
-              (Kind        => Status_Manager.String_Kind,
-               Unit        => "",
-               Description => "Current G90/G91 XYZ positioning mode.",
-               Condition   => ""),
-            "E positioning" =>
-              (Kind        => Status_Manager.String_Kind,
-               Unit        => "",
-               Description => "Current E-axis positioning mode.",
-               Condition   => "")],
-         "Feedrate"         =>
-           ["Stored feedrate"       =>
-              (Kind        => Status_Manager.Real_Kind,
-               Unit        => "mm/s",
-               Description => "Feedrate used by G1 moves without an F parameter.",
-               Condition   => ""),
-            "Feedrate scale"        =>
-              (Kind        => Status_Manager.Real_Kind,
-               Unit        => "×",
-               Description => "Scale applied to newly planned feedrates by M220.",
-               Condition   => ""),
-            "Backup feedrate scale" =>
-              (Kind        => Status_Manager.Real_Kind,
-               Unit        => "×",
-               Description => "Feedrate scale saved by M220 B.",
-               Condition   => ""),
-            "Effective feedrate"    =>
-              (Kind        => Status_Manager.Real_Kind,
-               Unit        => "mm/s",
-               Description => "Stored feedrate after applying the feedrate scale.",
-               Condition   => "")],
-         "Flow"             =>
-           ["Flow scale"         =>
-              (Kind        => Status_Manager.Real_Kind,
-               Unit        => "×",
-               Description => "Scale applied to newly planned E-axis movement by M221.",
-               Condition   => ""),
-            "Volumetric enabled" =>
-              (Kind        => Status_Manager.Boolean_Kind,
-               Unit        => "",
-               Description => "Whether volumetric extrusion is enabled.",
-               Condition   => ""),
-            "Filament diameter"  =>
-              (Kind        => Status_Manager.Real_Kind,
-               Unit        => "mm",
-               Description => "Filament diameter used to convert E volumes to filament lengths.",
-               Condition   => "")],
-         "Firmware retract" =>
-           ["Retract length"       =>
-              (Kind        => Status_Manager.Real_Kind,
-               Unit        => "mm",
-               Description => "Current G10 firmware retract length.",
-               Condition   => ""),
-            "Retract feedrate"     =>
-              (Kind        => Status_Manager.Real_Kind,
-               Unit        => "mm/s",
-               Description => "Current G10 firmware retract feedrate.",
-               Condition   => ""),
-            "Retract Z lift"       =>
-              (Kind        => Status_Manager.Real_Kind,
-               Unit        => "mm",
-               Description => "Current G10 firmware retract Z lift.",
-               Condition   => ""),
-            "Recover extra length" =>
-              (Kind        => Status_Manager.Real_Kind,
-               Unit        => "mm",
-               Description => "Current G11 firmware recover extra length.",
-               Condition   => ""),
-            "Recover feedrate"     =>
-              (Kind        => Status_Manager.Real_Kind,
-               Unit        => "mm/s",
-               Description => "Current G11 firmware recover feedrate.",
-               Condition   => ""),
-            "Auto retract enabled" =>
-              (Kind        => Status_Manager.Boolean_Kind,
-               Unit        => "",
-               Description => "True if M209 automatic retract detection is enabled.",
-               Condition   => ""),
-            "Is retracted"         =>
-              (Kind        => Status_Manager.Boolean_Kind,
-               Unit        => "",
-               Description => "True if the firmware retract state is currently retracted.",
-               Condition   => ""),
-            "Current Z hop"        =>
-              (Kind        => Status_Manager.Real_Kind,
-               Unit        => "mm",
-               Description => "Current firmware retract Z hop offset.",
-               Condition   => "")]];
-   end Status_Schema;
-
-   overriding
-   procedure Gcode_Dispatch
-     (This               : Module_Instance;
-      Self_Ref           : My_Modules.Module_Instance_Shared_Pointers.Ref;
-      Args               : in out Gcode_Arguments.Arguments;
-      Planner            : Planner_Interface'Class;
-      Command_Identifier : Gcode_Command_Identifier) is separate;
+   end Create;
 
    procedure Add_Corner_If_Moved
      (Planner       : Prunt.Module_Types.Planner_Interface'Class;
@@ -594,56 +464,61 @@ package body Prunt.Default_Modules.Motion is
    begin
       for Axis in Axis_Name loop
          Status_Emitter.Set_Value
-           ("G92 offset",
-            +Axis'Image,
+           (My_Status_Keys.G92_Offset (Axis),
             (if Axis = E_Axis then E_G92_Offset (State) else State.G92_Offset (Axis)) / mm);
       end loop;
 
-      Status_Emitter.Set_Value ("Modal state", "Units", +State.Units'Image);
-      Status_Emitter.Set_Value ("Modal state", "Positioning", +State.Positioning'Image);
-      Status_Emitter.Set_Value ("Modal state", "E positioning", +State.E_Positioning'Image);
+      Status_Emitter.Set_Value (My_Status_Keys.Modal_State.Units, +State.Units'Image);
+      Status_Emitter.Set_Value (My_Status_Keys.Modal_State.Positioning, +State.Positioning'Image);
+      Status_Emitter.Set_Value (My_Status_Keys.Modal_State.E_Positioning, +State.E_Positioning'Image);
 
-      Status_Emitter.Set_Value ("Feedrate", "Stored feedrate", State.Feedrate / (mm / s));
-      Status_Emitter.Set_Value ("Feedrate", "Feedrate scale", State.Feedrate_Scale);
-      Status_Emitter.Set_Value ("Feedrate", "Backup feedrate scale", State.Backup_Feedrate_Scale);
-      Status_Emitter.Set_Value ("Feedrate", "Effective feedrate", State.Feedrate * State.Feedrate_Scale / (mm / s));
+      Status_Emitter.Set_Value (My_Status_Keys.Feedrate.Stored_Feedrate, State.Feedrate / (mm / s));
+      Status_Emitter.Set_Value (My_Status_Keys.Feedrate.Feedrate_Scale, State.Feedrate_Scale);
+      Status_Emitter.Set_Value (My_Status_Keys.Feedrate.Backup_Feedrate_Scale, State.Backup_Feedrate_Scale);
+      Status_Emitter.Set_Value
+        (My_Status_Keys.Feedrate.Effective_Feedrate, State.Feedrate * State.Feedrate_Scale / (mm / s));
 
-      Status_Emitter.Set_Value ("Flow", "Flow scale", State.Flow_Scale);
-      Status_Emitter.Set_Value ("Flow", "Volumetric enabled", State.Volumetric_Enabled);
-      Status_Emitter.Set_Value ("Flow", "Filament diameter", State.Filament_Diameter / mm);
+      Status_Emitter.Set_Value (My_Status_Keys.Flow.Flow_Scale, State.Flow_Scale);
+      Status_Emitter.Set_Value (My_Status_Keys.Flow.Volumetric_Enabled, State.Volumetric_Enabled);
+      Status_Emitter.Set_Value (My_Status_Keys.Flow.Filament_Diameter, State.Filament_Diameter / mm);
 
-      Status_Emitter.Set_Value ("Firmware retract", "Retract length", State.Retract_Length / mm);
-      Status_Emitter.Set_Value ("Firmware retract", "Retract feedrate", State.Retract_Feedrate / (mm / s));
-      Status_Emitter.Set_Value ("Firmware retract", "Retract Z lift", State.Retract_Z_Lift / mm);
-      Status_Emitter.Set_Value ("Firmware retract", "Recover extra length", State.Recover_Extra_Length / mm);
-      Status_Emitter.Set_Value ("Firmware retract", "Recover feedrate", State.Recover_Feedrate / (mm / s));
-      Status_Emitter.Set_Value ("Firmware retract", "Auto retract enabled", State.Auto_Retract_Enabled);
-      Status_Emitter.Set_Value ("Firmware retract", "Is retracted", State.Is_Retracted);
-      Status_Emitter.Set_Value ("Firmware retract", "Current Z hop", State.Current_Z_Hop / mm);
+      Status_Emitter.Set_Value (My_Status_Keys.Firmware_Retract.Retract_Length, State.Retract_Length / mm);
+      Status_Emitter.Set_Value (My_Status_Keys.Firmware_Retract.Retract_Feedrate, State.Retract_Feedrate / (mm / s));
+      Status_Emitter.Set_Value (My_Status_Keys.Firmware_Retract.Retract_Z_Lift, State.Retract_Z_Lift / mm);
+      Status_Emitter.Set_Value (My_Status_Keys.Firmware_Retract.Recover_Extra_Length, State.Recover_Extra_Length / mm);
+      Status_Emitter.Set_Value (My_Status_Keys.Firmware_Retract.Recover_Feedrate, State.Recover_Feedrate / (mm / s));
+      Status_Emitter.Set_Value (My_Status_Keys.Firmware_Retract.Auto_Retract_Enabled, State.Auto_Retract_Enabled);
+      Status_Emitter.Set_Value (My_Status_Keys.Firmware_Retract.Is_Retracted, State.Is_Retracted);
+      Status_Emitter.Set_Value (My_Status_Keys.Firmware_Retract.Current_Z_Hop, State.Current_Z_Hop / mm);
    end Update_Status;
 
    procedure Initialize_Status_Setters
      (Setters : out Motion_Status_Setters; Status_Emitter : Status_Manager.Status_Emitter) is
    begin
       for Axis in Axis_Name loop
-         Setters.G92_Offset (Axis) := Status_Emitter.Get_Lock_Free_Setter ("G92 offset", +Axis'Image);
+         Setters.G92_Offset (Axis) := Status_Emitter.Get_Lock_Free_Setter (My_Status_Keys.G92_Offset (Axis));
       end loop;
 
-      Setters.Stored_Feedrate := Status_Emitter.Get_Lock_Free_Setter ("Feedrate", "Stored feedrate");
-      Setters.Feedrate_Scale := Status_Emitter.Get_Lock_Free_Setter ("Feedrate", "Feedrate scale");
-      Setters.Backup_Feedrate_Scale := Status_Emitter.Get_Lock_Free_Setter ("Feedrate", "Backup feedrate scale");
-      Setters.Effective_Feedrate := Status_Emitter.Get_Lock_Free_Setter ("Feedrate", "Effective feedrate");
-      Setters.Flow_Scale := Status_Emitter.Get_Lock_Free_Setter ("Flow", "Flow scale");
-      Setters.Volumetric_Enabled := Status_Emitter.Get_Lock_Free_Setter ("Flow", "Volumetric enabled");
-      Setters.Filament_Diameter := Status_Emitter.Get_Lock_Free_Setter ("Flow", "Filament diameter");
-      Setters.Retract_Length := Status_Emitter.Get_Lock_Free_Setter ("Firmware retract", "Retract length");
-      Setters.Retract_Feedrate := Status_Emitter.Get_Lock_Free_Setter ("Firmware retract", "Retract feedrate");
-      Setters.Retract_Z_Lift := Status_Emitter.Get_Lock_Free_Setter ("Firmware retract", "Retract Z lift");
-      Setters.Recover_Extra_Length := Status_Emitter.Get_Lock_Free_Setter ("Firmware retract", "Recover extra length");
-      Setters.Recover_Feedrate := Status_Emitter.Get_Lock_Free_Setter ("Firmware retract", "Recover feedrate");
-      Setters.Current_Z_Hop := Status_Emitter.Get_Lock_Free_Setter ("Firmware retract", "Current Z hop");
-      Setters.Auto_Retract_Enabled := Status_Emitter.Get_Lock_Free_Setter ("Firmware retract", "Auto retract enabled");
-      Setters.Is_Retracted := Status_Emitter.Get_Lock_Free_Setter ("Firmware retract", "Is retracted");
+      Setters.Stored_Feedrate := Status_Emitter.Get_Lock_Free_Setter (My_Status_Keys.Feedrate.Stored_Feedrate);
+      Setters.Feedrate_Scale := Status_Emitter.Get_Lock_Free_Setter (My_Status_Keys.Feedrate.Feedrate_Scale);
+      Setters.Backup_Feedrate_Scale :=
+        Status_Emitter.Get_Lock_Free_Setter (My_Status_Keys.Feedrate.Backup_Feedrate_Scale);
+      Setters.Effective_Feedrate := Status_Emitter.Get_Lock_Free_Setter (My_Status_Keys.Feedrate.Effective_Feedrate);
+      Setters.Flow_Scale := Status_Emitter.Get_Lock_Free_Setter (My_Status_Keys.Flow.Flow_Scale);
+      Setters.Volumetric_Enabled := Status_Emitter.Get_Lock_Free_Setter (My_Status_Keys.Flow.Volumetric_Enabled);
+      Setters.Filament_Diameter := Status_Emitter.Get_Lock_Free_Setter (My_Status_Keys.Flow.Filament_Diameter);
+      Setters.Retract_Length := Status_Emitter.Get_Lock_Free_Setter (My_Status_Keys.Firmware_Retract.Retract_Length);
+      Setters.Retract_Feedrate :=
+        Status_Emitter.Get_Lock_Free_Setter (My_Status_Keys.Firmware_Retract.Retract_Feedrate);
+      Setters.Retract_Z_Lift := Status_Emitter.Get_Lock_Free_Setter (My_Status_Keys.Firmware_Retract.Retract_Z_Lift);
+      Setters.Recover_Extra_Length :=
+        Status_Emitter.Get_Lock_Free_Setter (My_Status_Keys.Firmware_Retract.Recover_Extra_Length);
+      Setters.Recover_Feedrate :=
+        Status_Emitter.Get_Lock_Free_Setter (My_Status_Keys.Firmware_Retract.Recover_Feedrate);
+      Setters.Current_Z_Hop := Status_Emitter.Get_Lock_Free_Setter (My_Status_Keys.Firmware_Retract.Current_Z_Hop);
+      Setters.Auto_Retract_Enabled :=
+        Status_Emitter.Get_Lock_Free_Setter (My_Status_Keys.Firmware_Retract.Auto_Retract_Enabled);
+      Setters.Is_Retracted := Status_Emitter.Get_Lock_Free_Setter (My_Status_Keys.Firmware_Retract.Is_Retracted);
    end Initialize_Status_Setters;
 
    procedure Update_Status
@@ -654,9 +529,9 @@ package body Prunt.Default_Modules.Motion is
            ((if Axis = E_Axis then E_G92_Offset (State) else State.G92_Offset (Axis)) / mm);
       end loop;
 
-      Status_Emitter.Set_Value ("Modal state", "Units", +State.Units'Image);
-      Status_Emitter.Set_Value ("Modal state", "Positioning", +State.Positioning'Image);
-      Status_Emitter.Set_Value ("Modal state", "E positioning", +State.E_Positioning'Image);
+      Status_Emitter.Set_Value (My_Status_Keys.Modal_State.Units, +State.Units'Image);
+      Status_Emitter.Set_Value (My_Status_Keys.Modal_State.Positioning, +State.Positioning'Image);
+      Status_Emitter.Set_Value (My_Status_Keys.Modal_State.E_Positioning, +State.E_Positioning'Image);
 
       Setters.Stored_Feedrate.Set_Value (State.Feedrate / (mm / s));
       Setters.Feedrate_Scale.Set_Value (State.Feedrate_Scale);
@@ -1209,7 +1084,7 @@ package body Prunt.Default_Modules.Motion is
          --  Changed_Data shares its store with Config_Data, so the writes take effect although this copy is never read
          --  again.
          pragma Warnings (Off, "*modified by call, but value might not be referenced");
-         User_Config_To_Config_Data (Changed_Data, Config);
+         My_Config_Conversions.User_Config_To_Config_Data (Changed_Data, Config);
          pragma Warnings (On, "*modified by call, but value might not be referenced");
       end Prepare_Config_For_Save;
 

@@ -20,6 +20,11 @@
 with Trendy_Test;
 
 generic
-package Prunt.Default_Modules.Input_Shapers.Test is
+   with function Get_Report_Count return Natural;
+   with procedure Reset_Report_Count;
+package Prunt.Default_Modules.Machine_Idle_Timeout.Registration.Test is
+
    function All_Tests return Trendy_Test.Test_Group;
-end Prunt.Default_Modules.Input_Shapers.Test;
+   --  Return inactivity-watchdog tests.
+
+end Prunt.Default_Modules.Machine_Idle_Timeout.Registration.Test;

@@ -19,16 +19,11 @@
 
 pragma Extensions_Allowed (On);
 
-with Ada.Tags;
-with Prunt.Config;
-with Prunt.Gcode_Arguments;
 with Prunt.Module_Types; use Prunt.Module_Types;
 with Prunt.Status_Manager;
 
 generic
 package Prunt.Default_Modules.Blocking_Tracker is
-
-   type Module is new My_Modules.Module with null record;
 
    type Module_Instance_Interface is synchronized interface;
 
@@ -38,32 +33,24 @@ package Prunt.Default_Modules.Blocking_Tracker is
    procedure Clear_Blocker (This : in out Module_Instance_Interface) is abstract;
    --  Clear the blocking reason.
 
-   overriding
-   function Status_Schema (This : Module) return Status_Manager.Status_Group_Maps.Map;
-   --  Return the status schema.
-
-   type Module_Instance (<>) is synchronized new My_Modules.Module_Instance and Module_Instance_Interface with private;
-
-   overriding
-   function Initialize
-     (This                : Module;
-      Config_Data         : Config.Config_Data;
-      Report_Config_Error : access procedure (Path : Config.Config_Path; Message : Virtual_String);
-      Status_Emitter      : Status_Manager.Status_Emitter;
-      Get_Other_Instance  : access function (Tag : Ada.Tags.Tag) return My_Modules.Module_Instance_Shared_Pointers.Ref)
-      return My_Modules.Module_Instance'Class;
-   --  Create a module instance.
+   type Module_Instance (<>) is synchronized new My_Modules.Module_Instance and Module_Instance_Interface with private
+   with Annotate => (Prunt_Config, Module_Instance);
 
 private
 
-   overriding
-   procedure Gcode_Dispatch
-     (This               : Module_Instance;
-      Self_Ref           : My_Modules.Module_Instance_Shared_Pointers.Ref;
-      Args               : in out Gcode_Arguments.Arguments;
-      Planner            : Planner_Interface'Class;
-      Command_Identifier : Gcode_Command_Identifier);
-   --  Reject G-code dispatch.
+   function Create (Status_Emitter : Status_Manager.Status_Emitter) return My_Modules.Module_Instance'Class
+   with Annotate => (Prunt_Config, Module_Constructor);
+   --  Create an instance that keeps Status_Emitter without publishing.
+
+   type Status_Blocking is record
+      Current : Virtual_String;
+      --  Current blocking wait, if any.
+   end record;
+
+   type Module_Status is record
+      Blocking : Status_Blocking;
+   end record
+   with Annotate => (Prunt_Config, Root_Status);
 
    type Start_Number is mod 2**64;
    --  Numbers the starts of this package's instances, which all publish the same blocker.

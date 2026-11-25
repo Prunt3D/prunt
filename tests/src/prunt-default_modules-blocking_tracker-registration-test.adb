@@ -20,7 +20,8 @@
 with Prunt.JSON;
 with Prunt.Worker_Release_Test_Support;
 
-package body Prunt.Default_Modules.Blocking_Tracker.Test is
+package body Prunt.Default_Modules.Blocking_Tracker.Registration.Test is
+
 
    Module_Name : constant Virtual_String := "Blocking Tracker";
 
@@ -228,4 +229,4 @@ package body Prunt.Default_Modules.Blocking_Tracker.Test is
           Test_Racing_Release_Leaves_Newer_Blocker'Unrestricted_Access,
           Test_Start_And_Release_Clear_Blocker'Unrestricted_Access]);
 
-end Prunt.Default_Modules.Blocking_Tracker.Test;
+end Prunt.Default_Modules.Blocking_Tracker.Registration.Test;

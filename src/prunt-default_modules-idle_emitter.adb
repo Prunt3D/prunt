@@ -21,29 +21,6 @@ package body Prunt.Default_Modules.Idle_Emitter is
 
    pragma Extensions_Allowed (On);
 
-   overriding
-   function Initialize
-     (This                : Module;
-      Config_Data         : Config.Config_Data;
-      Report_Config_Error : access procedure (Path : Config.Config_Path; Message : Virtual_String);
-      Status_Emitter      : Status_Manager.Status_Emitter;
-      Get_Other_Instance  : access function (Tag : Ada.Tags.Tag) return My_Modules.Module_Instance_Shared_Pointers.Ref)
-      return My_Modules.Module_Instance'Class is
-   begin
-      return Result : Module_Instance;
-   end Initialize;
-
-   overriding
-   procedure Gcode_Dispatch
-     (This               : Module_Instance;
-      Self_Ref           : My_Modules.Module_Instance_Shared_Pointers.Ref;
-      Args               : in out Gcode_Arguments.Arguments;
-      Planner            : Planner_Interface'Class;
-      Command_Identifier : Gcode_Command_Identifier) is
-   begin
-      raise Constraint_Error with "Not implemented.";
-   end Gcode_Dispatch;
-
    protected body Module_Instance is
       procedure Start
         (Self_Ref_In : My_Modules.Module_Instance_Shared_Pointers.Weak_Ref; Planner : Planner_Interface'Class) is

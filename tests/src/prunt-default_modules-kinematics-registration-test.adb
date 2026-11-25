@@ -25,7 +25,8 @@ with Prunt.Motion_Planner;
 with Prunt.Worker_Release_Test_Support;
 with VSS.Strings.Conversions;
 
-package body Prunt.Default_Modules.Kinematics.Test is
+package body Prunt.Default_Modules.Kinematics.Registration.Test is
+
 
    use type Motion_Planner.Motion_Limits;
 
@@ -809,7 +810,7 @@ package body Prunt.Default_Modules.Kinematics.Test is
       declare
          Data : constant Config.Config_Data := File.Get_Data ("Kinematics");
       begin
-         Instance.Initialize (Config_Data_To_User_Config (Data), Data, Self_Ref);
+         Instance.Initialize (My_Config_Conversions.Config_Data_To_User_Config (Data), Data, Self_Ref);
       end;
 
       Parameter_Changes := 0;
@@ -1177,7 +1178,8 @@ package body Prunt.Default_Modules.Kinematics.Test is
       --  A configuration file which does not exist yet is created with the defaults.
       declare
          File    : constant Config.Config_File := Config.Create (Next_Test_Filename, Schemas);
-         Parsed  : constant User_Config := Config_Data_To_User_Config (File.Get_Data ("Kinematics"));
+         Parsed  : constant User_Config :=
+           My_Config_Conversions.Config_Data_To_User_Config (File.Get_Data ("Kinematics"));
          Planned : constant Motion_Planner.Kinematic_Parameters :=
            Build_Motion_Planner_Configuration (Parsed, Drivers).Parameters;
       begin
@@ -1235,7 +1237,8 @@ package body Prunt.Default_Modules.Kinematics.Test is
       end;
       declare
          File    : constant Config.Config_File := Config.Create (Stored_File_Name, Schemas);
-         Parsed  : constant User_Config := Config_Data_To_User_Config (File.Get_Data ("Kinematics"));
+         Parsed  : constant User_Config :=
+           My_Config_Conversions.Config_Data_To_User_Config (File.Get_Data ("Kinematics"));
          Planned : constant Motion_Planner.Kinematic_Parameters :=
            Build_Motion_Planner_Configuration (Parsed, Drivers).Parameters;
       begin
@@ -1326,7 +1329,7 @@ package body Prunt.Default_Modules.Kinematics.Test is
          declare
             Data : constant Config.Config_Data := File.Get_Data ("Kinematics");
          begin
-            return Config_Data_To_User_Config (Data);
+            return My_Config_Conversions.Config_Data_To_User_Config (Data);
          end;
       end Saved_Config;
 
@@ -1352,7 +1355,7 @@ package body Prunt.Default_Modules.Kinematics.Test is
             Data     : Config.Config_Data := File.Get_Data ("Kinematics");
             Instance : Module_Instance;
          begin
-            Instance.Initialize (Config_Data_To_User_Config (Data), Data, No_Ref);
+            Instance.Initialize (My_Config_Conversions.Config_Data_To_User_Config (Data), Data, No_Ref);
 
             begin
                Set_Max_Feedrate (Instance, No_Ref, Planner, X => None, Y => Given (100.0), Z => None, E => None);
@@ -1385,7 +1388,8 @@ package body Prunt.Default_Modules.Kinematics.Test is
             Instance.Apply_Runtime_Config (Recorded.Updates);
 
             T.Assert
-              (Config_Data_To_User_Config (Data).Kinematics.Axial_Velocity_Limits (X_Axis) = 100.0 * mm / s,
+              (My_Config_Conversions.Config_Data_To_User_Config (Data).Kinematics.Axial_Velocity_Limits (X_Axis)
+               = 100.0 * mm / s,
                "the live configuration holds the new feedrate");
             Config.Save (Data);
          end;
@@ -1417,4 +1421,4 @@ package body Prunt.Default_Modules.Kinematics.Test is
         Test_Configured_Limits'Unrestricted_Access,
         Test_Runtime_Limits_With_Overrides'Unrestricted_Access]);
 
-end Prunt.Default_Modules.Kinematics.Test;
+end Prunt.Default_Modules.Kinematics.Registration.Test;

@@ -19,12 +19,14 @@
 
 with Ada.Containers.Indefinite_Holders;
 with Ada.Strings.Fixed;
+with Prunt.Gcode_Arguments;
 with Prunt.Worker_Release_Test_Support;
 with VSS.Strings.Conversions;
 
-package body Prunt.Default_Modules.Machine_Idle_Timeout.Test is
+package body Prunt.Default_Modules.Machine_Idle_Timeout.Registration.Test is
 
    pragma Extensions_Allowed (On);
+
 
    package Flushed_Events is new Ada.Containers.Indefinite_Holders (Extra_Block_Resetting_Data'Class);
 
@@ -100,7 +102,7 @@ package body Prunt.Default_Modules.Machine_Idle_Timeout.Test is
             No_Idle_Emitter : My_Modules.Module_Instance_Shared_Pointers.Ref;
          begin
             return Instance : Module_Instance do
-               Instance.Initialize (Config_Data_To_User_Config (Data), Data, No_Idle_Emitter);
+               Instance.Initialize (My_Config_Conversions.Config_Data_To_User_Config (Data), Data, No_Idle_Emitter);
             end return;
          end Create_Instance;
 
@@ -130,7 +132,8 @@ package body Prunt.Default_Modules.Machine_Idle_Timeout.Test is
             Number : constant Gcode_Arguments.Argument_Integer := Args.Consume_Integer ('M');
          begin
             Flushed.Clear;
-            Gcode_Dispatch (Instance, Instance_Ref, Args, Planner, ('M', Number));
+            Gcode_Dispatch
+              (Module'(My_Modules.Module with null record), Instance_Ref, Args, Planner, ('M', Number));
             Gcode_Arguments.Validate_All_Consumed (Args);
          end Dispatch;
 
@@ -150,7 +153,7 @@ package body Prunt.Default_Modules.Machine_Idle_Timeout.Test is
             Flushed.Element.Process_After_Block (Context);
             T.Assert (Instance.Get_Timeout = Expected, "the block end must apply the requested timeout");
             T.Assert
-              (Config_Data_To_User_Config (Data).Machine_Idle_Timeout.Timeout = Expected,
+              (My_Config_Conversions.Config_Data_To_User_Config (Data).Machine_Idle_Timeout.Timeout = Expected,
                "the block end must store the requested timeout for M500");
          end Check_Accepted;
 
@@ -289,4 +292,4 @@ package body Prunt.Default_Modules.Machine_Idle_Timeout.Test is
          [Test_Activity_Restarts_Timeout'Unrestricted_Access,
           Test_M85_Accepts_Configurable_Timeouts'Unrestricted_Access]);
 
-end Prunt.Default_Modules.Machine_Idle_Timeout.Test;
+end Prunt.Default_Modules.Machine_Idle_Timeout.Registration.Test;

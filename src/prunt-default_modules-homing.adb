@@ -17,6 +17,7 @@
 --  SOFTWARE.
 --------------------------------------------------
 
+with Prunt.Default_Modules.Homing.Config_Conversions;
 with Prunt.Default_Modules.Homing.Config_Paths;
 with Prunt.Motion_Planner;
 
@@ -29,12 +30,7 @@ package body Prunt.Default_Modules.Homing is
    use Kinematics_Module.Transforms;
 
    package My_Config_Paths is new Config_Paths;
-
-   function Build_Schema return Config.Config_Property_Maps.Map is separate;
-
-   function Config_Data_To_User_Config (Data : Config.Config_Data) return User_Config is separate;
-
-   procedure User_Config_To_Config_Data (Data : in out Config.Config_Data; Config : User_Config) is separate;
+   package My_Config_Conversions is new Config_Conversions;
 
    function Detector_Settle_Time (Detector : User_Config_Homing_Detector) return Time
    is (case Detector.Kind is
@@ -199,25 +195,6 @@ package body Prunt.Default_Modules.Homing is
    end First_User_Visible_Input_Switch;
 
    overriding
-   function Config_Schema (This : Module) return Config.Versioned_Config_Schema'Class is
-   begin
-      return
-        Config.Versioned_Config_Schema'
-          (Version => 1, Module_Instance_Tag => Module_Instance'Tag, Top_Level_Items => Build_Schema);
-   end Config_Schema;
-
-   overriding
-   function Gcode_Commands (This : Module) return Gcode_Command_Vectors.Vector is separate;
-
-   overriding
-   procedure Gcode_Dispatch
-     (This               : Module_Instance;
-      Self_Ref           : My_Modules.Module_Instance_Shared_Pointers.Ref;
-      Args               : in out Gcode_Arguments.Arguments;
-      Planner            : Planner_Interface'Class;
-      Command_Identifier : Gcode_Command_Identifier) is separate;
-
-   overriding
    procedure Process_After_Block (This : Axis_Start_Event; Context : Block_End_Context'Class) is
       Instance : Module_Instance renames Module_Instance (This.Module_Instance_Ref.Get.Element.all);
    begin
@@ -308,18 +285,13 @@ package body Prunt.Default_Modules.Homing is
       Restore_All_Homing_Drivers (Instance);
    end Process_After_Block;
 
-   overriding
-   function Initialize
-     (This                : Module;
+   function Create
+     (Parsed_Config       : User_Config;
       Config_Data         : Config.Config_Data;
       Report_Config_Error : access procedure (Path : Config.Config_Path; Message : Virtual_String);
-      Status_Emitter      : Status_Manager.Status_Emitter;
       Get_Other_Instance  : access function (Tag : Ada.Tags.Tag) return My_Modules.Module_Instance_Shared_Pointers.Ref)
       return My_Modules.Module_Instance'Class
    is
-      pragma Unreferenced (This, Status_Emitter);
-
-      Parsed_Config                       : constant User_Config := Config_Data_To_User_Config (Config_Data);
       Config_Saving_Module_Instance_Ref   : constant My_Modules.Module_Instance_Shared_Pointers.Ref :=
         Get_Other_Instance (Config_Saving_Module.Module_Instance'Tag);
       Config_Saver                        : Config_Saving_Module.Config_Saver'Class renames
@@ -724,7 +696,7 @@ package body Prunt.Default_Modules.Homing is
             end;
          end if;
       end return;
-   end Initialize;
+   end Create;
 
    protected body Module_Instance is
       procedure Initialize
@@ -923,7 +895,7 @@ package body Prunt.Default_Modules.Homing is
          --  Changed_Data shares its store with Config_Data, so the write takes effect although this copy is never read
          --  again.
          pragma Warnings (Off, "*modified by call, but value might not be referenced");
-         User_Config_To_Config_Data (Changed_Data, New_Config);
+         My_Config_Conversions.User_Config_To_Config_Data (Changed_Data, New_Config);
          pragma Warnings (On, "*modified by call, but value might not be referenced");
 
          Config := New_Config;

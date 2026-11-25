@@ -20,13 +20,11 @@
 with Trendy_Test;
 
 generic
-package Prunt.Default_Modules.Motor_Drivers.Test is
+   Trace : in out Virtual_String;
+   --  Receives "on;" and "off;" from the instance's Power_Control_Hardware procedures.
+package Prunt.Default_Modules.Power_Control.Registration.Test is
 
    function All_Tests return Trendy_Test.Test_Group;
-   --  Return M17, M18 and M84 tests.
+   --  Return board power-control G-code tests.
 
-   function Create_Unconfigured_Instance (Enabled : Boolean) return My_Modules.Module_Instance_Shared_Pointers.Ref;
-   --  Create an instance where every motor has the given Enabled setting and no driver module has provided a motor
-   --  configuration yet, for testing driver modules.
-
-end Prunt.Default_Modules.Motor_Drivers.Test;
+end Prunt.Default_Modules.Power_Control.Registration.Test;

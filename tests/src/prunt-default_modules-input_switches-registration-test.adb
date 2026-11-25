@@ -17,7 +17,10 @@
 --  SOFTWARE.
 --------------------------------------------------
 
-package body Prunt.Default_Modules.Input_Switches.Test is
+with Prunt.Config;
+
+package body Prunt.Default_Modules.Input_Switches.Registration.Test is
+
 
    Device : constant Module := (My_Modules.Module with null record);
    Status : constant Status_Manager.Status_Data_Collection :=
@@ -86,7 +89,7 @@ package body Prunt.Default_Modules.Input_Switches.Test is
 
    procedure Test_Hidden_Switches (T : in out Trendy_Test.Operation'Class) is
       Schemas   : constant Config.Config_Schema_Maps.Map := ["Input Switches" => Device.Config_Schema];
-      Schema    : constant Config.Config_Property_Maps.Map := Build_Schema;
+      Schema    : constant Config.Config_Property_Maps.Map := My_Config_Conversions.Build_Schema;
       Tabs      : constant Config.Config_Property_Parameters_Sequence :=
         Config.Config_Property_Parameters_Sequence (Schema ("Switches"));
       File_Name : constant String := Next_Test_Filename;
@@ -100,7 +103,7 @@ package body Prunt.Default_Modules.Input_Switches.Test is
       function Saved_Config return User_Config is
          File : constant Config.Config_File := Config.Create (File_Name, Schemas);
       begin
-         return Config_Data_To_User_Config (File.Get_Data ("Input Switches"));
+         return My_Config_Conversions.Config_Data_To_User_Config (File.Get_Data ("Input Switches"));
       end Saved_Config;
    begin
       T.Register (Parallelize => False);
@@ -116,7 +119,8 @@ package body Prunt.Default_Modules.Input_Switches.Test is
          File : constant Config.Config_File := Config.Create (File_Name, Schemas);
          Data : Config.Config_Data := File.Get_Data ("Input Switches");
       begin
-         User_Config_To_Config_Data (Data, (Switches => [others => (Enabled => True, Kind => Normally_Closed)]));
+         My_Config_Conversions.User_Config_To_Config_Data
+           (Data, (Switches => [others => (Enabled => True, Kind => Normally_Closed)]));
          Config.Save (Data);
       end;
 
@@ -138,4 +142,4 @@ package body Prunt.Default_Modules.Input_Switches.Test is
    function Visibility_Tests return Trendy_Test.Test_Group
    is (Trendy_Test.Test_Group'[1 => Test_Hidden_Switches'Unrestricted_Access]);
 
-end Prunt.Default_Modules.Input_Switches.Test;
+end Prunt.Default_Modules.Input_Switches.Registration.Test;

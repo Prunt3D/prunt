@@ -19,10 +19,12 @@
 
 with Trendy_Test; use Trendy_Test;
 with Ada.Containers.Indefinite_Holders;
+with Prunt.Gcode_Arguments;
 with Prunt.Motion_Planner;
 with VSS.Strings.Conversions;
 
-package body Prunt.Default_Modules.Power_Control.Test is
+package body Prunt.Default_Modules.Power_Control.Registration.Test is
+
 
    package Events is new Ada.Containers.Indefinite_Holders (Extra_Block_Resetting_Data'Class);
 
@@ -169,15 +171,14 @@ package body Prunt.Default_Modules.Power_Control.Test is
    end Wait_For_Idle;
 
    procedure Dispatch (Planner : Mock_Planner; Line : Virtual_String);
-   --  Dispatch an M80 or M81 line to a fresh instance.
+   --  Dispatch an M80 or M81 line, which needs no instance.
 
    procedure Dispatch (Planner : Mock_Planner; Line : Virtual_String) is
-      Instance : Module_Instance;
-      Ref      : My_Modules.Module_Instance_Shared_Pointers.Ref;
-      Args     : Gcode_Arguments.Arguments := Gcode_Arguments.Parse_Arguments (Line);
-      Number   : constant Gcode_Arguments.Argument_Integer := Args.Consume_Integer ('M');
+      Ref    : My_Modules.Module_Instance_Shared_Pointers.Ref;
+      Args   : Gcode_Arguments.Arguments := Gcode_Arguments.Parse_Arguments (Line);
+      Number : constant Gcode_Arguments.Argument_Integer := Args.Consume_Integer ('M');
    begin
-      Instance.Gcode_Dispatch (Ref, Args, Planner, ('M', Number));
+      Gcode_Dispatch (Module'(My_Modules.Module with null record), Ref, Args, Planner, ('M', Number));
       Gcode_Arguments.Validate_All_Consumed (Args);
    end Dispatch;
 
@@ -255,4 +256,4 @@ package body Prunt.Default_Modules.Power_Control.Test is
         [Test_Power_Off_Unhomes_Axes'Unrestricted_Access, Test_Cancelled_Power_Off_Keeps_Power'Unrestricted_Access];
    end All_Tests;
 
-end Prunt.Default_Modules.Power_Control.Test;
+end Prunt.Default_Modules.Power_Control.Registration.Test;

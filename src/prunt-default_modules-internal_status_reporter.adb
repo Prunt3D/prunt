@@ -20,24 +20,16 @@
 with Ada.Real_Time;
 with Ada.Strings;
 with Ada.Strings.Fixed;
-with VSS.Strings.Conversions;
+
+with Prunt.Default_Modules.Internal_Status_Reporter.Status_Keys;
 
 package body Prunt.Default_Modules.Internal_Status_Reporter is
 
    pragma Extensions_Allowed (On);
 
+   package My_Status_Keys is new Status_Keys;
+
    use type Ada.Real_Time.Time;
-
-   overriding
-   function Gcode_Commands (This : Module) return Gcode_Command_Vectors.Vector is separate;
-
-   overriding
-   procedure Gcode_Dispatch
-     (This               : Module_Instance;
-      Self_Ref           : My_Modules.Module_Instance_Shared_Pointers.Ref;
-      Args               : in out Gcode_Arguments.Arguments;
-      Planner            : Planner_Interface'Class;
-      Command_Identifier : Gcode_Command_Identifier) is separate;
 
    function Current_Position_Report (Pos : Position) return Virtual_String is
       use Ada.Strings;
@@ -60,158 +52,12 @@ package body Prunt.Default_Modules.Internal_Status_Reporter is
       My_Logger.Log (Current_Position_Report (Pos));
    end Log_Position;
 
-   overriding
-   function Initialize
-     (This                : Module;
-      Config_Data         : Config.Config_Data;
-      Report_Config_Error : access procedure (Path : Config.Config_Path; Message : Virtual_String);
-      Status_Emitter      : Status_Manager.Status_Emitter;
-      Get_Other_Instance  : access function (Tag : Ada.Tags.Tag) return My_Modules.Module_Instance_Shared_Pointers.Ref)
-      return My_Modules.Module_Instance'Class is
+   function Create (Status_Emitter : Status_Manager.Status_Emitter) return My_Modules.Module_Instance'Class is
    begin
       return Result : Module_Instance do
          Result.Initialize (Status_Emitter);
       end return;
-   end Initialize;
-
-   overriding
-   function Status_Schema (This : Module) return Status_Manager.Status_Group_Maps.Map is
-   begin
-      return
-        ["Homed"        =>
-           [for A in Axis_Name use Conversions.To_Virtual_String (A'Image) =>
-              (Kind        => Status_Manager.Boolean_Kind,
-               Unit        => "",
-               Description => "True if axis " & Conversions.To_Virtual_String (A'Image) & " is currently homed.",
-               Condition   => "")],
-         "Position"     =>
-           [for A in Axis_Name use Conversions.To_Virtual_String (A'Image) =>
-              (Kind        => Status_Manager.Real_Kind,
-               Unit        => "mm",
-               Description => "Position of axis " & Conversions.To_Virtual_String (A'Image),
-               Condition   => "")],
-         "Print status" =>
-           ["File name"              =>
-              (Kind        => Status_Manager.String_Kind,
-               Unit        => "",
-               Description => "Name of the running g-code file.",
-               Condition   => ""),
-            "Current line"           =>
-              (Kind        => Status_Manager.Integer_Kind,
-               Unit        => "",
-               Description =>
-                 "Line of the running g-code file whose motion or block end, such as a heater wait, the machine has "
-                 & "most recently reached.",
-               Condition   => ""),
-            "Paused"                 =>
-              (Kind        => Status_Manager.Boolean_Kind,
-               Unit        => "",
-               Description => "True if printer is currently paused.",
-               Condition   => ""),
-            "Pause waits for resume" =>
-              (Kind        => Status_Manager.Boolean_Kind,
-               Unit        => "",
-               Description =>
-                 "True while a pause requested during a resume waits for the resume to finish, a reheat included. "
-                 & "The machine then pauses again where it paused before.",
-               Condition   => "")],
-         "Live overrides" =>
-           ["Feedrate scale"     =>
-              (Kind        => Status_Manager.Real_Kind,
-               Unit        => "×",
-               Description =>
-                 "Live feedrate scale set from the web interface. It slows motion as it is executed, on top of the "
-                 & "M220 scale that the motion was planned with, and slews to a new value as a pause slows down.",
-               Condition   => ""),
-            "Flow scale"         =>
-              (Kind        => Status_Manager.Real_Kind,
-               Unit        => "×",
-               Description =>
-                 "Live flow scale set from the web interface. It scales E-axis motion as it is executed, on top of "
-                 & "the M221 scale that the motion was planned with, and slews to a new value as a pause slows down.",
-               Condition   => ""),
-            "Maximum flow scale" =>
-              (Kind        => Status_Manager.Real_Kind,
-               Unit        => "×",
-               Description =>
-                 "Highest live flow scale allowed, the Kinematics module's Maximum live flow scale. The extruder is "
-                 & "planned with this much room on its limits.",
-               Condition   => "")],
-         "Print estimate" =>
-           ["State"              =>
-              (Kind        => Status_Manager.String_Kind,
-               Unit        => "",
-               Description =>
-                 "State of the print-time estimate of the file that started last: none, estimating, estimated or "
-                 & "cancelled. Estimates assume that motion planning keeps up with the machine.",
-               Condition   => ""),
-            "File name"          =>
-              (Kind        => Status_Manager.String_Kind,
-               Unit        => "",
-               Description => "Name of the estimated g-code file.",
-               Condition   => ""),
-            "Accounted for"      =>
-              (Kind        => Status_Manager.Real_Kind,
-               Unit        => "%",
-               Description => "How much of the file the estimate has read.",
-               Condition   => ""),
-            "Total time"         =>
-              (Kind        => Status_Manager.Real_Kind,
-               Unit        => "s",
-               Description =>
-                 "Estimated time of the file's motion and of the waits whose length is known, or of the lines "
-                 & "accounted for so far while estimating.",
-               Condition   => ""),
-            "Running"            =>
-              (Kind        => Status_Manager.Boolean_Kind,
-               Unit        => "",
-               Description => "True while the estimated file is running.",
-               Condition   => ""),
-            "Time left"          =>
-              (Kind        => Status_Manager.Real_Kind,
-               Unit        => "s",
-               Description =>
-                 "Estimated time left of the running file's motion and known waits. Changes in the estimate are "
-                 & "eased in over a few seconds.",
-               Condition   => ""),
-            "Time left error"    =>
-              (Kind        => Status_Manager.Real_Kind,
-               Unit        => "s",
-               Description =>
-                 "How far the estimate behind the time left can be off because lines were merged to bound memory.",
-               Condition   => ""),
-            "Unknown waits"      =>
-              (Kind        => Status_Manager.Integer_Kind,
-               Unit        => "",
-               Description => "Stops in the file whose length can not be known in advance, such as heater waits.",
-               Condition   => ""),
-            "Unknown waits left" =>
-              (Kind        => Status_Manager.Integer_Kind,
-               Unit        => "",
-               Description => "Unknown waits that the running file has not reached.",
-               Condition   => ""),
-            "Waits"              =>
-              (Kind        => Status_Manager.String_Kind,
-               Unit        => "",
-               Description => "The reasons for the unknown waits and how many each has.",
-               Condition   => ""),
-            "Waits left"         =>
-              (Kind        => Status_Manager.String_Kind,
-               Unit        => "",
-               Description =>
-                 "The reasons for the unknown waits that the running file has not reached and how many each has.",
-               Condition   => ""),
-            "Problem line"       =>
-              (Kind        => Status_Manager.Integer_Kind,
-               Unit        => "",
-               Description => "Line at which the file would be rejected or stop the machine, or 0.",
-               Condition   => ""),
-            "Problem"            =>
-              (Kind        => Status_Manager.String_Kind,
-               Unit        => "",
-               Description => "Why the file would stop at the problem line.",
-               Condition   => "")]];
-   end Status_Schema;
+   end Create;
 
    procedure Report_Print_Estimate (Status_Ref : Status_Manager.Status_Emitter) is
       use all type Print_Time_Estimates.Estimate_Phase;
@@ -221,28 +67,30 @@ package body Prunt.Default_Modules.Internal_Status_Reporter is
       Running  : constant Boolean := Estimate.Progress = Print_Time_Estimates.Running;
    begin
       Status_Ref.Set_Value
-        ("Print estimate",
-         "State",
+        (My_Status_Keys.Print_Estimate.State,
          Virtual_String'
            (case Estimate.Phase is
               when No_Estimate        => "none",
               when Estimating         => "estimating",
               when Estimated          => "estimated",
               when Estimate_Cancelled => "cancelled"));
-      Status_Ref.Set_Value ("Print estimate", "File name", Estimate.File_Name);
-      Status_Ref.Set_Value ("Print estimate", "Accounted for", Estimate.Fraction_Read * 100.0);
-      Status_Ref.Set_Value ("Print estimate", "Total time", Estimate.Known_Time / s);
-      Status_Ref.Set_Value ("Print estimate", "Running", Running);
-      Status_Ref.Set_Value ("Print estimate", "Time left", (if Running then Estimate.Remaining_Time / s else 0.0));
-      Status_Ref.Set_Value ("Print estimate", "Time left error", (if Running then Estimate.Error_Bound / s else 0.0));
-      Status_Ref.Set_Value ("Print estimate", "Unknown waits", Estimate.Unknown_Waits);
+      Status_Ref.Set_Value (My_Status_Keys.Print_Estimate.File_Name, Estimate.File_Name);
+      Status_Ref.Set_Value (My_Status_Keys.Print_Estimate.Accounted_For, Estimate.Fraction_Read * 100.0);
+      Status_Ref.Set_Value (My_Status_Keys.Print_Estimate.Total_Time, Estimate.Known_Time / s);
+      Status_Ref.Set_Value (My_Status_Keys.Print_Estimate.Running, Running);
       Status_Ref.Set_Value
-        ("Print estimate", "Unknown waits left", (if Running then Estimate.Remaining_Unknown_Waits else 0));
-      Status_Ref.Set_Value ("Print estimate", "Waits", Estimate.Waits);
+        (My_Status_Keys.Print_Estimate.Time_Left, (if Running then Estimate.Remaining_Time / s else 0.0));
       Status_Ref.Set_Value
-        ("Print estimate", "Waits left", (if Running then Estimate.Remaining_Waits else Virtual_String'("")));
-      Status_Ref.Set_Value ("Print estimate", "Problem line", Long_Long_Integer (Estimate.Problem_Line));
-      Status_Ref.Set_Value ("Print estimate", "Problem", Estimate.Problem);
+        (My_Status_Keys.Print_Estimate.Time_Left_Error, (if Running then Estimate.Error_Bound / s else 0.0));
+      Status_Ref.Set_Value (My_Status_Keys.Print_Estimate.Unknown_Waits, Estimate.Unknown_Waits);
+      Status_Ref.Set_Value
+        (My_Status_Keys.Print_Estimate.Unknown_Waits_Left, (if Running then Estimate.Remaining_Unknown_Waits else 0));
+      Status_Ref.Set_Value (My_Status_Keys.Print_Estimate.Waits, Estimate.Waits);
+      Status_Ref.Set_Value
+        (My_Status_Keys.Print_Estimate.Waits_Left,
+         (if Running then Estimate.Remaining_Waits else Virtual_String'("")));
+      Status_Ref.Set_Value (My_Status_Keys.Print_Estimate.Problem_Line, Long_Long_Integer (Estimate.Problem_Line));
+      Status_Ref.Set_Value (My_Status_Keys.Print_Estimate.Problem, Estimate.Problem);
    end Report_Print_Estimate;
 
    task body Status_Updater is
@@ -282,16 +130,17 @@ package body Prunt.Default_Modules.Internal_Status_Reporter is
                Pos : constant Position := Get_Position;
             begin
                for A in Axis_Name loop
-                  Status_Ref.Set_Value ("Homed", +A'Image, Axis_Is_Homed (A));
-                  Status_Ref.Set_Value ("Position", +A'Image, Pos (A) / mm);
+                  Status_Ref.Set_Value (My_Status_Keys.Homed (A), Axis_Is_Homed (A));
+                  Status_Ref.Set_Value (My_Status_Keys.Position (A), Pos (A) / mm);
                end loop;
-               Status_Ref.Set_Value ("Print status", "File name", Get_File_Name);
-               Status_Ref.Set_Value ("Print status", "Current line", Long_Long_Integer (File_Line_Count'(Get_Line)));
-               Status_Ref.Set_Value ("Print status", "Paused", Stepgen_Paused);
-               Status_Ref.Set_Value ("Print status", "Pause waits for resume", Stepgen_Pause_Waits);
-               Status_Ref.Set_Value ("Live overrides", "Feedrate scale", Live_Feedrate_Scale);
-               Status_Ref.Set_Value ("Live overrides", "Flow scale", Live_Flow_Scale);
-               Status_Ref.Set_Value ("Live overrides", "Maximum flow scale", Maximum_Live_Flow_Scale);
+               Status_Ref.Set_Value (My_Status_Keys.Print_Status.File_Name, Get_File_Name);
+               Status_Ref.Set_Value
+                 (My_Status_Keys.Print_Status.Current_Line, Long_Long_Integer (File_Line_Count'(Get_Line)));
+               Status_Ref.Set_Value (My_Status_Keys.Print_Status.Paused, Stepgen_Paused);
+               Status_Ref.Set_Value (My_Status_Keys.Print_Status.Pause_Waits_For_Resume, Stepgen_Pause_Waits);
+               Status_Ref.Set_Value (My_Status_Keys.Live_Overrides.Feedrate_Scale, Live_Feedrate_Scale);
+               Status_Ref.Set_Value (My_Status_Keys.Live_Overrides.Flow_Scale, Live_Flow_Scale);
+               Status_Ref.Set_Value (My_Status_Keys.Live_Overrides.Maximum_Flow_Scale, Maximum_Live_Flow_Scale);
                Report_Print_Estimate (Status_Ref);
             end;
 

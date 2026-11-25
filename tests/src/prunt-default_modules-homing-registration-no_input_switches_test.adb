@@ -20,7 +20,8 @@
 with Ada.Exceptions;
 with VSS.Strings.Conversions;
 
-package body Prunt.Default_Modules.Homing.No_Input_Switches_Test is
+package body Prunt.Default_Modules.Homing.Registration.No_Input_Switches_Test is
+
 
    procedure Test_Initialize_Without_Input_Switches (T : in out Trendy_Test.Operation'Class);
 
@@ -28,11 +29,13 @@ package body Prunt.Default_Modules.Homing.No_Input_Switches_Test is
       use type Ada.Tags.Tag;
 
       package Motor_Drivers_Module renames Kinematics_Module.Motor_Drivers_Module;
+      package Basic_Motor_Drivers_Module renames Kinematics_Module.Basic_Motor_Drivers_Module;
 
-      Config_Saving_Device       : constant Config_Saving_Module.Module := (My_Modules.Module with null record);
-      Motor_Drivers_Device       : constant Motor_Drivers_Module.Module := (My_Modules.Module with null record);
-      Basic_Motor_Drivers_Device : constant Basic_Motor_Drivers_Module.Module := (My_Modules.Module with null record);
-      Kinematics_Device          : constant Kinematics_Module.Module := (My_Modules.Module with null record);
+      Config_Saving_Device       : constant Config_Saving_Registration.Module := (My_Modules.Module with null record);
+      Motor_Drivers_Device       : constant Motor_Drivers_Registration.Module := (My_Modules.Module with null record);
+      Basic_Motor_Drivers_Device : constant Basic_Motor_Drivers_Registration.Module :=
+        (My_Modules.Module with null record);
+      Kinematics_Device          : constant Kinematics_Registration.Module := (My_Modules.Module with null record);
       Homing_Device              : constant Module := (My_Modules.Module with null record);
       File                       : constant Config.Config_File :=
         Config.Create
@@ -70,6 +73,8 @@ package body Prunt.Default_Modules.Homing.No_Input_Switches_Test is
             return Config_Saving_Ref;
          elsif Tag = Motor_Drivers_Module.Module_Instance'Tag then
             return Motor_Drivers_Ref;
+         elsif Tag = Basic_Motor_Drivers_Module.Module_Instance'Tag then
+            return Basic_Motor_Drivers_Ref;
          elsif Tag = Kinematics_Module.Module_Instance'Tag then
             return Kinematics_Ref;
          else
@@ -109,7 +114,7 @@ package body Prunt.Default_Modules.Homing.No_Input_Switches_Test is
          Homing_Config.Homing.Axes (Axis).Homing_Method := (Kind => Set_To_Value, Set_To_Value => (others => <>));
       end loop;
       pragma Warnings (Off, "*modified by call, but value might not be referenced");
-      User_Config_To_Config_Data (Homing_Data, Homing_Config);
+      My_Config_Conversions.User_Config_To_Config_Data (Homing_Data, Homing_Config);
       pragma Warnings (On, "*modified by call, but value might not be referenced");
 
       Config_Saving_Ref.Set (Initialize_Config_Saving'Access);
@@ -130,4 +135,4 @@ package body Prunt.Default_Modules.Homing.No_Input_Switches_Test is
    function All_Tests return Trendy_Test.Test_Group
    is (Trendy_Test.Test_Group'[Test_Initialize_Without_Input_Switches'Unrestricted_Access]);
 
-end Prunt.Default_Modules.Homing.No_Input_Switches_Test;
+end Prunt.Default_Modules.Homing.Registration.No_Input_Switches_Test;

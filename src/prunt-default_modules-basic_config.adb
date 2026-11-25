@@ -17,6 +17,7 @@
 --  SOFTWARE.
 --------------------------------------------------
 
+with Prunt.Default_Modules.Basic_Config.Config_Conversions;
 with Prunt.Default_Modules.Basic_Config.Config_Paths;
 
 package body Prunt.Default_Modules.Basic_Config is
@@ -24,32 +25,16 @@ package body Prunt.Default_Modules.Basic_Config is
    pragma Extensions_Allowed (On);
 
    package My_Config_Paths is new Config_Paths;
+   package My_Config_Conversions is new Config_Conversions;
 
-   function Build_Schema return Config.Config_Property_Maps.Map is separate;
-
-   function Config_Data_To_User_Config (Data : Config.Config_Data) return User_Config is separate;
-
-   procedure User_Config_To_Config_Data (Data : in out Config.Config_Data; Config : User_Config) is separate;
-
-   overriding
-   function Config_Schema (This : Module) return Config.Versioned_Config_Schema'Class is
-   begin
-      return
-        Config.Versioned_Config_Schema'
-          (Version => 1, Module_Instance_Tag => Module_Instance'Tag, Top_Level_Items => Build_Schema);
-   end Config_Schema;
-
-   overriding
-   function Initialize
-     (This                : Module;
+   function Create
+     (Parsed_Config       : User_Config;
       Config_Data         : Config.Config_Data;
-      Report_Config_Error : access procedure (Path : Config.Config_Path; Message : Virtual_String);
-      Status_Emitter      : Status_Manager.Status_Emitter;
-      Get_Other_Instance  : access function (Tag : Ada.Tags.Tag) return My_Modules.Module_Instance_Shared_Pointers.Ref)
+      Report_Config_Error : access procedure (Path : Config.Config_Path; Message : Virtual_String))
       return My_Modules.Module_Instance'Class is
    begin
       return Result : Module_Instance do
-         Result.Initialize (Config_Data);
+         Result.Initialize (Parsed_Config, Config_Data);
          if Module_Instance_Interface'Class (Result).Prunt_Is_Disabled then
             --  TODO: GCC bug above? Cast should not be required?
             Report_Config_Error
@@ -57,18 +42,7 @@ package body Prunt.Default_Modules.Basic_Config is
                "Prunt is currently disabled. Enable after configuring all other settings.");
          end if;
       end return;
-   end Initialize;
-
-   overriding
-   procedure Gcode_Dispatch
-     (This               : Module_Instance;
-      Self_Ref           : My_Modules.Module_Instance_Shared_Pointers.Ref;
-      Args               : in out Gcode_Arguments.Arguments;
-      Planner            : Planner_Interface'Class;
-      Command_Identifier : Gcode_Command_Identifier) is
-   begin
-      raise Constraint_Error with "Not implemented.";
-   end Gcode_Dispatch;
+   end Create;
 
    protected body Module_Instance is
       procedure Start
@@ -79,16 +53,16 @@ package body Prunt.Default_Modules.Basic_Config is
          Self_Ref := Self_Ref_In;
       end Start;
 
-      procedure Initialize (Config_Data_In : Prunt.Config.Config_Data) is
+      procedure Initialize (Config_In : User_Config; Config_Data_In : Prunt.Config.Config_Data) is
       begin
+         Config := Config_In;
          Config_Data := Config_Data_In;
-         Config := Config_Data_To_User_Config (Config_Data);
       end Initialize;
 
       procedure Disable_Prunt is
       begin
          Config.Prunt.Enabled := False;
-         User_Config_To_Config_Data (Config_Data, Config);
+         My_Config_Conversions.User_Config_To_Config_Data (Config_Data, Config);
          Config_Data.Save;
       end Disable_Prunt;
 

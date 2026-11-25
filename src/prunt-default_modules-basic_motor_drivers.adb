@@ -21,57 +21,17 @@ package body Prunt.Default_Modules.Basic_Motor_Drivers is
 
    pragma Extensions_Allowed (On);
 
-   function Build_Schema return Config.Config_Property_Maps.Map is separate;
-
-   function Config_Data_To_User_Config (Data : Config.Config_Data) return User_Config is separate;
-
-   procedure User_Config_To_Config_Data (Data : in out Config.Config_Data; Config : User_Config) is separate;
-
-   overriding
-   function Config_Schema (This : Module) return Config.Versioned_Config_Schema'Class is
-      pragma Unreferenced (This);
-   begin
-      return
-        Config.Versioned_Config_Schema'
-          (Version => 1, Module_Instance_Tag => Module_Instance'Tag, Top_Level_Items => Build_Schema);
-   end Config_Schema;
-
-   overriding
-   function Gcode_Commands (This : Module) return Gcode_Command_Vectors.Vector is
-      pragma Unreferenced (This);
-   begin
-      return [];
-   end Gcode_Commands;
-
-   overriding
-   function Initialize
-     (This                : Module;
-      Config_Data         : Config.Config_Data;
-      Report_Config_Error : access procedure (Path : Config.Config_Path; Message : Virtual_String);
-      Status_Emitter      : Status_Manager.Status_Emitter;
-      Get_Other_Instance  : access function (Tag : Ada.Tags.Tag) return My_Modules.Module_Instance_Shared_Pointers.Ref)
-      return My_Modules.Module_Instance'Class
-   is
-      pragma Unreferenced (This, Report_Config_Error, Status_Emitter);
+   function Create
+     (Parsed_Config      : User_Config;
+      Get_Other_Instance : access function (Tag : Ada.Tags.Tag) return My_Modules.Module_Instance_Shared_Pointers.Ref)
+      return My_Modules.Module_Instance'Class is
    begin
       return Result : Module_Instance do
          Result.Initialize
-           (Config_In                         => Config_Data_To_User_Config (Config_Data),
+           (Config_In                         => Parsed_Config,
             Motor_Drivers_Module_Instance_Ref => Get_Other_Instance (Motor_Drivers_Module.Module_Instance'Tag));
       end return;
-   end Initialize;
-
-   overriding
-   procedure Gcode_Dispatch
-     (This               : Module_Instance;
-      Self_Ref           : My_Modules.Module_Instance_Shared_Pointers.Ref;
-      Args               : in out Gcode_Arguments.Arguments;
-      Planner            : Planner_Interface'Class;
-      Command_Identifier : Gcode_Command_Identifier) is
-   begin
-      pragma Unreferenced (This, Self_Ref, Args, Planner, Command_Identifier);
-      raise Constraint_Error with "Basic Motor Drivers does not define any G-code commands.";
-   end Gcode_Dispatch;
+   end Create;
 
    overriding
    procedure Enable_Motor (This : in out Basic_Motor_Handler) is

@@ -18,18 +18,11 @@
 --------------------------------------------------
 
 with Trendy_Test;
-with Prunt.Worker_Release_Test_Support;
 
 generic
-   State_Reads : in out Prunt.Worker_Release_Test_Support.Read_Fault;
-   --  Counts the switch state reads made through Input_Switch_Hardware and can make them fail.
-package Prunt.Default_Modules.Input_Switches.Test is
+package Prunt.Default_Modules.Blocking_Tracker.Registration.Test is
 
    function All_Tests return Trendy_Test.Test_Group;
-   --  Return input switch module tests.
+   --  Return tests of when an instance publishes its blocker status.
 
-   function Visibility_Tests return Trendy_Test.Test_Group;
-   --  Return the tests of which switches the configuration presents. They read no switch states, so they also suit
-   --  hardware whose switches are all hidden.
-
-end Prunt.Default_Modules.Input_Switches.Test;
+end Prunt.Default_Modules.Blocking_Tracker.Registration.Test;

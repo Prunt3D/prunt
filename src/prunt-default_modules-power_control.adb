@@ -22,17 +22,6 @@ package body Prunt.Default_Modules.Power_Control is
    pragma Extensions_Allowed (On);
 
    overriding
-   function Gcode_Commands (This : Module) return Gcode_Command_Vectors.Vector is separate;
-
-   overriding
-   procedure Gcode_Dispatch
-     (This               : Module_Instance;
-      Self_Ref           : My_Modules.Module_Instance_Shared_Pointers.Ref;
-      Args               : in out Gcode_Arguments.Arguments;
-      Planner            : Planner_Interface'Class;
-      Command_Identifier : Gcode_Command_Identifier) is separate;
-
-   overriding
    procedure Process_After_Block (This : Power_State_Change_Event; Context : Block_End_Context'Class) is
    begin
       Context.Wait_For_Idle;
@@ -55,18 +44,6 @@ package body Prunt.Default_Modules.Power_Control is
       Context.Wait_For_Idle;
       Context.Log (+(if Power_Control_Hardware.Is_On.all then "Power supply is on" else "Power supply is off"));
    end Process_After_Block;
-
-   overriding
-   function Initialize
-     (This                : Module;
-      Config_Data         : Config.Config_Data;
-      Report_Config_Error : access procedure (Path : Config.Config_Path; Message : Virtual_String);
-      Status_Emitter      : Status_Manager.Status_Emitter;
-      Get_Other_Instance  : access function (Tag : Ada.Tags.Tag) return My_Modules.Module_Instance_Shared_Pointers.Ref)
-      return My_Modules.Module_Instance'Class is
-   begin
-      return Result : Module_Instance;
-   end Initialize;
 
    protected body Module_Instance is
       procedure Finalize is

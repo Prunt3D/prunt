@@ -27,37 +27,42 @@ with Prunt.Controller_Helpers;
 with Prunt.Controller_Helpers.Module_Initialization_Test;
 with Prunt.Default_Modules;
 with Prunt.Default_Modules.Basic_Motor_Drivers;
+with Prunt.Default_Modules.Basic_Motor_Drivers.Registration;
 with Prunt.Default_Modules.Basic_Motor_Drivers.Test;
 with Prunt.Default_Modules.Blocking_Tracker;
-with Prunt.Default_Modules.Blocking_Tracker.Test;
+with Prunt.Default_Modules.Blocking_Tracker.Registration.Test;
 with Prunt.Default_Modules.Thermistors;
-with Prunt.Default_Modules.Thermistors.Test;
+with Prunt.Default_Modules.Thermistors.Registration.Test;
 with Prunt.Default_Modules.Tachometers;
-with Prunt.Default_Modules.Tachometers.Test;
+with Prunt.Default_Modules.Tachometers.Registration.Test;
 with Prunt.Default_Modules.Input_Switches;
-with Prunt.Default_Modules.Input_Switches.Test;
+with Prunt.Default_Modules.Input_Switches.Registration.Test;
 with Prunt.Default_Modules.Heaters;
-with Prunt.Default_Modules.Heaters.Test;
+with Prunt.Default_Modules.Heaters.Registration.Test;
 with Prunt.Default_Modules.Input_Shapers;
-with Prunt.Default_Modules.Homing.Test;
-with Prunt.Default_Modules.Homing.No_Input_Switches_Test;
-with Prunt.Default_Modules.Input_Shapers.Test;
+with Prunt.Default_Modules.Homing.Registration.Test;
+with Prunt.Default_Modules.Homing.Registration.No_Input_Switches_Test;
+with Prunt.Default_Modules.Input_Shapers.Registration.Test;
 with Prunt.Default_Modules.Internal_Status_Reporter;
-with Prunt.Default_Modules.Internal_Status_Reporter.Test;
+with Prunt.Default_Modules.Internal_Status_Reporter.Registration.Test;
 with Prunt.Default_Modules.Config_Saving;
+with Prunt.Default_Modules.Config_Saving.Registration;
 with Prunt.Default_Modules.Idle_Emitter;
 with Prunt.Default_Modules.Machine_Idle_Timeout;
-with Prunt.Default_Modules.Machine_Idle_Timeout.Test;
+with Prunt.Default_Modules.Machine_Idle_Timeout.Registration;
+with Prunt.Default_Modules.Machine_Idle_Timeout.Registration.Test;
 with Prunt.Default_Modules.Motor_Drivers;
-with Prunt.Default_Modules.Motor_Drivers.Test;
+with Prunt.Default_Modules.Motor_Drivers.Registration.Test;
 with Prunt.Default_Modules.Kinematics;
-with Prunt.Default_Modules.Kinematics.Test;
+with Prunt.Default_Modules.Kinematics.Registration.Test;
 with Prunt.Default_Modules.Motion;
-with Prunt.Default_Modules.Motion.Test;
+with Prunt.Default_Modules.Motion.Registration.Test;
 with Prunt.Default_Modules.Power_Control;
-with Prunt.Default_Modules.Power_Control.Test;
+with Prunt.Default_Modules.Power_Control.Registration;
+with Prunt.Default_Modules.Power_Control.Registration.Test;
 with Prunt.Default_Modules.Smart_Plugs;
-with Prunt.Default_Modules.Smart_Plugs.Test;
+with Prunt.Default_Modules.Smart_Plugs.Registration;
+with Prunt.Default_Modules.Smart_Plugs.Registration.Test;
 with Prunt.Default_Modules.TMC2240_Drivers;
 with Prunt.Default_Modules.TMC2240_Drivers.Test;
 with Prunt.Smart_Plugs.Test;
@@ -128,7 +133,8 @@ procedure Tests is
      Machine_Idle_Timeout_Test_Default_Modules.Thermistors
        (Thermistor_Hardware => [others => (Reconfigure => null, Get_Temperature => null)]);
    package Cold_Extrusion_Blocking_Tracker is new Machine_Idle_Timeout_Test_Default_Modules.Blocking_Tracker;
-   package Blocking_Tracker_Test is new Cold_Extrusion_Blocking_Tracker.Test;
+   package Cold_Extrusion_Blocking_Tracker_Registration is new Cold_Extrusion_Blocking_Tracker.Registration;
+   package Blocking_Tracker_Test is new Cold_Extrusion_Blocking_Tracker_Registration.Test;
    Heater_Disable_Count : Natural := 0;
    Fail_Heater_Start    : Boolean := False;
    Heater_Current_Reads : Prunt.Worker_Release_Test_Support.Read_Fault;
@@ -184,16 +190,19 @@ procedure Tests is
               Get_Current     => Get_Heater_Current'Unrestricted_Access)],
         Thermistors_Module      => Cold_Extrusion_Thermistors,
         Blocking_Tracker_Module => Cold_Extrusion_Blocking_Tracker);
+   package Cold_Extrusion_Heaters_Registration is new Cold_Extrusion_Heaters.Registration;
    package Cold_Extrusion_Test is new
-     Cold_Extrusion_Heaters.Test
+     Cold_Extrusion_Heaters_Registration.Test
        (Heater_Disable_Count,
         Fail_Heater_Start,
         Heater_Current_Reads,
         Heater_Write_Hook,
         Heater_Hardware_Target,
-        On_Heater_Write);
+        On_Heater_Write,
+        Blocking_Tracker_Registration => Cold_Extrusion_Blocking_Tracker_Registration);
    package Excessive_Extrusion_Motor_Drivers is new Machine_Idle_Timeout_Test_Default_Modules.Motor_Drivers;
-   package Motor_Drivers_Test is new Excessive_Extrusion_Motor_Drivers.Test;
+   package Excessive_Extrusion_Motor_Drivers_Registration is new Excessive_Extrusion_Motor_Drivers.Registration;
+   package Motor_Drivers_Test is new Excessive_Extrusion_Motor_Drivers_Registration.Test;
    Basic_Motor_Power_Trace : VSS.Strings.Virtual_String;
    Fail_Basic_Motor_Power  : Boolean := False;
 
@@ -216,7 +225,8 @@ procedure Tests is
         My_Logger                   => Machine_Idle_Timeout_Test_Logger,
         Worker_Stop_Timeout         => 2.0);
    package Basic_Motor_Test_Motor_Drivers is new Basic_Motor_Test_Default_Modules.Motor_Drivers;
-   package Basic_Motor_Test_Motor_Drivers_Test is new Basic_Motor_Test_Motor_Drivers.Test;
+   package Basic_Motor_Test_Motor_Drivers_Registration is new Basic_Motor_Test_Motor_Drivers.Registration;
+   package Basic_Motor_Test_Motor_Drivers_Test is new Basic_Motor_Test_Motor_Drivers_Registration.Test;
 
    procedure Disable_Basic_Motor (Motor : Basic_Motor_Test_Name) is
       pragma Unreferenced (Motor);
@@ -261,22 +271,28 @@ procedure Tests is
    end Stop_Test_Capture;
    --  The capture that every test motor's board returns.
 
+   Excessive_Extrusion_Motor_Hardware :
+     constant Machine_Idle_Timeout_Test_Controller_Types.Motor_Hardware_Parameters_Array_Type :=
+       [others =>
+          (Kind                      => Prunt.TMC2240_UART_Kind,
+           Maximum_Delta_Per_Command => 1.0,
+           Double_Edge_Stepping      => False,
+           TMC2240_UART_Address      => 0,
+           TMC2240_Diag_0            => Machine_Idle_Timeout_Test_Name'First,
+           TMC2240_Diag_0_Push_Pull  => False,
+           TMC2240_UART_Write        => Prunt.TMC2240_Test_UART.Write'Access,
+           TMC2240_UART_Read         => Prunt.TMC2240_Test_UART.Read'Access,
+           TMC2240_Start_Capture     => Prunt.TMC2240_Test_UART.Start_Capture'Access,
+           TMC2240_Stop_Capture      => Stop_Test_Capture'Unrestricted_Access)];
    package TMC2240_Test_Drivers is new
      Machine_Idle_Timeout_Test_Default_Modules.TMC2240_Drivers
-       (Motor_Hardware           =>
-          [others =>
-             (Kind                      => Prunt.TMC2240_UART_Kind,
-              Maximum_Delta_Per_Command => 1.0,
-              Double_Edge_Stepping      => False,
-              TMC2240_UART_Address      => 0,
-              TMC2240_Diag_0            => Machine_Idle_Timeout_Test_Name'First,
-              TMC2240_Diag_0_Push_Pull  => False,
-              TMC2240_UART_Write        => Prunt.TMC2240_Test_UART.Write'Access,
-              TMC2240_UART_Read         => Prunt.TMC2240_Test_UART.Read'Access,
-              TMC2240_Start_Capture     => Prunt.TMC2240_Test_UART.Start_Capture'Access,
-              TMC2240_Stop_Capture      => Stop_Test_Capture'Unrestricted_Access)],
+       (Motor_Hardware           => Excessive_Extrusion_Motor_Hardware,
         Motor_Drivers_Module     => Excessive_Extrusion_Motor_Drivers,
         Report_Recoverable_Error => Prunt.TMC2240_Test_UART.Record_Reported_Error);
+   package Excessive_Extrusion_Basic_Motor_Drivers is new
+     Machine_Idle_Timeout_Test_Default_Modules.Basic_Motor_Drivers
+       (Motor_Hardware       => Excessive_Extrusion_Motor_Hardware,
+        Motor_Drivers_Module => Excessive_Extrusion_Motor_Drivers);
    package TMC2240_Drivers_Test is new
      TMC2240_Test_Drivers.Test (Create_Motor_Drivers_Instance => Motor_Drivers_Test.Create_Unconfigured_Instance);
    package Excessive_Extrusion_Transforms is new
@@ -285,23 +301,28 @@ procedure Tests is
         Machine_Idle_Timeout_Test_Controller_Types.Motor_Position);
    package Excessive_Extrusion_Kinematics is new
      Machine_Idle_Timeout_Test_Default_Modules.Kinematics
-       (Transforms           => Excessive_Extrusion_Transforms,
-        Config_Saving_Module => Machine_Idle_Timeout_Test_Config_Saving,
-        Motor_Drivers_Module => Excessive_Extrusion_Motor_Drivers);
-   package Kinematics_Test is new Excessive_Extrusion_Kinematics.Test;
+       (Transforms                 => Excessive_Extrusion_Transforms,
+        Config_Saving_Module       => Machine_Idle_Timeout_Test_Config_Saving,
+        Motor_Drivers_Module       => Excessive_Extrusion_Motor_Drivers,
+        Basic_Motor_Drivers_Module => Excessive_Extrusion_Basic_Motor_Drivers,
+        TMC2240_Drivers_Module     => TMC2240_Test_Drivers);
+   package Excessive_Extrusion_Kinematics_Registration is new Excessive_Extrusion_Kinematics.Registration;
+   package Kinematics_Test is new Excessive_Extrusion_Kinematics_Registration.Test;
    package Excessive_Extrusion_Motion is new
      Machine_Idle_Timeout_Test_Default_Modules.Motion
        (Config_Saving_Module          => Machine_Idle_Timeout_Test_Config_Saving,
         Kinematics_Module             => Excessive_Extrusion_Kinematics,
         Pending_State_Queue_Length    => 10,
         Pending_Feedrate_Queue_Length => 20);
-   package Excessive_Extrusion_Test is new Excessive_Extrusion_Motion.Test;
+   package Excessive_Extrusion_Motion_Registration is new Excessive_Extrusion_Motion.Registration;
+   package Excessive_Extrusion_Test is new Excessive_Extrusion_Motion_Registration.Test;
    package Input_Shapers_Module is new
      Machine_Idle_Timeout_Test_Default_Modules.Input_Shapers
        (Config_Saving_Module => Machine_Idle_Timeout_Test_Config_Saving,
         Kinematics_Module    => Excessive_Extrusion_Kinematics,
         Interpolation_Time   => 0.000_05 * Prunt.s);
-   package Input_Shapers_Test is new Input_Shapers_Module.Test;
+   package Input_Shapers_Module_Registration is new Input_Shapers_Module.Registration;
+   package Input_Shapers_Test is new Input_Shapers_Module_Registration.Test;
    Power_Trace : VSS.Strings.Virtual_String;
 
    procedure Turn_Power_On is
@@ -332,8 +353,10 @@ procedure Tests is
    package Smart_Plugs_Module is new
      Machine_Idle_Timeout_Test_Default_Modules.Smart_Plugs
        (Request_Smart_Plug_Shutdown => Request_Smart_Plug_Shutdown);
-   package Smart_Plugs_Test is new Smart_Plugs_Module.Test (Power_Trace);
-   package Power_Control_Test is new Power_Control_Module.Test (Power_Trace);
+   package Smart_Plugs_Module_Registration is new Smart_Plugs_Module.Registration;
+   package Smart_Plugs_Test is new Smart_Plugs_Module_Registration.Test (Power_Trace);
+   package Power_Control_Module_Registration is new Power_Control_Module.Registration;
+   package Power_Control_Test is new Power_Control_Module_Registration.Test (Power_Trace);
 
    function Status_Reporter_Position return Prunt.Position is
       use type Prunt.Length;
@@ -366,7 +389,8 @@ procedure Tests is
         Live_Flow_Scale         => Status_Reporter_Live_Scale,
         Maximum_Live_Flow_Scale => Status_Reporter_Live_Scale,
         Axis_Is_Homed           => Status_Reporter_Axis_Is_Homed);
-   package Internal_Status_Reporter_Test is new Internal_Status_Reporter_Module.Test;
+   package Internal_Status_Reporter_Module_Registration is new Internal_Status_Reporter_Module.Registration;
+   package Internal_Status_Reporter_Test is new Internal_Status_Reporter_Module_Registration.Test;
    package Dispatch_Helpers is new Prunt.Controller_Helpers (Machine_Idle_Timeout_Test_Controller_Types);
    package Module_Initialization_Test is new Dispatch_Helpers.Module_Initialization_Test;
 
@@ -377,10 +401,11 @@ procedure Tests is
 
       Both_Modules     : constant Gcode_Dispatch_Maps.Map :=
         Build_Gcode_Dispatch_Map
-          (["Power Control" => Power_Control_Module.Module'(Modules.Module with null record),
-            "Smart Plug"    => Smart_Plugs_Module.Module'(Modules.Module with null record)]);
+          (["Power Control" => Power_Control_Module_Registration.Module'(Modules.Module with null record),
+            "Smart Plug"    => Smart_Plugs_Module_Registration.Module'(Modules.Module with null record)]);
       Only_Smart_Plugs : constant Gcode_Dispatch_Maps.Map :=
-        Build_Gcode_Dispatch_Map (["Smart Plug" => Smart_Plugs_Module.Module'(Modules.Module with null record)]);
+        Build_Gcode_Dispatch_Map
+          (["Smart Plug" => Smart_Plugs_Module_Registration.Module'(Modules.Module with null record)]);
       Bare_Args        : constant Prunt.Gcode_Arguments.Arguments := Prunt.Gcode_Arguments.Parse_Arguments ("M81");
       Plug_Args        : constant Prunt.Gcode_Arguments.Arguments := Prunt.Gcode_Arguments.Parse_Arguments ("M81 P");
    begin
@@ -404,8 +429,10 @@ procedure Tests is
       use Dispatch_Helpers;
       package Modules renames Machine_Idle_Timeout_Test_Controller_Types.My_Modules;
 
-      Plug         : constant Modules.Module'Class := Smart_Plugs_Module.Module'(Modules.Module with null record);
-      Power        : constant Modules.Module'Class := Power_Control_Module.Module'(Modules.Module with null record);
+      Plug         : constant Modules.Module'Class :=
+        Smart_Plugs_Module_Registration.Module'(Modules.Module with null record);
+      Power        : constant Modules.Module'Class :=
+        Power_Control_Module_Registration.Module'(Modules.Module with null record);
       Selected     : constant Machine_Idle_Timeout_Test_Controller_Types.Module_Maps.Map := ["Smart Plug" => Plug];
       All_Defaults : constant Machine_Idle_Timeout_Test_Controller_Types.Module_Maps.Map :=
         ["Smart Plug" => Plug, "Power Control" => Power];
@@ -464,8 +491,9 @@ procedure Tests is
        (Config_Saving_Module => Machine_Idle_Timeout_Test_Config_Saving,
         Idle_Emitter_Module  => Machine_Idle_Timeout_Test_Idle_Emitter,
         Request_Shutdown     => Request_Machine_Idle_Timeout_Shutdown);
+   package Machine_Idle_Timeout_Test_Module_Registration is new Machine_Idle_Timeout_Test_Module.Registration;
    package Machine_Idle_Timeout_Test is new
-     Machine_Idle_Timeout_Test_Module.Test
+     Machine_Idle_Timeout_Test_Module_Registration.Test
        (Get_Report_Count   => Get_Timeout_Report_Count,
         Reset_Report_Count => Reset_Timeout_Report_Count);
 
@@ -476,7 +504,8 @@ procedure Tests is
 
       Dispatch_Map : constant Gcode_Dispatch_Maps.Map :=
         Build_Gcode_Dispatch_Map
-          (["Machine Idle Timeout" => Machine_Idle_Timeout_Test_Module.Module'(Modules.Module with null record)]);
+          (["Machine Idle Timeout" =>
+              Machine_Idle_Timeout_Test_Module_Registration.Module'(Modules.Module with null record)]);
 
       function Owner (Line : Virtual_String) return Virtual_String
       is (Find_Module_Name (Dispatch_Map, ('M', 85), Prunt.Gcode_Arguments.Parse_Arguments (Line)));
@@ -532,24 +561,28 @@ procedure Tests is
           [others =>
              (Reconfigure     => Reconfigure_Fault_Injected_Thermistor'Unrestricted_Access,
               Get_Temperature => Get_Fault_Injected_Temperature'Unrestricted_Access)]);
-   package Thermistors_Module_Test is new Fault_Injected_Thermistors.Test (Thermistor_Reads);
+   package Fault_Injected_Thermistors_Registration is new Fault_Injected_Thermistors.Registration;
+   package Thermistors_Module_Test is new Fault_Injected_Thermistors_Registration.Test (Thermistor_Reads);
    package Fault_Injected_Tachometers is new
      Machine_Idle_Timeout_Test_Default_Modules.Tachometers
        (Tachometer_Hardware =>
           [others => (Get_Pulse_Frequency => Get_Fault_Injected_Pulse_Frequency'Unrestricted_Access)]);
-   package Tachometers_Module_Test is new Fault_Injected_Tachometers.Test (Tachometer_Reads);
+   package Fault_Injected_Tachometers_Registration is new Fault_Injected_Tachometers.Registration;
+   package Tachometers_Module_Test is new Fault_Injected_Tachometers_Registration.Test (Tachometer_Reads);
    package Fault_Injected_Input_Switches is new
      Machine_Idle_Timeout_Test_Default_Modules.Input_Switches
        (Input_Switch_Hardware =>
           [others => (Visible_To_User => True, Get_State => Get_Fault_Injected_Switch_State'Unrestricted_Access)]);
-   package Input_Switches_Module_Test is new Fault_Injected_Input_Switches.Test (Input_Switch_Reads);
+   package Fault_Injected_Input_Switches_Registration is new Fault_Injected_Input_Switches.Registration;
+   package Input_Switches_Module_Test is new Fault_Injected_Input_Switches_Registration.Test (Input_Switch_Reads);
    package Hidden_Input_Switches is new
      Machine_Idle_Timeout_Test_Default_Modules.Input_Switches
        (Input_Switch_Hardware => [others => (Visible_To_User => False, Get_State => null)]);
    --  Hardware whose only switch is hidden from the user, such as a TMC DIAG0 input.
    Hidden_Input_Switch_Reads : Prunt.Worker_Release_Test_Support.Read_Fault;
    --  Unused: only the visibility tests, which read no switch states, run for Hidden_Input_Switches.
-   package Hidden_Input_Switches_Test is new Hidden_Input_Switches.Test (Hidden_Input_Switch_Reads);
+   package Hidden_Input_Switches_Registration is new Hidden_Input_Switches.Registration;
+   package Hidden_Input_Switches_Test is new Hidden_Input_Switches_Registration.Test (Hidden_Input_Switch_Reads);
    package Homing_Module is new
      Machine_Idle_Timeout_Test_Default_Modules.Homing
        (Config_Saving_Module   => Machine_Idle_Timeout_Test_Config_Saving,
@@ -557,7 +590,9 @@ procedure Tests is
         Input_Switches_Module  => Fault_Injected_Input_Switches,
         TMC2240_Drivers_Module => TMC2240_Test_Drivers,
         Interpolation_Time     => 0.000_1 * Prunt.s);
-   package Homing_Test is new Homing_Module.Test;
+   package Homing_Module_Registration is new Homing_Module.Registration;
+   package Homing_Test is new
+     Homing_Module_Registration.Test (Kinematics_Registration => Excessive_Extrusion_Kinematics_Registration);
 
    type No_Input_Switch_Name is range 1 .. 0;
    --  Hardware without input switches, such as a board with only basic motor drivers.
@@ -597,9 +632,11 @@ procedure Tests is
      Prunt.Kinematic_Transforms (Machine_Idle_Timeout_Test_Name, No_Input_Switch_Controller_Types.Motor_Position);
    package No_Input_Switch_Kinematics is new
      No_Input_Switch_Default_Modules.Kinematics
-       (Transforms           => No_Input_Switch_Transforms,
-        Config_Saving_Module => No_Input_Switch_Config_Saving,
-        Motor_Drivers_Module => No_Input_Switch_Motor_Drivers);
+       (Transforms                 => No_Input_Switch_Transforms,
+        Config_Saving_Module       => No_Input_Switch_Config_Saving,
+        Motor_Drivers_Module       => No_Input_Switch_Motor_Drivers,
+        Basic_Motor_Drivers_Module => No_Input_Switch_Basic_Motor_Drivers,
+        TMC2240_Drivers_Module     => No_Input_Switch_TMC2240_Drivers);
    package No_Input_Switch_Input_Switches is new
      No_Input_Switch_Default_Modules.Input_Switches (Input_Switch_Hardware => []);
    package No_Input_Switch_Homing is new
@@ -609,8 +646,17 @@ procedure Tests is
         Input_Switches_Module  => No_Input_Switch_Input_Switches,
         TMC2240_Drivers_Module => No_Input_Switch_TMC2240_Drivers,
         Interpolation_Time     => 0.000_1 * Prunt.s);
+   package No_Input_Switch_Config_Saving_Registration is new No_Input_Switch_Config_Saving.Registration;
+   package No_Input_Switch_Motor_Drivers_Registration is new No_Input_Switch_Motor_Drivers.Registration;
+   package No_Input_Switch_Basic_Motor_Drivers_Registration is new No_Input_Switch_Basic_Motor_Drivers.Registration;
+   package No_Input_Switch_Kinematics_Registration is new No_Input_Switch_Kinematics.Registration;
+   package No_Input_Switch_Homing_Registration is new No_Input_Switch_Homing.Registration;
    package No_Input_Switch_Homing_Test is new
-     No_Input_Switch_Homing.No_Input_Switches_Test (Basic_Motor_Drivers_Module => No_Input_Switch_Basic_Motor_Drivers);
+     No_Input_Switch_Homing_Registration.No_Input_Switches_Test
+       (Config_Saving_Registration       => No_Input_Switch_Config_Saving_Registration,
+        Motor_Drivers_Registration       => No_Input_Switch_Motor_Drivers_Registration,
+        Basic_Motor_Drivers_Registration => No_Input_Switch_Basic_Motor_Drivers_Registration,
+        Kinematics_Registration          => No_Input_Switch_Kinematics_Registration);
 
    package Moving_Averages_Float is new Prunt.Moving_Averages (Float);
    package Moving_Averages_Float_Test is new Moving_Averages_Float.Test;

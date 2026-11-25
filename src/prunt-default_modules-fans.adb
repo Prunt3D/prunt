@@ -19,10 +19,13 @@
 
 with Ada.Strings;       use Ada.Strings;
 with Ada.Strings.Fixed; use Ada.Strings.Fixed;
+with Prunt.Default_Modules.Fans.Status_Keys;
 
 package body Prunt.Default_Modules.Fans is
 
    pragma Extensions_Allowed (On);
+
+   package My_Status_Keys is new Status_Keys;
 
    use type Gcode_Arguments.Argument_Integer;
 
@@ -72,53 +75,14 @@ package body Prunt.Default_Modules.Fans is
       end case;
    end PWM_Frequency;
 
-   function Build_Schema return Config.Config_Property_Maps.Map is separate;
-
-   function Config_Data_To_User_Config (Data : Config.Config_Data) return User_Config is separate;
-
-   procedure User_Config_To_Config_Data (Data : in out Config.Config_Data; Config : User_Config) is separate;
-
-   overriding
-   function Config_Schema (This : Module) return Config.Versioned_Config_Schema'Class is
-   begin
-      return
-        Config.Versioned_Config_Schema'
-          (Version => 1, Module_Instance_Tag => Module_Instance'Tag, Top_Level_Items => Build_Schema);
-   end Config_Schema;
-
-   overriding
-   function Gcode_Commands (This : Module) return Gcode_Command_Vectors.Vector is separate;
-
-   overriding
-   function Initialize
-     (This                : Module;
-      Config_Data         : Config.Config_Data;
-      Report_Config_Error : access procedure (Path : Config.Config_Path; Message : Virtual_String);
-      Status_Emitter      : Status_Manager.Status_Emitter;
-      Get_Other_Instance  : access function (Tag : Ada.Tags.Tag) return My_Modules.Module_Instance_Shared_Pointers.Ref)
-      return My_Modules.Module_Instance'Class
-   is
-      pragma Unreferenced (This, Report_Config_Error, Get_Other_Instance);
-
-      Parsed_Config : constant User_Config := Config_Data_To_User_Config (Config_Data);
+   function Create
+     (Parsed_Config : User_Config; Status_Emitter : Status_Manager.Status_Emitter)
+      return My_Modules.Module_Instance'Class is
    begin
       return Result : Module_Instance do
          Result.Initialize (Parsed_Config, Status_Emitter);
       end return;
-   end Initialize;
-
-   overriding
-   function Status_Schema (This : Module) return Status_Manager.Status_Group_Maps.Map is
-      pragma Unreferenced (This);
-   begin
-      return
-        ["Speed" =>
-           [for F in Fan_Name use+F'Image =>
-              (Kind        => Status_Manager.Real_Kind,
-               Unit        => "×",
-               Description => "Requested speed of fan " & (+F'Image),
-               Condition   => "")]];
-   end Status_Schema;
+   end Create;
 
    overriding
    procedure Process (This : Fan_Speed_Change; Last_Command_Index : Command_Index) is
@@ -129,21 +93,13 @@ package body Prunt.Default_Modules.Fans is
       This.Speed_Status.Set_Value (This.Duty_Cycle);
    end Process;
 
-   overriding
-   procedure Gcode_Dispatch
-     (This               : Module_Instance;
-      Self_Ref           : My_Modules.Module_Instance_Shared_Pointers.Ref;
-      Args               : in out Gcode_Arguments.Arguments;
-      Planner            : Planner_Interface'Class;
-      Command_Identifier : Gcode_Command_Identifier) is separate;
-
    protected body Module_Instance is
       procedure Initialize (Config_In : User_Config; Status_Emitter_In : Status_Manager.Status_Emitter) is
       begin
          Config := Config_In;
 
          for F in Fan_Name loop
-            Speed_Status_Setters (F) := Status_Emitter_In.Get_Lock_Free_Setter ("Speed", +F'Image);
+            Speed_Status_Setters (F) := Status_Emitter_In.Get_Lock_Free_Setter (My_Status_Keys.Speed (F));
          end loop;
       end Initialize;
 

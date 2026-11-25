@@ -19,9 +19,6 @@
 
 pragma Extensions_Allowed (On);
 
-with Ada.Tags;
-with Prunt.Config;
-with Prunt.Gcode_Arguments;
 with Prunt.Module_Types; use Prunt.Module_Types;
 
 --  TODO: No hardware that ships with Prunt uses this module. The only power switching in use is the smart plug module
@@ -42,32 +39,8 @@ generic
    Power_Control_Hardware : My_Controller_Generic_Types.Power_Control_Hardware_Parameters;
 package Prunt.Default_Modules.Power_Control is
 
-   type Module is new My_Modules.Module with null record;
-
-   overriding
-   function Gcode_Commands (This : Module) return Gcode_Command_Vectors.Vector;
-   --  Return the supported G-code commands.
-
-   type Module_Instance (<>) is synchronized new My_Modules.Module_Instance with private;
-
-   overriding
-   function Initialize
-     (This                : Module;
-      Config_Data         : Config.Config_Data;
-      Report_Config_Error : access procedure (Path : Config.Config_Path; Message : Virtual_String);
-      Status_Emitter      : Status_Manager.Status_Emitter;
-      Get_Other_Instance  : access function (Tag : Ada.Tags.Tag) return My_Modules.Module_Instance_Shared_Pointers.Ref)
-      return My_Modules.Module_Instance'Class;
-   --  Create a module instance.
-
-   overriding
-   procedure Gcode_Dispatch
-     (This               : Module_Instance;
-      Self_Ref           : My_Modules.Module_Instance_Shared_Pointers.Ref;
-      Args               : in out Gcode_Arguments.Arguments;
-      Planner            : Planner_Interface'Class;
-      Command_Identifier : Gcode_Command_Identifier);
-   --  Dispatch a G-code command.
+   type Module_Instance (<>) is synchronized new My_Modules.Module_Instance with private
+   with Annotate => (Prunt_Config, Module_Instance);
 
 private
 

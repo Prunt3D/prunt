@@ -25,7 +25,8 @@ with Prunt.Worker_Release_Test_Support;
 
 with Prunt.Default_Modules.Input_Shapers.Config_Paths;
 
-package body Prunt.Default_Modules.Input_Shapers.Test is
+package body Prunt.Default_Modules.Input_Shapers.Registration.Test is
+
 
    use type Prunt.Input_Shapers.Zero_Vibration_Deriviatives_Count;
 
@@ -50,12 +51,14 @@ package body Prunt.Default_Modules.Input_Shapers.Test is
             Data     : Config.Config_Data := File.Get_Data ("Input_Shapers");
             Instance : Module_Instance;
          begin
-            Instance.Initialize (Config_Data_To_User_Config (Data), Data, [others => True]);
+            Instance.Initialize (My_Config_Conversions.Config_Data_To_User_Config (Data), Data, [others => True]);
             Instance.Apply_Runtime_Config (Updates);
 
             for Update in Updates.Iterate loop
                T.Assert
-                 (Config_Data_To_User_Config (Data).Input_Shaping (Input_Shaping_Update_Maps.Key (Update)).Kind
+                 (My_Config_Conversions.Config_Data_To_User_Config (Data)
+                    .Input_Shaping (Input_Shaping_Update_Maps.Key (Update))
+                    .Kind
                   = Input_Shaping_Update_Maps.Element (Update).Kind,
                   "the live configuration selects the new kind");
             end loop;
@@ -70,7 +73,7 @@ package body Prunt.Default_Modules.Input_Shapers.Test is
          declare
             Data : constant Config.Config_Data := File.Get_Data ("Input_Shapers");
          begin
-            return Config_Data_To_User_Config (Data);
+            return My_Config_Conversions.Config_Data_To_User_Config (Data);
          end;
       end Saved_Config;
 
@@ -151,7 +154,7 @@ package body Prunt.Default_Modules.Input_Shapers.Test is
          declare
             Data : constant Config.Config_Data := File.Get_Data ("Input_Shapers");
          begin
-            return Config_Data_To_User_Config (Data);
+            return My_Config_Conversions.Config_Data_To_User_Config (Data);
          end;
       end Saved_Config;
 
@@ -181,7 +184,8 @@ package body Prunt.Default_Modules.Input_Shapers.Test is
             function Create_Instance return My_Modules.Module_Instance_Parent'Class is
             begin
                return Instance : Module_Instance do
-                  Instance.Initialize (Config_Data_To_User_Config (Data), Data, [others => True]);
+                  Instance.Initialize
+                    (My_Config_Conversions.Config_Data_To_User_Config (Data), Data, [others => True]);
                end return;
             end Create_Instance;
 
@@ -249,7 +253,7 @@ package body Prunt.Default_Modules.Input_Shapers.Test is
          function Create_Instance return My_Modules.Module_Instance_Parent'Class is
          begin
             return Instance : Module_Instance do
-               Instance.Initialize (Config_Data_To_User_Config (Data), Data, [others => True]);
+               Instance.Initialize (My_Config_Conversions.Config_Data_To_User_Config (Data), Data, [others => True]);
             end return;
          end Create_Instance;
 
@@ -333,7 +337,7 @@ package body Prunt.Default_Modules.Input_Shapers.Test is
          function Create_Instance return My_Modules.Module_Instance_Parent'Class is
          begin
             return Instance : Module_Instance do
-               Instance.Initialize (Config_Data_To_User_Config (Data), Data, [others => True]);
+               Instance.Initialize (My_Config_Conversions.Config_Data_To_User_Config (Data), Data, [others => True]);
             end return;
          end Create_Instance;
 
@@ -413,4 +417,4 @@ package body Prunt.Default_Modules.Input_Shapers.Test is
           Test_Non_Object_Payloads_Are_Rejected'Unrestricted_Access,
           Test_Low_Frequencies_Are_Rejected'Unrestricted_Access]);
 
-end Prunt.Default_Modules.Input_Shapers.Test;
+end Prunt.Default_Modules.Input_Shapers.Registration.Test;

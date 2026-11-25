@@ -18,11 +18,16 @@
 --------------------------------------------------
 
 with Trendy_Test;
+with Prunt.Worker_Release_Test_Support;
 
 generic
-package Prunt.Default_Modules.Blocking_Tracker.Test is
+   Temperature_Reads : in out Prunt.Worker_Release_Test_Support.Read_Fault;
+   --  Counts the temperature reads made through Thermistor_Hardware and can make them fail. Every test resets it and
+   --  starts a reporter that reads through it, so only the reporter release test registers as a parallel test. The
+   --  others run sequentially, after every parallel test has finished.
+package Prunt.Default_Modules.Thermistors.Registration.Test is
 
    function All_Tests return Trendy_Test.Test_Group;
-   --  Return tests of when an instance publishes its blocker status.
+   --  Return thermistor module tests.
 
-end Prunt.Default_Modules.Blocking_Tracker.Test;
+end Prunt.Default_Modules.Thermistors.Registration.Test;

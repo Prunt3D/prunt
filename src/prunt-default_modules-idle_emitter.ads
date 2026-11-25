@@ -22,15 +22,10 @@
 pragma Extensions_Allowed (On);
 
 with Ada.Containers.Vectors;
-with Ada.Tags;
-with Prunt.Config;
-with Prunt.Gcode_Arguments;
 with Prunt.Module_Types; use Prunt.Module_Types;
 
 generic
 package Prunt.Default_Modules.Idle_Emitter is
-
-   type Module is new My_Modules.Module with null record;
 
    type Idle_Notification_Receiver is synchronized interface;
 
@@ -53,20 +48,8 @@ package Prunt.Default_Modules.Idle_Emitter is
    type Module_Instance (<>) is synchronized
      new My_Modules.Module_Instance
      and Idle_Notification_Emitter
-     and Module_Types.Idle_Notification_Receiver with private;
-
-   overriding
-   procedure Finalize (This : in out Module_Instance) is null;
-
-   overriding
-   function Initialize
-     (This                : Module;
-      Config_Data         : Config.Config_Data;
-      Report_Config_Error : access procedure (Path : Config.Config_Path; Message : Virtual_String);
-      Status_Emitter      : Status_Manager.Status_Emitter;
-      Get_Other_Instance  : access function (Tag : Ada.Tags.Tag) return My_Modules.Module_Instance_Shared_Pointers.Ref)
-      return My_Modules.Module_Instance'Class;
-   --  Create a module instance.
+     and Module_Types.Idle_Notification_Receiver with private
+   with Annotate => (Prunt_Config, Module_Instance);
 
 private
 
@@ -75,15 +58,6 @@ private
        (Positive,
         My_Modules.Module_Instance_Shared_Pointers.Ref,
         "=" => My_Modules.Module_Instance_Shared_Pointers."=");
-
-   overriding
-   procedure Gcode_Dispatch
-     (This               : Module_Instance;
-      Self_Ref           : My_Modules.Module_Instance_Shared_Pointers.Ref;
-      Args               : in out Gcode_Arguments.Arguments;
-      Planner            : Planner_Interface'Class;
-      Command_Identifier : Gcode_Command_Identifier);
-   --  Reject G-code dispatch.
 
    protected type Module_Instance is new My_Modules.Module_Instance
    and Idle_Notification_Emitter

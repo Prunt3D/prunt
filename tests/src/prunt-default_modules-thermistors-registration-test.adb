@@ -17,7 +17,9 @@
 --  SOFTWARE.
 --------------------------------------------------
 
-package body Prunt.Default_Modules.Thermistors.Test is
+
+package body Prunt.Default_Modules.Thermistors.Registration.Test is
+
 
    package Recording is new Prunt.Worker_Release_Test_Support.Flush_Recording;
 
@@ -129,7 +131,7 @@ package body Prunt.Default_Modules.Thermistors.Test is
          begin
             Flushed.Clear;
             Gcode_Dispatch
-              (Module_Instance (Instance_Ref.Get.Element.all), Instance_Ref, Args, Planner, ('M', Number));
+              (Module'(My_Modules.Module with null record), Instance_Ref, Args, Planner, ('M', Number));
             Gcode_Arguments.Validate_All_Consumed (Args);
          end Dispatch;
 
@@ -184,4 +186,4 @@ package body Prunt.Default_Modules.Thermistors.Test is
    is (Trendy_Test.Test_Group'
          [Test_Reporter_Release'Unrestricted_Access, Test_Long_Auto_Report_Interval'Unrestricted_Access]);
 
-end Prunt.Default_Modules.Thermistors.Test;
+end Prunt.Default_Modules.Thermistors.Registration.Test;

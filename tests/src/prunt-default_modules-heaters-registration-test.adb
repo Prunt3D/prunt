@@ -23,7 +23,8 @@ with Prunt.JSON;
 with Prunt.Thermistors;
 with Prunt.Motion_Planner;
 
-package body Prunt.Default_Modules.Heaters.Test is
+package body Prunt.Default_Modules.Heaters.Registration.Test is
+
 
    type Mock_Planner is new Planner_Interface with record
       Reject_Queue : Boolean := False;
@@ -916,7 +917,7 @@ package body Prunt.Default_Modules.Heaters.Test is
 
    procedure Test_Wait_Follows_Live_Target (T : in out Trendy_Test.Operation'Class) is
       Device       : constant Module := (My_Modules.Module with null record);
-      Tracker      : constant Blocking_Tracker_Module.Module := (My_Modules.Module with null record);
+      Tracker      : constant Blocking_Tracker_Registration.Module := (My_Modules.Module with null record);
       Status       : constant Status_Manager.Status_Data_Collection :=
         Status_Manager.Build_Collection
           (["Heaters" => Device.Status_Schema, "Blocking_Tracker" => Tracker.Status_Schema]);
@@ -1059,4 +1060,4 @@ package body Prunt.Default_Modules.Heaters.Test is
           Test_Running_Thermistor_Status'Unrestricted_Access,
           Test_Wait_Follows_Live_Target'Unrestricted_Access]);
 
-end Prunt.Default_Modules.Heaters.Test;
+end Prunt.Default_Modules.Heaters.Registration.Test;

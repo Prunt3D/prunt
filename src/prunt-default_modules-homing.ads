@@ -26,7 +26,6 @@ with Prunt.Default_Modules.Config_Saving;
 with Prunt.Default_Modules.Input_Switches;
 with Prunt.Default_Modules.Kinematics;
 with Prunt.Default_Modules.TMC2240_Drivers;
-with Prunt.Gcode_Arguments;
 with Prunt.Limited_Shared_Pointers;
 with Prunt.Module_Types; use Prunt.Module_Types;
 
@@ -52,8 +51,6 @@ package Prunt.Default_Modules.Homing is
    procedure On_Homing_Axis_Finish (This : in out Homing_Event_Subscriber; Axis : Axis_Name) is abstract;
    --  Called just after homing of the given axis is complete and the axis position has been set. Called from the task
    --  executing the homing command. No guarantees are provided as to which task this will be called from.
-
-   type Module is new My_Modules.Module with null record;
 
    type Axis_Homing_Parameters_Kind is
      (No_Axis_Homing_Parameters_Kind, Use_Input_Switch_Kind, Use_StallGuard2_Kind, Use_StallGuard4_Kind);
@@ -85,14 +82,6 @@ package Prunt.Default_Modules.Homing is
             Use_StallGuard4 : Homing_StallGuard4_Parameters;
       end case;
    end record;
-
-   overriding
-   function Config_Schema (This : Module) return Config.Versioned_Config_Schema'Class;
-   --  Return the configuration schema.
-
-   overriding
-   function Gcode_Commands (This : Module) return Gcode_Command_Vectors.Vector;
-   --  Return the supported G-code commands.
 
    type Module_Instance_Interface is synchronized interface;
 
@@ -139,29 +128,8 @@ package Prunt.Default_Modules.Homing is
    --  detector and Threshold is in that detector's range, and when StallGuard_Threshold_Is_Overridden. On linear
    --  delta, where G28 homes the towers together with their own detectors, no axis has a threshold to set.
 
-   type Module_Instance (<>) is synchronized new My_Modules.Module_Instance and Module_Instance_Interface with private;
-
-   overriding
-   procedure Finalize (This : in out Module_Instance) is null;
-
-   overriding
-   function Initialize
-     (This                : Module;
-      Config_Data         : Config.Config_Data;
-      Report_Config_Error : access procedure (Path : Config.Config_Path; Message : Virtual_String);
-      Status_Emitter      : Status_Manager.Status_Emitter;
-      Get_Other_Instance  : access function (Tag : Ada.Tags.Tag) return My_Modules.Module_Instance_Shared_Pointers.Ref)
-      return My_Modules.Module_Instance'Class;
-   --  Create a module instance.
-
-   overriding
-   procedure Gcode_Dispatch
-     (This               : Module_Instance;
-      Self_Ref           : My_Modules.Module_Instance_Shared_Pointers.Ref;
-      Args               : in out Gcode_Arguments.Arguments;
-      Planner            : Planner_Interface'Class;
-      Command_Identifier : Gcode_Command_Identifier);
-   --  Dispatch a G-code command.
+   type Module_Instance (<>) is synchronized new My_Modules.Module_Instance and Module_Instance_Interface with private
+   with Annotate => (Prunt_Config, Module_Instance);
 
    procedure Home_Axes
      (Self_Ref : My_Modules.Module_Instance_Shared_Pointers.Ref;
@@ -576,17 +544,18 @@ private
    end record
    with Annotate => (Prunt_Config, Root_User_Config);
 
-   function Build_Schema return Config.Config_Property_Maps.Map;
-   --  Build the configuration schema.
-
-   function Config_Data_To_User_Config (Data : Config.Config_Data) return User_Config;
-   --  Convert validated configuration data.
+   function Create
+     (Parsed_Config       : User_Config;
+      Config_Data         : Config.Config_Data;
+      Report_Config_Error : access procedure (Path : Config.Config_Path; Message : Virtual_String);
+      Get_Other_Instance  : access function (Tag : Ada.Tags.Tag) return My_Modules.Module_Instance_Shared_Pointers.Ref)
+      return My_Modules.Module_Instance'Class
+   with Annotate => (Prunt_Config, Module_Constructor);
+   --  Create an instance with Parsed_Config, register Config_Data for saving and report homing settings that cannot
+   --  work.
 
    function Detector_Stop_State (This : Module_Instance; Detector : User_Config_Homing_Detector) return Boolean;
    --  Use physical-switch polarity for endstops and the hardware DIAG0 output mode for StallGuard.
-
-   procedure User_Config_To_Config_Data (Data : in out Config.Config_Data; Config : User_Config);
-   --  Store the configuration in Data.
 
    function Required_Loop_Count (Maximum_Travel : Length; Approach_Velocity : Velocity) return Dimensionless;
    --  Return the loop count that a pass of Maximum_Travel gets when it coasts at Approach_Velocity. As the planner may

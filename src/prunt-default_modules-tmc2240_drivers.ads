@@ -108,43 +108,11 @@ package Prunt.Default_Modules.TMC2240_Drivers is
    --  starts with Parameters, which are the steps between the driver's updates of the result it reads. Returns 1 if
    --  that motor is not a TMC2240 motor.
 
-   type Module is new My_Modules.Module with null record;
-
-   overriding
-   function Config_Schema (This : Module) return Config.Versioned_Config_Schema'Class;
-   --  Return the configuration schema.
-
-   overriding
-   function Gcode_Commands (This : Module) return Gcode_Command_Vectors.Vector;
-   --  Return the supported G-code commands.
-
-   overriding
-   function Status_Schema (This : Module) return Status_Manager.Status_Group_Maps.Map;
-   --  Return the status schema.
-
    type Module_Instance (<>) is synchronized
      new My_Modules.Module_Instance
      and Module_Instance_Interface
-     and Cancellation_Handler with private;
-
-   overriding
-   function Initialize
-     (This                : Module;
-      Config_Data         : Config.Config_Data;
-      Report_Config_Error : access procedure (Path : Config.Config_Path; Message : Virtual_String);
-      Status_Emitter      : Status_Manager.Status_Emitter;
-      Get_Other_Instance  : access function (Tag : Ada.Tags.Tag) return My_Modules.Module_Instance_Shared_Pointers.Ref)
-      return My_Modules.Module_Instance'Class;
-   --  Create a module instance.
-
-   overriding
-   procedure Gcode_Dispatch
-     (This               : Module_Instance;
-      Self_Ref           : My_Modules.Module_Instance_Shared_Pointers.Ref;
-      Args               : in out Gcode_Arguments.Arguments;
-      Planner            : Planner_Interface'Class;
-      Command_Identifier : Gcode_Command_Identifier);
-   --  Dispatch a G-code command.
+     and Cancellation_Handler with private
+   with Annotate => (Prunt_Config, Module_Instance);
 
 private
 
@@ -484,14 +452,128 @@ private
    --  each motor whose reading differs from its Input_Voltage by more than 10%, then raise
    --  Hardware_Config_Mismatch_Error if there were any. Call this before the derived registers are written.
 
-   function Build_Schema return Config.Config_Property_Maps.Map;
-   --  Build the configuration schema.
+   function Create
+     (Parsed_Config       : User_Config;
+      Report_Config_Error : access procedure (Path : Config.Config_Path; Message : Virtual_String);
+      Status_Emitter      : Status_Manager.Status_Emitter;
+      Get_Other_Instance  : access function (Tag : Ada.Tags.Tag) return My_Modules.Module_Instance_Shared_Pointers.Ref)
+      return My_Modules.Module_Instance'Class
+   with Annotate => (Prunt_Config, Module_Constructor);
+   --  Create an instance with Parsed_Config that drives the motors through the Motor Drivers module.
 
-   function Config_Data_To_User_Config (Data : Config.Config_Data) return User_Config;
-   --  Convert validated configuration data.
+   type Status_Temperature is array (Motor_Name) of Dimensionless;
 
-   procedure User_Config_To_Config_Data (Data : in out Config.Config_Data; Config : User_Config);
-   --  Store the configuration in Data.
+   type Status_StallGuard_Value is array (Motor_Name) of Long_Long_Integer;
+
+   type Status_Supply_Voltage is array (Motor_Name) of Dimensionless;
+
+   type Status_Overtemperature is array (Motor_Name) of Boolean;
+
+   type Status_Overtemperature_Pre_Warning is array (Motor_Name) of Boolean;
+
+   type Status_Stall_Detected is array (Motor_Name) of Boolean;
+
+   type Status_Driver_Error is array (Motor_Name) of Boolean;
+
+   type Status_Undervoltage_Charge_Pump is array (Motor_Name) of Boolean;
+
+   type Status_VM_Undervoltage is array (Motor_Name) of Boolean;
+
+   type Status_Short_To_VS_Phase_A is array (Motor_Name) of Boolean;
+
+   type Status_Short_To_VS_Phase_B is array (Motor_Name) of Boolean;
+
+   type Status_StealthChop_Active is array (Motor_Name) of Boolean;
+
+   type Status_Full_Step_Active is array (Motor_Name) of Boolean;
+
+   type Status_Short_To_GND_Phase_A is array (Motor_Name) of Boolean;
+
+   type Status_Short_To_GND_Phase_B is array (Motor_Name) of Boolean;
+
+   type Status_Open_Load_Phase_A is array (Motor_Name) of Boolean;
+
+   type Status_Open_Load_Phase_B is array (Motor_Name) of Boolean;
+
+   type Status_Motor_Standstill is array (Motor_Name) of Boolean;
+
+   type Module_Status is record
+      Temperature : Status_Temperature with
+        Annotate => (Prunt_Config, Unit, "°C"),
+        Annotate => (Prunt_Config, Present_When, "Motor_Hardware (Index).Kind = TMC2240_UART_Kind");
+      --  Driver temperature of motor ?
+
+      StallGuard_Value : Status_StallGuard_Value with
+        Annotate => (Prunt_Config, Present_When, "Motor_Hardware (Index).Kind = TMC2240_UART_Kind");
+      --  StallGuard result of motor ?
+
+      Supply_Voltage : Status_Supply_Voltage with
+        Annotate => (Prunt_Config, Unit, "V"),
+        Annotate => (Prunt_Config, Present_When, "Motor_Hardware (Index).Kind = TMC2240_UART_Kind");
+      --  Supply voltage of motor ?
+
+      Overtemperature : Status_Overtemperature with
+        Annotate => (Prunt_Config, Present_When, "Motor_Hardware (Index).Kind = TMC2240_UART_Kind");
+      --  Overtemperature flag of motor ?
+
+      Overtemperature_Pre_Warning : Status_Overtemperature_Pre_Warning with
+        Annotate => (Prunt_Config, Status_Name, "Overtemperature pre-warning"),
+        Annotate => (Prunt_Config, Present_When, "Motor_Hardware (Index).Kind = TMC2240_UART_Kind");
+      --  Overtemperature pre-warning of motor ?
+
+      Stall_Detected : Status_Stall_Detected with
+        Annotate => (Prunt_Config, Present_When, "Motor_Hardware (Index).Kind = TMC2240_UART_Kind");
+      --  Stall detected for motor ?
+
+      Driver_Error : Status_Driver_Error with
+        Annotate => (Prunt_Config, Present_When, "Motor_Hardware (Index).Kind = TMC2240_UART_Kind");
+      --  Driver error flag of motor ?
+
+      Undervoltage_Charge_Pump : Status_Undervoltage_Charge_Pump with
+        Annotate => (Prunt_Config, Present_When, "Motor_Hardware (Index).Kind = TMC2240_UART_Kind");
+      --  Undervoltage charge pump flag of motor ?
+
+      VM_Undervoltage : Status_VM_Undervoltage with
+        Annotate => (Prunt_Config, Present_When, "Motor_Hardware (Index).Kind = TMC2240_UART_Kind");
+      --  VM undervoltage flag of motor ?
+
+      Short_To_VS_Phase_A : Status_Short_To_VS_Phase_A with
+        Annotate => (Prunt_Config, Present_When, "Motor_Hardware (Index).Kind = TMC2240_UART_Kind");
+      --  Short to VS (phase A) flag of motor ?
+
+      Short_To_VS_Phase_B : Status_Short_To_VS_Phase_B with
+        Annotate => (Prunt_Config, Present_When, "Motor_Hardware (Index).Kind = TMC2240_UART_Kind");
+      --  Short to VS (phase B) flag of motor ?
+
+      StealthChop_Active : Status_StealthChop_Active with
+        Annotate => (Prunt_Config, Present_When, "Motor_Hardware (Index).Kind = TMC2240_UART_Kind");
+      --  StealthChop active flag of motor ?
+
+      Full_Step_Active : Status_Full_Step_Active with
+        Annotate => (Prunt_Config, Present_When, "Motor_Hardware (Index).Kind = TMC2240_UART_Kind");
+      --  Full step active flag of motor ?
+
+      Short_To_GND_Phase_A : Status_Short_To_GND_Phase_A with
+        Annotate => (Prunt_Config, Present_When, "Motor_Hardware (Index).Kind = TMC2240_UART_Kind");
+      --  Short to GND (phase A) flag of motor ?
+
+      Short_To_GND_Phase_B : Status_Short_To_GND_Phase_B with
+        Annotate => (Prunt_Config, Present_When, "Motor_Hardware (Index).Kind = TMC2240_UART_Kind");
+      --  Short to GND (phase B) flag of motor ?
+
+      Open_Load_Phase_A : Status_Open_Load_Phase_A with
+        Annotate => (Prunt_Config, Present_When, "Motor_Hardware (Index).Kind = TMC2240_UART_Kind");
+      --  Open load (phase A) flag of motor ?
+
+      Open_Load_Phase_B : Status_Open_Load_Phase_B with
+        Annotate => (Prunt_Config, Present_When, "Motor_Hardware (Index).Kind = TMC2240_UART_Kind");
+      --  Open load (phase B) flag of motor ?
+
+      Motor_Standstill : Status_Motor_Standstill with
+        Annotate => (Prunt_Config, Present_When, "Motor_Hardware (Index).Kind = TMC2240_UART_Kind");
+      --  Motor standstill flag of motor ?
+   end record
+   with Annotate => (Prunt_Config, Root_Status);
 
    function MRES_To_Dimensionless (MRES : TMC_Types.TMC2240.Microstep_Resolution_Type) return Dimensionless;
    --  Convert MRES to a microstep count.

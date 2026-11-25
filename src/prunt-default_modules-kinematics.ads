@@ -21,8 +21,10 @@ pragma Extensions_Allowed (On);
 
 with Ada.Tags;
 with Prunt.Config;
+with Prunt.Default_Modules.Basic_Motor_Drivers;
 with Prunt.Default_Modules.Config_Saving;
 with Prunt.Default_Modules.Motor_Drivers;
+with Prunt.Default_Modules.TMC2240_Drivers;
 with Prunt.Gcode_Arguments;
 with Prunt.Kinematic_Transforms;
 with Prunt.Live_Scale_Slews;
@@ -34,6 +36,12 @@ generic
    with package Transforms is new Prunt.Kinematic_Transforms (Motor_Name, Motor_Position);
    with package Config_Saving_Module is new Default_Modules.Config_Saving;
    with package Motor_Drivers_Module is new Default_Modules.Motor_Drivers;
+   with package Basic_Motor_Drivers_Module is new
+     Default_Modules.Basic_Motor_Drivers (Motor_Drivers_Module => Motor_Drivers_Module, others => <>);
+   with package TMC2240_Drivers_Module is new
+     Default_Modules.TMC2240_Drivers (Motor_Drivers_Module => Motor_Drivers_Module, others => <>);
+   --  The modules that give Motor_Drivers_Module each motor's configuration, which this module reads while it
+   --  initializes.
 package Prunt.Default_Modules.Kinematics is
 
    type Delta_Tower_Motor_Array is array (Transforms.Delta_Tower_Name, Motor_Name) of Boolean;
@@ -61,18 +69,8 @@ package Prunt.Default_Modules.Kinematics is
       end case;
    end record;
 
-   type Module is new My_Modules.Module with null record;
-
-   overriding
-   function Config_Schema (This : Module) return Config.Versioned_Config_Schema'Class;
-   --  Return the configuration schema.
-
    function Kinematics_Kind_Config_Path return Config.Config_Path;
    --  Return the typed path of the configured kinematics-kind selector for presentation dependencies.
-
-   overriding
-   function Gcode_Commands (This : Module) return Gcode_Command_Vectors.Vector;
-   --  Return the supported G-code commands.
 
    type Module_Instance_Interface is synchronized interface;
 
@@ -92,29 +90,8 @@ package Prunt.Default_Modules.Kinematics is
    is abstract;
    --  Return the kinematics information required to configure and execute homing.
 
-   type Module_Instance (<>) is synchronized new My_Modules.Module_Instance and Module_Instance_Interface with private;
-
-   overriding
-   procedure Finalize (This : in out Module_Instance) is null;
-
-   overriding
-   function Initialize
-     (This                : Module;
-      Config_Data         : Config.Config_Data;
-      Report_Config_Error : access procedure (Path : Config.Config_Path; Message : Virtual_String);
-      Status_Emitter      : Status_Manager.Status_Emitter;
-      Get_Other_Instance  : access function (Tag : Ada.Tags.Tag) return My_Modules.Module_Instance_Shared_Pointers.Ref)
-      return My_Modules.Module_Instance'Class;
-   --  Create a module instance.
-
-   overriding
-   procedure Gcode_Dispatch
-     (This               : Module_Instance;
-      Self_Ref           : My_Modules.Module_Instance_Shared_Pointers.Ref;
-      Args               : in out Gcode_Arguments.Arguments;
-      Planner            : Planner_Interface'Class;
-      Command_Identifier : Gcode_Command_Identifier);
-   --  Dispatch a G-code command.
+   type Module_Instance (<>) is synchronized new My_Modules.Module_Instance and Module_Instance_Interface with private
+   with Annotate => (Prunt_Config, Module_Instance);
 
 private
 
@@ -623,14 +600,14 @@ private
    end record
    with Annotate => (Prunt_Config, Root_User_Config);
 
-   function Build_Schema return Config.Config_Property_Maps.Map;
-   --  Build the configuration schema.
-
-   function Config_Data_To_User_Config (Data : Config.Config_Data) return User_Config;
-   --  Convert validated configuration data.
-
-   procedure User_Config_To_Config_Data (Data : in out Config.Config_Data; Config : User_Config);
-   --  Store the configuration in Data.
+   function Create
+     (Parsed_Config       : User_Config;
+      Config_Data         : Config.Config_Data;
+      Report_Config_Error : access procedure (Path : Config.Config_Path; Message : Virtual_String);
+      Get_Other_Instance  : access function (Tag : Ada.Tags.Tag) return My_Modules.Module_Instance_Shared_Pointers.Ref)
+      return My_Modules.Module_Instance'Class
+   with Annotate => (Prunt_Config, Module_Constructor);
+   --  Create an instance with Parsed_Config, register Config_Data for saving and map the motors to axes.
 
    function Planner_Workspace_Bounds (Config : User_Config_Workspace_Bounds) return Motion_Planner.Workspace_Bounds;
    --  Convert the configured workspace bounds to the representation used by the motion planner.

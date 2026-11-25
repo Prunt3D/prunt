@@ -20,6 +20,7 @@
 with Prunt.Thermistors;
 
 with Prunt.Default_Modules.Heaters.Config_Paths;
+with Prunt.Default_Modules.Heaters.Status_Keys;
 with Prunt.Generic_Lock;
 
 package body Prunt.Default_Modules.Heaters is
@@ -27,6 +28,7 @@ package body Prunt.Default_Modules.Heaters is
    pragma Extensions_Allowed (On);
 
    package My_Config_Paths is new Config_Paths;
+   package My_Status_Keys is new Status_Keys;
 
    use type Ada.Real_Time.Time;
    use type Ada.Real_Time.Time_Span;
@@ -67,23 +69,6 @@ package body Prunt.Default_Modules.Heaters is
          Queued_Write_In_Progress (Heater) := False;
          raise;
    end Write_Queued_Target;
-
-   function Build_Schema return Config.Config_Property_Maps.Map is separate;
-
-   function Config_Data_To_User_Config (Data : Config.Config_Data) return User_Config is separate;
-
-   procedure User_Config_To_Config_Data (Data : in out Config.Config_Data; Config : User_Config) is separate;
-
-   overriding
-   function Gcode_Commands (This : Module) return Gcode_Command_Vectors.Vector is separate;
-
-   overriding
-   procedure Gcode_Dispatch
-     (This               : Module_Instance;
-      Self_Ref           : My_Modules.Module_Instance_Shared_Pointers.Ref;
-      Args               : in out Gcode_Arguments.Arguments;
-      Planner            : Planner_Interface'Class;
-      Command_Identifier : Gcode_Command_Identifier) is separate;
 
    function Pause_Action_Changes_Target (Action : User_Config_Heater_Pause_Action) return Boolean
    is (Action.Kind in Set_Pause_Target);
@@ -129,56 +114,6 @@ package body Prunt.Default_Modules.Heaters is
                Bang_Bang_Hysteresis       => Config.Control_Method.Bang_Bang.Hysteresis);
       end case;
    end To_Heater_Parameters;
-
-   overriding
-   function Config_Schema (This : Module) return Config.Versioned_Config_Schema'Class is
-   begin
-      return
-        Config.Versioned_Config_Schema'
-          (Version => 1, Module_Instance_Tag => Module_Instance'Tag, Top_Level_Items => Build_Schema);
-   end Config_Schema;
-
-   overriding
-   function Status_Schema (This : Module) return Status_Manager.Status_Group_Maps.Map is
-      pragma Unreferenced (This);
-
-      Result   : Status_Manager.Status_Group_Maps.Map :=
-        ["Target"     =>
-           [for H in Heater_Name use+H'Image =>
-              (Kind        => Status_Manager.Real_Kind,
-               Unit        => "°C",
-               Description => "Requested target temperature of heater " & (+H'Image),
-               Condition   => "")],
-         "Thermistor" =>
-           [for H in Heater_Name use+H'Image =>
-              (Kind        => Status_Manager.String_Kind,
-               Unit        => "",
-               Description =>
-                 "Thermistor that heater "
-                 & (+H'Image)
-                 & " is controlled by in the running configuration, or empty if the heater is disabled. A saved "
-                 & "change to the configuration only shows here once the server restarts with it.",
-               Condition   => "")]];
-      Currents : Status_Manager.Status_Value_Maps.Map;
-   begin
-      for H in Heater_Name loop
-         if Heater_Hardware (H).Get_Current /= null then
-            Currents.Insert
-              (+H'Image,
-               (Kind        => Status_Manager.Real_Kind,
-                Unit        => "A",
-                Description =>
-                  "Last measured load current of heater "
-                  & (+H'Image)
-                  & ". Reported even when disabled; the hardware may average measurements over time.",
-                Condition   => ""));
-         end if;
-      end loop;
-      if not Currents.Is_Empty then
-         Result.Insert ("Current", Currents);
-      end if;
-      return Result;
-   end Status_Schema;
 
    procedure Set_Current_Target
      (Targets : Atomic_Heater_Target_Pointers.Ref; Heater : Heater_Name; Target : Temperature) is
@@ -361,18 +296,13 @@ package body Prunt.Default_Modules.Heaters is
            else 0.0 * s),
         Ends_Run         => False));
 
-   overriding
-   function Initialize
-     (This                : Module;
-      Config_Data         : Config.Config_Data;
+   function Create
+     (Parsed_Config       : User_Config;
       Report_Config_Error : access procedure (Path : Config.Config_Path; Message : Virtual_String);
       Status_Emitter      : Status_Manager.Status_Emitter;
       Get_Other_Instance  : access function (Tag : Ada.Tags.Tag) return My_Modules.Module_Instance_Shared_Pointers.Ref)
       return My_Modules.Module_Instance'Class
    is
-      pragma Unreferenced (This);
-
-      Parsed_Config                        : constant User_Config := Config_Data_To_User_Config (Config_Data);
       Thermistors_Module_Instance_Ref      : constant My_Modules.Module_Instance_Shared_Pointers.Ref :=
         Get_Other_Instance (Thermistors_Module.Module_Instance'Tag);
       Blocking_Tracker_Module_Instance_Ref : constant My_Modules.Module_Instance_Shared_Pointers.Ref :=
@@ -478,7 +408,7 @@ package body Prunt.Default_Modules.Heaters is
             end;
          end;
       end return;
-   end Initialize;
+   end Create;
 
    function Extrusion_Is_Allowed return Boolean is
       Deadline : constant Ada.Real_Time.Time := Extrusion_Allowed_Until;
@@ -685,9 +615,9 @@ package body Prunt.Default_Modules.Heaters is
          Status_Emitter := Status_Emitter_In;
 
          for H in Heater_Name loop
-            Target_Status_Setters (H) := Status_Emitter_In.Get_Lock_Free_Setter ("Target", +H'Image);
+            Target_Status_Setters (H) := Status_Emitter_In.Get_Lock_Free_Setter (My_Status_Keys.Target (H));
             if Heater_Hardware (H).Get_Current /= null then
-               Current_Status_Setters (H) := Status_Emitter_In.Get_Lock_Free_Setter ("Current", +H'Image);
+               Current_Status_Setters (H) := Status_Emitter_In.Get_Lock_Free_Setter (My_Status_Keys.Current (H));
             end if;
          end loop;
          if (for some H in Heater_Name => Heater_Hardware (H).Get_Current /= null) then
@@ -726,8 +656,7 @@ package body Prunt.Default_Modules.Heaters is
                --  configuration, which can differ until the next restart. The status collection outlives this
                --  instance, so a disabled heater has to clear the thermistor an earlier run published.
                Status_Emitter.Set_Value
-                 ("Thermistor",
-                  +H'Image,
+                 (My_Status_Keys.Thermistor (H),
                   Virtual_String'
                     (if Config.Heaters (H).Kind = Disabled then "" else +Config.Heaters (H).Thermistor'Image));
                Set_Current_Target (Current_Targets, H, Min_Temp);

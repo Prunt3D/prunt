@@ -18,18 +18,12 @@
 --------------------------------------------------
 
 with Trendy_Test;
-with Prunt.Worker_Release_Test_Support;
 
 generic
-   Heater_Disable_Count : in out Natural;
-   Fail_Heater_Start : in out Boolean;
-   Current_Reads : in out Prunt.Worker_Release_Test_Support.Read_Fault;
-   --  Counts the heater current reads and can make them fail or stall, which ends or stalls the current reporter.
-   type Write_Hook is access procedure;
-   Hardware_Target : in out Temperature;
-   --  The last target set on any heater's hardware.
-   On_Hardware_Write : in out Write_Hook;
-   --  Called once, and then cleared, after the next target is set on the hardware.
-package Prunt.Default_Modules.Heaters.Test is
+package Prunt.Default_Modules.Kinematics.Registration.Test is
+
    function All_Tests return Trendy_Test.Test_Group;
-end Prunt.Default_Modules.Heaters.Test;
+   --  Return the tests of the M204 arguments, of the limits which the settings and commands accept, and of
+   --  runtime limit changes under configuration overrides.
+
+end Prunt.Default_Modules.Kinematics.Registration.Test;

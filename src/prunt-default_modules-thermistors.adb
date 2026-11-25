@@ -21,45 +21,17 @@ with Ada.Real_Time;
 with Ada.Strings;
 with Ada.Strings.Fixed;
 with Prunt.Default_Modules.Thermistors.Config_Paths;
+with Prunt.Default_Modules.Thermistors.Status_Keys;
 
 package body Prunt.Default_Modules.Thermistors is
 
    pragma Extensions_Allowed (On);
 
    package My_Config_Paths is new Config_Paths;
+   package My_Status_Keys is new Status_Keys;
 
    use type Ada.Real_Time.Time;
    use type Prunt.Thermistors.Thermistor_Kind;
-
-   function Build_Schema return Config.Config_Property_Maps.Map is separate;
-
-   function Config_Data_To_User_Config (Data : Config.Config_Data) return User_Config is separate;
-
-   procedure User_Config_To_Config_Data (Data : in out Config.Config_Data; Config : User_Config) is separate;
-
-   overriding
-   function Gcode_Commands (This : Module) return Gcode_Command_Vectors.Vector is separate;
-
-   overriding
-   function Status_Schema (This : Module) return Status_Manager.Status_Group_Maps.Map is
-      pragma Unreferenced (This);
-   begin
-      return
-        ["Temperature" =>
-           [for T in Thermistor_Name use+T'Image =>
-              (Kind        => Status_Manager.Real_Kind,
-               Unit        => "°C",
-               Description => "Measured temperature of thermistor " & (+T'Image),
-               Condition   => "")]];
-   end Status_Schema;
-
-   overriding
-   procedure Gcode_Dispatch
-     (This               : Module_Instance;
-      Self_Ref           : My_Modules.Module_Instance_Shared_Pointers.Ref;
-      Args               : in out Gcode_Arguments.Arguments;
-      Planner            : Planner_Interface'Class;
-      Command_Identifier : Gcode_Command_Identifier) is separate;
 
    function To_Thermistor_Parameters (Config : User_Config_Thermistor) return Prunt.Thermistors.Thermistor_Parameters
    is
@@ -216,26 +188,10 @@ package body Prunt.Default_Modules.Thermistors is
       end if;
    end Log_Temperatures;
 
-   overriding
-   function Config_Schema (This : Module) return Config.Versioned_Config_Schema'Class is
-   begin
-      return
-        Config.Versioned_Config_Schema'
-          (Version => 1, Module_Instance_Tag => Module_Instance'Tag, Top_Level_Items => Build_Schema);
-   end Config_Schema;
-
-   overriding
-   function Initialize
-     (This                : Module;
-      Config_Data         : Config.Config_Data;
+   function Create
+     (Parsed_Config       : User_Config;
       Report_Config_Error : access procedure (Path : Config.Config_Path; Message : Virtual_String);
-      Status_Emitter      : Status_Manager.Status_Emitter;
-      Get_Other_Instance  : access function (Tag : Ada.Tags.Tag) return My_Modules.Module_Instance_Shared_Pointers.Ref)
-      return My_Modules.Module_Instance'Class
-   is
-      pragma Unreferenced (This, Get_Other_Instance);
-
-      Parsed_Config : constant User_Config := Config_Data_To_User_Config (Config_Data);
+      Status_Emitter      : Status_Manager.Status_Emitter) return My_Modules.Module_Instance'Class is
    begin
       return Result : Module_Instance do
          Result.Initialize (Parsed_Config, Status_Emitter);
@@ -278,7 +234,7 @@ package body Prunt.Default_Modules.Thermistors is
             end if;
          end loop;
       end return;
-   end Initialize;
+   end Create;
 
    overriding
    procedure Process_After_Block (This : Temperature_Report_Event; Context : Block_End_Context'Class) is
@@ -422,7 +378,7 @@ package body Prunt.Default_Modules.Thermistors is
          Config := Config_In;
 
          for T in Thermistor_Name loop
-            Temperature_Status_Setters (T) := Status_Emitter_In.Get_Lock_Free_Setter ("Temperature", +T'Image);
+            Temperature_Status_Setters (T) := Status_Emitter_In.Get_Lock_Free_Setter (My_Status_Keys.Temperature (T));
          end loop;
 
          Reporter.Set (Make_Reporter_Task'Access);

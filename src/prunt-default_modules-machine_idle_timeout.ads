@@ -23,7 +23,6 @@ with Ada.Tags;
 with Prunt.Config;
 with Prunt.Default_Modules.Config_Saving;
 with Prunt.Default_Modules.Idle_Emitter;
-with Prunt.Gcode_Arguments;
 with Prunt.Module_Types; use Prunt.Module_Types;
 
 private with Ada.Finalization;
@@ -36,41 +35,10 @@ generic
    --  Report a recoverable error because the inactivity timeout expired.
 package Prunt.Default_Modules.Machine_Idle_Timeout is
 
-   type Module is new My_Modules.Module with null record;
-
-   overriding
-   function Config_Schema (This : Module) return Config.Versioned_Config_Schema'Class;
-   --  Return the configuration schema.
-
-   overriding
-   function Gcode_Commands (This : Module) return Gcode_Command_Vectors.Vector;
-   --  Return the supported G-code commands.
-
    type Module_Instance (<>) is synchronized
      new My_Modules.Module_Instance
-     and Idle_Emitter_Module.Idle_Notification_Receiver with private;
-
-   overriding
-   procedure Finalize (This : in out Module_Instance) is null;
-
-   overriding
-   function Initialize
-     (This                : Module;
-      Config_Data         : Config.Config_Data;
-      Report_Config_Error : access procedure (Path : Config.Config_Path; Message : Virtual_String);
-      Status_Emitter      : Status_Manager.Status_Emitter;
-      Get_Other_Instance  : access function (Tag : Ada.Tags.Tag) return My_Modules.Module_Instance_Shared_Pointers.Ref)
-      return My_Modules.Module_Instance'Class;
-   --  Create a module instance.
-
-   overriding
-   procedure Gcode_Dispatch
-     (This               : Module_Instance;
-      Self_Ref           : My_Modules.Module_Instance_Shared_Pointers.Ref;
-      Args               : in out Gcode_Arguments.Arguments;
-      Planner            : Planner_Interface'Class;
-      Command_Identifier : Gcode_Command_Identifier);
-   --  Dispatch a G-code command.
+     and Idle_Emitter_Module.Idle_Notification_Receiver with private
+   with Annotate => (Prunt_Config, Module_Instance);
 
 private
 
@@ -95,14 +63,13 @@ private
    end record
    with Annotate => (Prunt_Config, Root_User_Config);
 
-   function Build_Schema return Config.Config_Property_Maps.Map;
-   --  Build the configuration schema.
-
-   function Config_Data_To_User_Config (Data : Config.Config_Data) return User_Config;
-   --  Convert validated configuration data.
-
-   procedure User_Config_To_Config_Data (Data : in out Config.Config_Data; Config : User_Config);
-   --  Store the configuration in Data.
+   function Create
+     (Parsed_Config      : User_Config;
+      Config_Data        : Config.Config_Data;
+      Get_Other_Instance : access function (Tag : Ada.Tags.Tag) return My_Modules.Module_Instance_Shared_Pointers.Ref)
+      return My_Modules.Module_Instance'Class
+   with Annotate => (Prunt_Config, Module_Constructor);
+   --  Create an instance with Parsed_Config that receives idle notifications, and register Config_Data for saving.
 
    type Inactivity_Shutdown_Update is new Extra_Block_Resetting_Data with record
       Module_Instance_Ref : My_Modules.Module_Instance_Shared_Pointers.Ref;

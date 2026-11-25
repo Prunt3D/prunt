@@ -19,6 +19,7 @@
 
 with Ada.Numerics.Generic_Elementary_Functions;
 with Prunt.JSON;
+with Prunt.Default_Modules.Kinematics.Config_Conversions;
 with Prunt.Default_Modules.Kinematics.Config_Paths;
 
 package body Prunt.Default_Modules.Kinematics is
@@ -26,28 +27,12 @@ package body Prunt.Default_Modules.Kinematics is
    pragma Extensions_Allowed (On);
 
    package My_Config_Paths is new Config_Paths;
+   package My_Config_Conversions is new Config_Conversions;
    package Angle_Math is new Ada.Numerics.Generic_Elementary_Functions (Angle);
    package Dimensionless_Math is new Ada.Numerics.Generic_Elementary_Functions (Dimensionless);
 
    function Kinematics_Kind_Config_Path return Config.Config_Path
    is (My_Config_Paths.Root.Kinematics.Kinematics_Kind.Kind);
-
-   function Build_Schema return Config.Config_Property_Maps.Map is separate;
-
-   function Config_Data_To_User_Config (Data : Config.Config_Data) return User_Config is separate;
-
-   procedure User_Config_To_Config_Data (Data : in out Config.Config_Data; Config : User_Config) is separate;
-
-   overriding
-   function Gcode_Commands (This : Module) return Gcode_Command_Vectors.Vector is separate;
-
-   overriding
-   procedure Gcode_Dispatch
-     (This               : Module_Instance;
-      Self_Ref           : My_Modules.Module_Instance_Shared_Pointers.Ref;
-      Args               : in out Gcode_Arguments.Arguments;
-      Planner            : Planner_Interface'Class;
-      Command_Identifier : Gcode_Command_Identifier) is separate;
 
    type Limit_Kind is (Velocity_Limit, Acceleration_Limit, Jerk_Limit, Snap_Limit, Crackle_Limit);
    --  The axial limits which M203 and M205 change at runtime.
@@ -815,30 +800,31 @@ package body Prunt.Default_Modules.Kinematics is
       return Result;
    end Build_Motion_Planner_Configuration;
 
-   overriding
-   function Config_Schema (This : Module) return Config.Versioned_Config_Schema'Class is
-   begin
-      return
-        Config.Versioned_Config_Schema'
-          (Version => 1, Module_Instance_Tag => Module_Instance'Tag, Top_Level_Items => Build_Schema);
-   end Config_Schema;
-
-   overriding
-   function Initialize
-     (This                : Module;
+   function Create
+     (Parsed_Config       : User_Config;
       Config_Data         : Config.Config_Data;
       Report_Config_Error : access procedure (Path : Config.Config_Path; Message : Virtual_String);
-      Status_Emitter      : Status_Manager.Status_Emitter;
       Get_Other_Instance  : access function (Tag : Ada.Tags.Tag) return My_Modules.Module_Instance_Shared_Pointers.Ref)
       return My_Modules.Module_Instance'Class
    is
-      pragma Unreferenced (This, Status_Emitter);
-
-      Parsed_Config                     : constant User_Config := Config_Data_To_User_Config (Config_Data);
       Config_Saving_Module_Instance_Ref : constant My_Modules.Module_Instance_Shared_Pointers.Ref :=
         Get_Other_Instance (Config_Saving_Module.Module_Instance'Tag);
       Motor_Drivers_Module_Instance_Ref : constant My_Modules.Module_Instance_Shared_Pointers.Ref :=
         Get_Other_Instance (Motor_Drivers_Module.Module_Instance'Tag);
+
+      --  Basic Motor Drivers and TMC2240 Drivers give Motor Drivers each motor's configuration while they initialize,
+      --  and Build_Motion_Planner_Configuration needs it, so they are requested only to make them initialize first.
+      --  The controller leaves out the driver module of a motor kind the hardware does not have.
+      Basic_Motor_Drivers_Module_Instance_Ref : constant My_Modules.Module_Instance_Shared_Pointers.Ref :=
+        (if (for some M in Motor_Name => Basic_Motor_Drivers_Module.Motor_Hardware (M).Kind = Basic_Motor_Kind)
+         then Get_Other_Instance (Basic_Motor_Drivers_Module.Module_Instance'Tag)
+         else My_Modules.Module_Instance_Shared_Pointers.Null_Ref)
+      with Unreferenced;
+      TMC2240_Drivers_Module_Instance_Ref     : constant My_Modules.Module_Instance_Shared_Pointers.Ref :=
+        (if (for some M in Motor_Name => TMC2240_Drivers_Module.Motor_Hardware (M).Kind = TMC2240_UART_Kind)
+         then Get_Other_Instance (TMC2240_Drivers_Module.Module_Instance'Tag)
+         else My_Modules.Module_Instance_Shared_Pointers.Null_Ref)
+      with Unreferenced;
    begin
       return Result : Module_Instance do
          declare
@@ -1013,7 +999,7 @@ package body Prunt.Default_Modules.Kinematics is
             end case;
          end;
       end return;
-   end Initialize;
+   end Create;
 
    protected body Module_Instance is
       procedure Initialize
@@ -1061,7 +1047,7 @@ package body Prunt.Default_Modules.Kinematics is
          --  Changed_Data shares its store with Config_Data, so the writes take effect although this copy is never read
          --  again.
          pragma Warnings (Off, "*modified by call, but value might not be referenced");
-         User_Config_To_Config_Data (Changed_Data, Config);
+         My_Config_Conversions.User_Config_To_Config_Data (Changed_Data, Config);
          pragma Warnings (On, "*modified by call, but value might not be referenced");
       end Apply_Runtime_Config;
 

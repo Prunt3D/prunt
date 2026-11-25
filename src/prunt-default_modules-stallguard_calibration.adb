@@ -1018,16 +1018,10 @@ package body Prunt.Default_Modules.StallGuard_Calibration is
       end;
    end Run;
 
-   overriding
-   function Initialize
-     (This                : Module;
-      Config_Data         : Config.Config_Data;
-      Report_Config_Error : access procedure (Path : Config.Config_Path; Message : Virtual_String);
-      Status_Emitter      : Status_Manager.Status_Emitter;
-      Get_Other_Instance  : access function (Tag : Ada.Tags.Tag) return My_Modules.Module_Instance_Shared_Pointers.Ref)
+   function Create
+     (Get_Other_Instance : access function (Tag : Ada.Tags.Tag) return My_Modules.Module_Instance_Shared_Pointers.Ref)
       return My_Modules.Module_Instance'Class
    is
-      pragma Unreferenced (This, Config_Data, Report_Config_Error, Status_Emitter);
       Homing_Ref        : constant Ref := Get_Other_Instance (Homing_Module.Module_Instance'Tag);
       Kinematics_Ref    : constant Ref := Get_Other_Instance (Kinematics.Module_Instance'Tag);
       TMC_Ref           : constant Ref := Get_Other_Instance (TMC.Module_Instance'Tag);
@@ -1036,20 +1030,7 @@ package body Prunt.Default_Modules.StallGuard_Calibration is
       return Result : Module_Instance do
          Result.Initialize (Homing_Ref, Kinematics_Ref, TMC_Ref, Config_Saving_Ref);
       end return;
-   end Initialize;
-
-   overriding
-   procedure Gcode_Dispatch
-     (This               : Module_Instance;
-      Self_Ref           : My_Modules.Module_Instance_Shared_Pointers.Ref;
-      Args               : in out Gcode_Arguments.Arguments;
-      Planner            : Planner_Interface'Class;
-      Command_Identifier : Gcode_Command_Identifier)
-   is
-      pragma Unreferenced (This, Self_Ref, Args, Planner, Command_Identifier);
-   begin
-      raise Program_Error with "The StallGuard calibration module has no G-code commands.";
-   end Gcode_Dispatch;
+   end Create;
 
    protected body Module_Instance is
       procedure Initialize (Homing_In, Kinematics_In, TMC_In, Config_Saving_In : Ref) is

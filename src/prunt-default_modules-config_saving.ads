@@ -19,9 +19,7 @@
 
 pragma Extensions_Allowed (On);
 
-with Ada.Tags;
 with Prunt.Config;
-with Prunt.Gcode_Arguments;
 with Prunt.Module_Types; use Prunt.Module_Types;
 
 private with Ada.Containers.Ordered_Maps;
@@ -29,40 +27,13 @@ private with Ada.Containers.Ordered_Maps;
 generic
 package Prunt.Default_Modules.Config_Saving is
 
-   type Module is new My_Modules.Module with null record;
-
-   overriding
-   function Gcode_Commands (This : Module) return Gcode_Command_Vectors.Vector;
-   --  Return the supported G-code commands.
-
    type Config_Saver is synchronized interface;
 
    procedure Register_For_Saving (This : in out Config_Saver; Config_Data : Config.Config_Data) is abstract;
    --  Must be called before `Start` is called.
 
-   type Module_Instance (<>) is synchronized new My_Modules.Module_Instance and Config_Saver with private;
-
-   overriding
-   procedure Finalize (This : in out Module_Instance) is null;
-
-   overriding
-   function Initialize
-     (This                : Module;
-      Config_Data         : Config.Config_Data;
-      Report_Config_Error : access procedure (Path : Config.Config_Path; Message : Virtual_String);
-      Status_Emitter      : Status_Manager.Status_Emitter;
-      Get_Other_Instance  : access function (Tag : Ada.Tags.Tag) return My_Modules.Module_Instance_Shared_Pointers.Ref)
-      return My_Modules.Module_Instance'Class;
-   --  Create a module instance.
-
-   overriding
-   procedure Gcode_Dispatch
-     (This               : Module_Instance;
-      Self_Ref           : My_Modules.Module_Instance_Shared_Pointers.Ref;
-      Args               : in out Gcode_Arguments.Arguments;
-      Planner            : Planner_Interface'Class;
-      Command_Identifier : Gcode_Command_Identifier);
-   --  Dispatch a G-code command.
+   type Module_Instance (<>) is synchronized new My_Modules.Module_Instance and Config_Saver with private
+   with Annotate => (Prunt_Config, Module_Instance);
 
    procedure Queue_Save_All
      (Instance_Ref : My_Modules.Module_Instance_Shared_Pointers.Ref; Planner : Planner_Interface'Class);

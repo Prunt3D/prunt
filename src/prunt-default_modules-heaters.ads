@@ -38,20 +38,6 @@ package Prunt.Default_Modules.Heaters is
 
    use My_Controller_Generic_Types;
 
-   type Module is new My_Modules.Module with null record;
-
-   overriding
-   function Config_Schema (This : Module) return Config.Versioned_Config_Schema'Class;
-   --  Return the configuration schema.
-
-   overriding
-   function Gcode_Commands (This : Module) return Gcode_Command_Vectors.Vector;
-   --  Return the supported G-code commands.
-
-   overriding
-   function Status_Schema (This : Module) return Status_Manager.Status_Group_Maps.Map;
-   --  Return the status schema.
-
    function Extrusion_Is_Allowed return Boolean;
    --  Lock-free real-time query of the temperature sampler's cached permission.
 
@@ -75,26 +61,8 @@ package Prunt.Default_Modules.Heaters is
      and Pause_Handler
      and Extrusion_Setpoint_Validator
      and Cancellation_Handler
-     and Estimation_State_Handler with private;
-
-   overriding
-   function Initialize
-     (This                : Module;
-      Config_Data         : Config.Config_Data;
-      Report_Config_Error : access procedure (Path : Config.Config_Path; Message : Virtual_String);
-      Status_Emitter      : Status_Manager.Status_Emitter;
-      Get_Other_Instance  : access function (Tag : Ada.Tags.Tag) return My_Modules.Module_Instance_Shared_Pointers.Ref)
-      return My_Modules.Module_Instance'Class;
-   --  Create a module instance.
-
-   overriding
-   procedure Gcode_Dispatch
-     (This               : Module_Instance;
-      Self_Ref           : My_Modules.Module_Instance_Shared_Pointers.Ref;
-      Args               : in out Gcode_Arguments.Arguments;
-      Planner            : Planner_Interface'Class;
-      Command_Identifier : Gcode_Command_Identifier);
-   --  Dispatch a G-code command.
+     and Estimation_State_Handler with private
+   with Annotate => (Prunt_Config, Module_Instance);
 
    procedure Set_Live_Heater_Target
      (Self_Ref : My_Modules.Module_Instance_Shared_Pointers.Ref; Heater : Heater_Name; Target : Temperature);
@@ -317,14 +285,34 @@ private
    end record
    with Annotate => (Prunt_Config, Root_User_Config);
 
-   function Build_Schema return Config.Config_Property_Maps.Map;
-   --  Build the configuration schema.
+   function Create
+     (Parsed_Config       : User_Config;
+      Report_Config_Error : access procedure (Path : Config.Config_Path; Message : Virtual_String);
+      Status_Emitter      : Status_Manager.Status_Emitter;
+      Get_Other_Instance  : access function (Tag : Ada.Tags.Tag) return My_Modules.Module_Instance_Shared_Pointers.Ref)
+      return My_Modules.Module_Instance'Class
+   with Annotate => (Prunt_Config, Module_Constructor);
+   --  Create an instance with Parsed_Config, reporting heater settings that its thermistors or defaults rule out.
 
-   function Config_Data_To_User_Config (Data : Config.Config_Data) return User_Config;
-   --  Convert validated configuration data.
+   type Status_Target is array (Heater_Name) of Dimensionless;
 
-   procedure User_Config_To_Config_Data (Data : in out Config.Config_Data; Config : User_Config);
-   --  Store the configuration in Data.
+   type Status_Thermistor is array (Heater_Name) of Virtual_String;
+
+   type Status_Current is array (Heater_Name) of Dimensionless;
+
+   type Module_Status is record
+      Target     : Status_Target with Annotate => (Prunt_Config, Unit, "°C");
+      --  Requested target temperature of heater ?
+      Thermistor : Status_Thermistor;
+      --  Thermistor that heater ? is controlled by in the running configuration, or empty if the heater is disabled. A
+      --  saved change to the configuration only shows here once the server restarts with it.
+      Current    : Status_Current with
+        Annotate => (Prunt_Config, Unit, "A"),
+        Annotate => (Prunt_Config, Present_When, "Heater_Hardware (Index).Get_Current /= null");
+      --  Last measured load current of heater ?. Reported even when disabled; the hardware may average measurements
+      --  over time.
+   end record
+   with Annotate => (Prunt_Config, Root_Status);
 
    type Heater_Target_Status_Setters is array (Heater_Name) of Status_Manager.Lock_Free_Dimensionless_Setter;
 

@@ -20,11 +20,6 @@
 with Trendy_Test;
 
 generic
-   with function Get_Report_Count return Natural;
-   with procedure Reset_Report_Count;
-package Prunt.Default_Modules.Machine_Idle_Timeout.Test is
-
+package Prunt.Default_Modules.Motion.Registration.Test is
    function All_Tests return Trendy_Test.Test_Group;
-   --  Return inactivity-watchdog tests.
-
-end Prunt.Default_Modules.Machine_Idle_Timeout.Test;
+end Prunt.Default_Modules.Motion.Registration.Test;

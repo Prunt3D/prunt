@@ -22,7 +22,8 @@ with Ada.Numerics;
 with Ada.Strings.Fixed;
 with Prunt.JSON;
 
-package body Prunt.Default_Modules.Motion.Test is
+package body Prunt.Default_Modules.Motion.Registration.Test is
+
 
    use type Gcode_Arguments.Argument_Kind;
 
@@ -320,7 +321,7 @@ package body Prunt.Default_Modules.Motion.Test is
         (if Args.Kind ('M') = Gcode_Arguments.Non_Existent_Kind then 'G' else 'M');
       Command : constant Gcode_Command_Identifier := (Letter, Args.Consume_Integer (Letter));
    begin
-      Gcode_Dispatch (Module_Instance (Instance.Get.Element.all), Instance, Args, Planner, Command);
+      Gcode_Dispatch (Module'(My_Modules.Module with null record), Instance, Args, Planner, Command);
       Args.Validate_All_Consumed;
    end Dispatch_Command;
 
@@ -748,7 +749,7 @@ package body Prunt.Default_Modules.Motion.Test is
 
    procedure Test_Excessive_Extrusion_Defaults_And_Limits (T : in out Trendy_Test.Operation'Class) is
       Settings    : User_Config_Excessive_Extrusion_Prevention;
-      Schema      : constant Config.Config_Property_Maps.Map := Build_Schema;
+      Schema      : constant Config.Config_Property_Maps.Map := My_Config_Conversions.Build_Schema;
       Guards      : constant Config.Config_Property_Parameters_Sequence :=
         Config.Config_Property_Parameters_Sequence (Schema ("Excessive_Extrusion_Prevention"));
       Only_Limit  : constant Config.Config_Property_Parameters_Sequence :=
@@ -2120,7 +2121,7 @@ package body Prunt.Default_Modules.Motion.Test is
       File          : constant Config.Config_File :=
         Config.Create (Conversions.To_UTF_8_String (Next_Test_Filename), ["Motion" => Device.Config_Schema]);
       Config_Data   : aliased Config.Config_Data := File.Get_Data ("Motion");
-      Settings      : User_Config := Config_Data_To_User_Config (Config_Data);
+      Settings      : User_Config := My_Config_Conversions.Config_Data_To_User_Config (Config_Data);
       Data          : aliased Mock_Planner_Data;
       Planner       : constant Mock_Planner := (Data => Data'Unchecked_Access);
       Instance      : constant My_Modules.Module_Instance_Shared_Pointers.Ref :=
@@ -2136,7 +2137,7 @@ package body Prunt.Default_Modules.Motion.Test is
       Before_Cancel := Data.Pos;
       Dispatch_Command (Instance, Planner, "M200 D4");
       Module_Instance (Instance.Get.Element.all).Prepare_Config_For_Save;
-      Settings := Config_Data_To_User_Config (Config_Data);
+      Settings := My_Config_Conversions.Config_Data_To_User_Config (Config_Data);
       T.Assert
         (Settings.Motion_Gcode.Default_Volumetric_Enabled
          and then Settings.Motion_Gcode.Default_Filament_Diameter = 2.0 * mm,
@@ -2164,7 +2165,7 @@ package body Prunt.Default_Modules.Motion.Test is
         (abs (Data.Pos (E_Axis) - 12.5 / Ada.Numerics.Pi * mm) < 1.0E-10 * mm,
          "subsequent moves use the restored diameter and logical E");
       Module_Instance (Instance.Get.Element.all).Prepare_Config_For_Save;
-      Settings := Config_Data_To_User_Config (Config_Data);
+      Settings := My_Config_Conversions.Config_Data_To_User_Config (Config_Data);
       T.Assert
         (Settings.Motion_Gcode.Default_Volumetric_Enabled
          and then Settings.Motion_Gcode.Default_Filament_Diameter = 4.0 * mm);
@@ -2183,7 +2184,7 @@ package body Prunt.Default_Modules.Motion.Test is
             File      : constant Config.Config_File :=
               Config.Create (File_Name, ["Motion" => Device.Config_Schema], Overrides);
             Live_Data : aliased Config.Config_Data := File.Get_Data ("Motion");
-            Live      : constant User_Config := Config_Data_To_User_Config (Live_Data);
+            Live      : constant User_Config := My_Config_Conversions.Config_Data_To_User_Config (Live_Data);
             Saving    : constant My_Modules.Module_Instance_Shared_Pointers.Ref :=
               Create_Instance (Live, Status.Get_Emitter ("Motion"), Live_Data'Access);
             Output    : Virtual_String;
@@ -2201,7 +2202,7 @@ package body Prunt.Default_Modules.Motion.Test is
             Dispatch_Command (Saving, Planner, "M207 S3 Z0");
             Module_Instance (Saving.Get.Element.all).Prepare_Config_For_Save;
             Config.Save (Live_Data);
-            Settings := Config_Data_To_User_Config (Live_Data);
+            Settings := My_Config_Conversions.Config_Data_To_User_Config (Live_Data);
             T.Assert (Settings.Motion_Gcode.Firmware_Retract_Length = 3.0 * mm, "M500 saves the retract length");
             T.Assert
               (Settings.Motion_Gcode.Firmware_Retract_Z_Lift = 0.0 * mm,
@@ -2222,7 +2223,7 @@ package body Prunt.Default_Modules.Motion.Test is
             File : constant Config.Config_File :=
               Config.Create (File_Name, ["Motion" => Device.Config_Schema], Overrides);
          begin
-            Settings := Config_Data_To_User_Config (File.Get_Data ("Motion"));
+            Settings := My_Config_Conversions.Config_Data_To_User_Config (File.Get_Data ("Motion"));
          end;
          T.Assert
            (Settings.Motion_Gcode.Default_Filament_Diameter = 2.85 * mm,
@@ -2366,4 +2367,4 @@ package body Prunt.Default_Modules.Motion.Test is
           Test_Volumetric_State_And_Config'Unrestricted_Access,
           Test_Workspace_Bounds'Unrestricted_Access]);
 
-end Prunt.Default_Modules.Motion.Test;
+end Prunt.Default_Modules.Motion.Registration.Test;

@@ -17,13 +17,22 @@
 --  SOFTWARE.
 --------------------------------------------------
 
+with Prunt.Default_Modules.Config_Saving.Registration;
+with Prunt.Default_Modules.Motor_Drivers.Registration;
+with Prunt.Default_Modules.Basic_Motor_Drivers.Registration;
+with Prunt.Default_Modules.Kinematics.Registration;
 with Trendy_Test;
 
 generic
-   Trace : in out Virtual_String;
-package Prunt.Default_Modules.Smart_Plugs.Test is
+   with package Config_Saving_Registration is new Config_Saving_Module.Registration (<>);
+   with package Motor_Drivers_Registration is new Kinematics_Module.Motor_Drivers_Module.Registration (<>);
+   with package Basic_Motor_Drivers_Registration is new Kinematics_Module.Basic_Motor_Drivers_Module.Registration (<>);
+   with package Kinematics_Registration is new Kinematics_Module.Registration (<>);
+   --  The generated Module types of the other modules this test initializes.
+package Prunt.Default_Modules.Homing.Registration.No_Input_Switches_Test is
 
    function All_Tests return Trendy_Test.Test_Group;
-   --  Return smart plug configuration and shutdown tests.
+   --  Return the tests of homing on hardware without input switches. The instance must have no input switches and no
+   --  TMC2240 motors, so that the controller activates neither the Input Switches nor the TMC2240 Drivers module.
 
-end Prunt.Default_Modules.Smart_Plugs.Test;
+end Prunt.Default_Modules.Homing.Registration.No_Input_Switches_Test;

@@ -20,9 +20,13 @@
 with Trendy_Test;
 
 generic
-package Prunt.Default_Modules.Internal_Status_Reporter.Test is
+package Prunt.Default_Modules.Motor_Drivers.Registration.Test is
 
    function All_Tests return Trendy_Test.Test_Group;
-   --  Return internal status reporter G-code tests.
+   --  Return M17, M18 and M84 tests.
 
-end Prunt.Default_Modules.Internal_Status_Reporter.Test;
+   function Create_Unconfigured_Instance (Enabled : Boolean) return My_Modules.Module_Instance_Shared_Pointers.Ref;
+   --  Create an instance where every motor has the given Enabled setting and no driver module has provided a motor
+   --  configuration yet, for testing driver modules.
+
+end Prunt.Default_Modules.Motor_Drivers.Registration.Test;

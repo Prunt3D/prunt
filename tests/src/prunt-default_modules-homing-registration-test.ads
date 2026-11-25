@@ -17,10 +17,13 @@
 --  SOFTWARE.
 --------------------------------------------------
 
+with Prunt.Default_Modules.Kinematics.Registration;
 with Trendy_Test;
 
 generic
-package Prunt.Default_Modules.Homing.Test is
+   with package Kinematics_Registration is new Kinematics_Module.Registration (<>);
+   --  The generated Module types of the other modules this test initializes.
+package Prunt.Default_Modules.Homing.Registration.Test is
 
    function All_Tests return Trendy_Test.Test_Group;
    --  Return the tests of the detector pass sequences that Home_To_Detector homing queues.
@@ -49,13 +52,4 @@ private
    --  Kinematics that are not linear delta, in which only the first motor drives anything: X, if Drives_X. Without it,
    --  they suit homing that drives no motor, such as Set_To_Value homing.
 
-   overriding
-   procedure Gcode_Dispatch
-     (This               : Cartesian_Kinematics;
-      Self_Ref           : My_Modules.Module_Instance_Shared_Pointers.Ref;
-      Args               : in out Gcode_Arguments.Arguments;
-      Planner            : Planner_Interface'Class;
-      Command_Identifier : Gcode_Command_Identifier)
-   is null;
-
-end Prunt.Default_Modules.Homing.Test;
+end Prunt.Default_Modules.Homing.Registration.Test;

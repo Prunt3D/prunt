@@ -22,105 +22,17 @@ with Ada.Strings.Fixed;
 with Ada.Strings.Unbounded;
 
 with Prunt.Default_Modules.TMC2240_Drivers.Config_Paths;
+with Prunt.Default_Modules.TMC2240_Drivers.Status_Keys;
 
 package body Prunt.Default_Modules.TMC2240_Drivers is
 
    pragma Extensions_Allowed (On);
 
    package My_Config_Paths is new Config_Paths;
+   package My_Status_Keys is new Status_Keys;
 
-   function Build_Schema return Config.Config_Property_Maps.Map is separate;
-
-   function Config_Data_To_User_Config (Data : Config.Config_Data) return User_Config is separate;
-
-   procedure User_Config_To_Config_Data (Data : in out Config.Config_Data; Config : User_Config) is separate;
-
-   overriding
-   function Gcode_Commands (This : Module) return Gcode_Command_Vectors.Vector is separate;
-
-   overriding
-   procedure Gcode_Dispatch
-     (This               : Module_Instance;
-      Self_Ref           : My_Modules.Module_Instance_Shared_Pointers.Ref;
-      Args               : in out Gcode_Arguments.Arguments;
-      Planner            : Planner_Interface'Class;
-      Command_Identifier : Gcode_Command_Identifier) is separate;
-
-   overriding
-   function Config_Schema (This : Module) return Config.Versioned_Config_Schema'Class is
-   begin
-      return
-        Config.Versioned_Config_Schema'
-          (Version => 1, Module_Instance_Tag => Module_Instance'Tag, Top_Level_Items => Build_Schema);
-   end Config_Schema;
-
-   overriding
-   function Status_Schema (This : Module) return Status_Manager.Status_Group_Maps.Map is
-      function TMC2240_Fields
-        (Kind : Status_Manager.Status_Value_Kind; Unit : Virtual_String; Description : Virtual_String)
-         return Status_Manager.Status_Value_Maps.Map;
-
-      function TMC2240_Fields
-        (Kind : Status_Manager.Status_Value_Kind; Unit : Virtual_String; Description : Virtual_String)
-         return Status_Manager.Status_Value_Maps.Map
-      is
-         Result : Status_Manager.Status_Value_Maps.Map;
-      begin
-         for M in Motor_Name loop
-            if Motor_Hardware (M).Kind in TMC2240_UART_Kind then
-               Result.Insert
-                 (+M'Image,
-                  (Kind        => Kind,
-                   Unit        => Unit,
-                   Description => Description & Conversions.To_Virtual_String (M'Image),
-                   Condition   => ""));
-            end if;
-         end loop;
-         return Result;
-      end TMC2240_Fields;
-   begin
-      return
-        ["Temperature"                 =>
-           TMC2240_Fields (Status_Manager.Real_Kind, "°C", "Driver temperature of motor "),
-         "StallGuard value"            =>
-           TMC2240_Fields (Status_Manager.Integer_Kind, "", "StallGuard result of motor "),
-         "Supply voltage"              => TMC2240_Fields (Status_Manager.Real_Kind, "V", "Supply voltage of motor "),
-         "Overtemperature"             =>
-           TMC2240_Fields (Status_Manager.Boolean_Kind, "", "Overtemperature flag of motor "),
-         "Overtemperature pre-warning" =>
-           TMC2240_Fields (Status_Manager.Boolean_Kind, "", "Overtemperature pre-warning of motor "),
-         "Stall detected"              =>
-           TMC2240_Fields (Status_Manager.Boolean_Kind, "", "Stall detected for motor "),
-         "Driver error"                =>
-           TMC2240_Fields (Status_Manager.Boolean_Kind, "", "Driver error flag of motor "),
-         "Undervoltage charge pump"    =>
-           TMC2240_Fields (Status_Manager.Boolean_Kind, "", "Undervoltage charge pump flag of motor "),
-         "VM undervoltage"             =>
-           TMC2240_Fields (Status_Manager.Boolean_Kind, "", "VM undervoltage flag of motor "),
-         "Short to VS phase A"         =>
-           TMC2240_Fields (Status_Manager.Boolean_Kind, "", "Short to VS (phase A) flag of motor "),
-         "Short to VS phase B"         =>
-           TMC2240_Fields (Status_Manager.Boolean_Kind, "", "Short to VS (phase B) flag of motor "),
-         "StealthChop active"          =>
-           TMC2240_Fields (Status_Manager.Boolean_Kind, "", "StealthChop active flag of motor "),
-         "Full step active"            =>
-           TMC2240_Fields (Status_Manager.Boolean_Kind, "", "Full step active flag of motor "),
-         "Short to GND phase A"        =>
-           TMC2240_Fields (Status_Manager.Boolean_Kind, "", "Short to GND (phase A) flag of motor "),
-         "Short to GND phase B"        =>
-           TMC2240_Fields (Status_Manager.Boolean_Kind, "", "Short to GND (phase B) flag of motor "),
-         "Open load phase A"           =>
-           TMC2240_Fields (Status_Manager.Boolean_Kind, "", "Open load (phase A) flag of motor "),
-         "Open load phase B"           =>
-           TMC2240_Fields (Status_Manager.Boolean_Kind, "", "Open load (phase B) flag of motor "),
-         "Motor standstill"            =>
-           TMC2240_Fields (Status_Manager.Boolean_Kind, "", "Motor standstill flag of motor ")];
-   end Status_Schema;
-
-   overriding
-   function Initialize
-     (This                : Module;
-      Config_Data         : Config.Config_Data;
+   function Create
+     (Parsed_Config       : User_Config;
       Report_Config_Error : access procedure (Path : Config.Config_Path; Message : Virtual_String);
       Status_Emitter      : Status_Manager.Status_Emitter;
       Get_Other_Instance  : access function (Tag : Ada.Tags.Tag) return My_Modules.Module_Instance_Shared_Pointers.Ref)
@@ -128,12 +40,12 @@ package body Prunt.Default_Modules.TMC2240_Drivers is
    begin
       return Result : Module_Instance do
          Result.Initialize
-           (Config_In                         => Config_Data_To_User_Config (Config_Data),
+           (Config_In                         => Parsed_Config,
             Motor_Drivers_Module_Instance_Ref => Get_Other_Instance (Motor_Drivers_Module.Module_Instance'Tag),
             Report_Config_Error               => Report_Config_Error,
             Status_Emitter_In                 => Status_Emitter);
       end return;
-   end Initialize;
+   end Create;
 
    overriding
    procedure Finalize (Object : in out TMC_Motor_Manager) is
@@ -967,11 +879,12 @@ package body Prunt.Default_Modules.TMC2240_Drivers is
                   begin
                      GSTAT_Reply := Read (TMC_Types.TMC2240.GSTAT_Address, My_Motor);
                      Status_Ref.Set_Value
-                       ("Driver error", +My_Motor'Image, Boolean (GSTAT_Reply.Content.GSTAT_Data.Drv_Err));
+                       (My_Status_Keys.Driver_Error (My_Motor), Boolean (GSTAT_Reply.Content.GSTAT_Data.Drv_Err));
                      Status_Ref.Set_Value
-                       ("Undervoltage charge pump", +My_Motor'Image, Boolean (GSTAT_Reply.Content.GSTAT_Data.UV_CP));
+                       (My_Status_Keys.Undervoltage_Charge_Pump (My_Motor),
+                        Boolean (GSTAT_Reply.Content.GSTAT_Data.UV_CP));
                      Status_Ref.Set_Value
-                       ("VM undervoltage", +My_Motor'Image, Boolean (GSTAT_Reply.Content.GSTAT_Data.VM_UVLO));
+                       (My_Status_Keys.VM_Undervoltage (My_Motor), Boolean (GSTAT_Reply.Content.GSTAT_Data.VM_UVLO));
                   exception
                      when TMC_UART_Error =>
                         null;
@@ -982,8 +895,7 @@ package body Prunt.Default_Modules.TMC2240_Drivers is
                   begin
                      ADC_VSUPPLY_AIN_Reply := Read (TMC_Types.TMC2240.ADC_VSUPPLY_AIN_Address, My_Motor);
                      Status_Ref.Set_Value
-                       ("Supply voltage",
-                        +My_Motor'Image,
+                       (My_Status_Keys.Supply_Voltage (My_Motor),
                         Dimensionless (ADC_VSUPPLY_AIN_Reply.Content.ADC_VSUPPLY_AIN_Data.ADC_V_Supply));
                   exception
                      when TMC_UART_Error =>
@@ -995,8 +907,7 @@ package body Prunt.Default_Modules.TMC2240_Drivers is
                   begin
                      ADC_TEMP_Reply := Read (TMC_Types.TMC2240.ADC_TEMP_Address, My_Motor);
                      Status_Ref.Set_Value
-                       ("Temperature",
-                        +My_Motor'Image,
+                       (My_Status_Keys.Temperature (My_Motor),
                         Dimensionless (ADC_TEMP_Reply.Content.ADC_TEMP_Data.ADC_Temp) - 2038.0 * (10.0 / 77.0));
                   exception
                      when TMC_UART_Error =>
@@ -1008,49 +919,44 @@ package body Prunt.Default_Modules.TMC2240_Drivers is
                   begin
                      DRV_STATUS_Reply := Read (TMC_Types.TMC2240.DRV_STATUS_Address, My_Motor);
                      Status_Ref.Set_Value
-                       ("StallGuard value",
-                        +My_Motor'Image,
+                       (My_Status_Keys.StallGuard_Value (My_Motor),
                         Long_Long_Integer (DRV_STATUS_Reply.Content.DRV_STATUS_Data.SG_Result));
                      Status_Ref.Set_Value
-                       ("Short to VS phase A",
-                        +My_Motor'Image,
+                       (My_Status_Keys.Short_To_VS_Phase_A (My_Motor),
                         Boolean (DRV_STATUS_Reply.Content.DRV_STATUS_Data.S2VSA));
                      Status_Ref.Set_Value
-                       ("Short to VS phase B",
-                        +My_Motor'Image,
+                       (My_Status_Keys.Short_To_VS_Phase_B (My_Motor),
                         Boolean (DRV_STATUS_Reply.Content.DRV_STATUS_Data.S2VSB));
                      Status_Ref.Set_Value
-                       ("StealthChop active",
-                        +My_Motor'Image,
+                       (My_Status_Keys.StealthChop_Active (My_Motor),
                         Boolean (DRV_STATUS_Reply.Content.DRV_STATUS_Data.Stealth));
                      Status_Ref.Set_Value
-                       ("Full step active",
-                        +My_Motor'Image,
+                       (My_Status_Keys.Full_Step_Active (My_Motor),
                         Boolean (DRV_STATUS_Reply.Content.DRV_STATUS_Data.FSActive));
                      Status_Ref.Set_Value
-                       ("Stall detected",
-                        +My_Motor'Image,
+                       (My_Status_Keys.Stall_Detected (My_Motor),
                         Boolean (DRV_STATUS_Reply.Content.DRV_STATUS_Data.StallGuard));
                      Status_Ref.Set_Value
-                       ("Overtemperature", +My_Motor'Image, Boolean (DRV_STATUS_Reply.Content.DRV_STATUS_Data.OT));
+                       (My_Status_Keys.Overtemperature (My_Motor),
+                        Boolean (DRV_STATUS_Reply.Content.DRV_STATUS_Data.OT));
                      Status_Ref.Set_Value
-                       ("Overtemperature pre-warning",
-                        +My_Motor'Image,
+                       (My_Status_Keys.Overtemperature_Pre_Warning (My_Motor),
                         Boolean (DRV_STATUS_Reply.Content.DRV_STATUS_Data.OTPW));
                      Status_Ref.Set_Value
-                       ("Short to GND phase A",
-                        +My_Motor'Image,
+                       (My_Status_Keys.Short_To_GND_Phase_A (My_Motor),
                         Boolean (DRV_STATUS_Reply.Content.DRV_STATUS_Data.S2GA));
                      Status_Ref.Set_Value
-                       ("Short to GND phase B",
-                        +My_Motor'Image,
+                       (My_Status_Keys.Short_To_GND_Phase_B (My_Motor),
                         Boolean (DRV_STATUS_Reply.Content.DRV_STATUS_Data.S2GB));
                      Status_Ref.Set_Value
-                       ("Open load phase A", +My_Motor'Image, Boolean (DRV_STATUS_Reply.Content.DRV_STATUS_Data.OLA));
+                       (My_Status_Keys.Open_Load_Phase_A (My_Motor),
+                        Boolean (DRV_STATUS_Reply.Content.DRV_STATUS_Data.OLA));
                      Status_Ref.Set_Value
-                       ("Open load phase B", +My_Motor'Image, Boolean (DRV_STATUS_Reply.Content.DRV_STATUS_Data.OLB));
+                       (My_Status_Keys.Open_Load_Phase_B (My_Motor),
+                        Boolean (DRV_STATUS_Reply.Content.DRV_STATUS_Data.OLB));
                      Status_Ref.Set_Value
-                       ("Motor standstill", +My_Motor'Image, Boolean (DRV_STATUS_Reply.Content.DRV_STATUS_Data.STST));
+                       (My_Status_Keys.Motor_Standstill (My_Motor),
+                        Boolean (DRV_STATUS_Reply.Content.DRV_STATUS_Data.STST));
                   exception
                      when TMC_UART_Error =>
                         null;

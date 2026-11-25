@@ -19,7 +19,6 @@
 
 pragma Extensions_Allowed (On);
 
-with Ada.Tags;
 with Prunt.Config;
 with Prunt.Gcode_Arguments;
 with Prunt.Module_Types; use Prunt.Module_Types;
@@ -33,20 +32,6 @@ generic
 package Prunt.Default_Modules.Thermistors is
 
    use My_Controller_Generic_Types;
-
-   type Module is new My_Modules.Module with null record;
-
-   overriding
-   function Config_Schema (This : Module) return Config.Versioned_Config_Schema'Class;
-   --  Return the configuration schema.
-
-   overriding
-   function Gcode_Commands (This : Module) return Gcode_Command_Vectors.Vector;
-   --  Return the supported G-code commands.
-
-   overriding
-   function Status_Schema (This : Module) return Status_Manager.Status_Group_Maps.Map;
-   --  Return the status schema.
 
    type Module_Instance_Interface is synchronized interface;
 
@@ -65,29 +50,8 @@ package Prunt.Default_Modules.Thermistors is
    is abstract;
    --  Return Thermistor's temperature.
 
-   type Module_Instance (<>) is synchronized new My_Modules.Module_Instance and Module_Instance_Interface with private;
-
-   overriding
-   procedure Finalize (This : in out Module_Instance) is null;
-
-   overriding
-   function Initialize
-     (This                : Module;
-      Config_Data         : Config.Config_Data;
-      Report_Config_Error : access procedure (Path : Config.Config_Path; Message : Virtual_String);
-      Status_Emitter      : Status_Manager.Status_Emitter;
-      Get_Other_Instance  : access function (Tag : Ada.Tags.Tag) return My_Modules.Module_Instance_Shared_Pointers.Ref)
-      return My_Modules.Module_Instance'Class;
-   --  Create a module instance.
-
-   overriding
-   procedure Gcode_Dispatch
-     (This               : Module_Instance;
-      Self_Ref           : My_Modules.Module_Instance_Shared_Pointers.Ref;
-      Args               : in out Gcode_Arguments.Arguments;
-      Planner            : Planner_Interface'Class;
-      Command_Identifier : Gcode_Command_Identifier);
-   --  Dispatch a G-code command.
+   type Module_Instance (<>) is synchronized new My_Modules.Module_Instance and Module_Instance_Interface with private
+   with Annotate => (Prunt_Config, Module_Instance);
 
 private
 
@@ -363,14 +327,21 @@ private
    end record
    with Annotate => (Prunt_Config, Root_User_Config);
 
-   function Build_Schema return Config.Config_Property_Maps.Map;
-   --  Build the configuration schema.
+   function Create
+     (Parsed_Config       : User_Config;
+      Report_Config_Error : access procedure (Path : Config.Config_Path; Message : Virtual_String);
+      Status_Emitter      : Status_Manager.Status_Emitter) return My_Modules.Module_Instance'Class
+   with Annotate => (Prunt_Config, Module_Constructor);
+   --  Create an instance with Parsed_Config that reports temperatures through Status_Emitter, and report invalid
+   --  thermistor limits and models with Report_Config_Error.
 
-   function Config_Data_To_User_Config (Data : Config.Config_Data) return User_Config;
-   --  Convert validated configuration data.
+   type Status_Temperature is array (Thermistor_Name) of Dimensionless;
 
-   procedure User_Config_To_Config_Data (Data : in out Config.Config_Data; Config : User_Config);
-   --  Store the configuration in Data.
+   type Module_Status is record
+      Temperature : Status_Temperature with Annotate => (Prunt_Config, Unit, "°C");
+      --  Measured temperature of thermistor ?
+   end record
+   with Annotate => (Prunt_Config, Root_Status);
 
    function To_Thermistor_Parameters (Config : User_Config_Thermistor) return Prunt.Thermistors.Thermistor_Parameters;
    --  Convert a thermistor configuration.

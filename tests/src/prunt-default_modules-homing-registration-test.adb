@@ -21,7 +21,8 @@ with Ada.Containers.Vectors;
 with Prunt.Motion_Planner;
 with Prunt.Worker_Release_Test_Support;
 
-package body Prunt.Default_Modules.Homing.Test is
+package body Prunt.Default_Modules.Homing.Registration.Test is
+
 
    procedure Test_StallGuard_Single_Pass (T : in out Trendy_Test.Operation'Class);
    procedure Test_StallGuard_Initially_Active (T : in out Trendy_Test.Operation'Class);
@@ -392,7 +393,7 @@ package body Prunt.Default_Modules.Homing.Test is
       Device    : constant Module := (My_Modules.Module with null record);
       Schemas   : constant Config.Config_Schema_Maps.Map :=
         ["Homing"     => Device.Config_Schema,
-         "Kinematics" => Kinematics_Module.Module'(My_Modules.Module with null record).Config_Schema];
+         "Kinematics" => Kinematics_Registration.Module'(My_Modules.Module with null record).Config_Schema];
       --  The homing settings shown depend on the kinematics settings.
       File_Name : constant String := Next_Test_Filename;
       Stored    : User_Config := (others => <>);
@@ -416,7 +417,7 @@ package body Prunt.Default_Modules.Homing.Test is
       function Saved_Config return User_Config is
          File : constant Config.Config_File := Config.Create (File_Name, Schemas);
       begin
-         return Config_Data_To_User_Config (File.Get_Data ("Homing"));
+         return My_Config_Conversions.Config_Data_To_User_Config (File.Get_Data ("Homing"));
       end Saved_Config;
    begin
       T.Register (Parallelize => False);
@@ -435,7 +436,7 @@ package body Prunt.Default_Modules.Homing.Test is
          Changed  : User_Config;
       begin
          pragma Warnings (Off, "*modified by call, but value might not be referenced");
-         User_Config_To_Config_Data (Data, Stored);
+         My_Config_Conversions.User_Config_To_Config_Data (Data, Stored);
          pragma Warnings (On, "*modified by call, but value might not be referenced");
 
          --  The live configuration differs from the stored one in a value that only the configuration page could
@@ -488,13 +489,13 @@ package body Prunt.Default_Modules.Homing.Test is
          end;
          Raised := False;
          begin
-            User_Config_To_Config_Data (Data, Changed);
+            My_Config_Conversions.User_Config_To_Config_Data (Data, Changed);
          exception
             when Constraint_Error =>
                Raised := True;
          end;
          declare
-            Written : constant User_Config := Config_Data_To_User_Config (Data);
+            Written : constant User_Config := My_Config_Conversions.Config_Data_To_User_Config (Data);
          begin
             T.Assert
               (Raised
@@ -781,4 +782,4 @@ package body Prunt.Default_Modules.Homing.Test is
           Test_Prerequisites_Only'Unrestricted_Access,
           Test_Estimate_Queues_No_Passes'Unrestricted_Access]);
 
-end Prunt.Default_Modules.Homing.Test;
+end Prunt.Default_Modules.Homing.Registration.Test;

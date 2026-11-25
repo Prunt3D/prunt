@@ -17,56 +17,27 @@
 --  SOFTWARE.
 --------------------------------------------------
 
+with Prunt.Default_Modules.Blocking_Tracker.Status_Keys;
+
 package body Prunt.Default_Modules.Blocking_Tracker is
 
    pragma Extensions_Allowed (On);
 
-   overriding
-   function Status_Schema (This : Module) return Status_Manager.Status_Group_Maps.Map is
-      pragma Unreferenced (This);
-   begin
-      return
-        ["Blocking" =>
-           ["Current" =>
-              (Kind        => Status_Manager.String_Kind,
-               Unit        => "",
-               Description => "Current blocking wait, if any.",
-               Condition   => "")]];
-   end Status_Schema;
+   package My_Status_Keys is new Status_Keys;
 
-   overriding
-   function Initialize
-     (This                : Module;
-      Config_Data         : Config.Config_Data;
-      Report_Config_Error : access procedure (Path : Config.Config_Path; Message : Virtual_String);
-      Status_Emitter      : Status_Manager.Status_Emitter;
-      Get_Other_Instance  : access function (Tag : Ada.Tags.Tag) return My_Modules.Module_Instance_Shared_Pointers.Ref)
-      return My_Modules.Module_Instance'Class
-   is
-      pragma Unreferenced (This, Config_Data, Report_Config_Error, Get_Other_Instance);
+   function Create (Status_Emitter : Status_Manager.Status_Emitter) return My_Modules.Module_Instance'Class is
    begin
       return Result : Module_Instance do
          Result.Initialize (Status_Emitter);
       end return;
-   end Initialize;
-
-   overriding
-   procedure Gcode_Dispatch
-     (This               : Module_Instance;
-      Self_Ref           : My_Modules.Module_Instance_Shared_Pointers.Ref;
-      Args               : in out Gcode_Arguments.Arguments;
-      Planner            : Planner_Interface'Class;
-      Command_Identifier : Gcode_Command_Identifier) is
-   begin
-      raise Constraint_Error with "Not implemented.";
-   end Gcode_Dispatch;
+   end Create;
 
    procedure Publish_Blocker (Status_Emitter : Status_Manager.Status_Emitter; Value : Virtual_String);
    --  Publish Value as the blocking reason.
 
    procedure Publish_Blocker (Status_Emitter : Status_Manager.Status_Emitter; Value : Virtual_String) is
    begin
-      Status_Emitter.Set_Value ("Blocking", "Current", Value);
+      Status_Emitter.Set_Value (My_Status_Keys.Blocking.Current, Value);
    end Publish_Blocker;
 
    protected Starts is

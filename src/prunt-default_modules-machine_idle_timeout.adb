@@ -20,6 +20,7 @@
 with Ada.Real_Time;
 with Ada.Strings;
 with Ada.Strings.Fixed;
+with Prunt.Default_Modules.Machine_Idle_Timeout.Config_Conversions;
 with Prunt.Default_Modules.Machine_Idle_Timeout.Config_Paths;
 
 package body Prunt.Default_Modules.Machine_Idle_Timeout is
@@ -27,6 +28,7 @@ package body Prunt.Default_Modules.Machine_Idle_Timeout is
    pragma Extensions_Allowed (On);
 
    package My_Config_Paths is new Config_Paths;
+   package My_Config_Conversions is new Config_Conversions;
 
    Longest_Watchdog_Timeout : constant Duration := 1.0E9;
    --  About 32 years. Duration cannot hold every configurable timeout, so longer ones arm the watchdog with this,
@@ -40,32 +42,6 @@ package body Prunt.Default_Modules.Machine_Idle_Timeout is
        else 0.0);
    --  Convert a timeout to the watchdog's representation. Zero disables the watchdog, so a positive timeout shorter
    --  than Duration'Small arms it with Duration'Small instead of rounding to zero.
-
-   function Build_Schema return Config.Config_Property_Maps.Map is separate;
-
-   function Config_Data_To_User_Config (Data : Config.Config_Data) return User_Config is separate;
-
-   procedure User_Config_To_Config_Data (Data : in out Config.Config_Data; Config : User_Config) is separate;
-
-   overriding
-   function Config_Schema (This : Module) return Config.Versioned_Config_Schema'Class is
-      pragma Unreferenced (This);
-   begin
-      return
-        Config.Versioned_Config_Schema'
-          (Version => 1, Module_Instance_Tag => Module_Instance'Tag, Top_Level_Items => Build_Schema);
-   end Config_Schema;
-
-   overriding
-   function Gcode_Commands (This : Module) return Gcode_Command_Vectors.Vector is separate;
-
-   overriding
-   procedure Gcode_Dispatch
-     (This               : Module_Instance;
-      Self_Ref           : My_Modules.Module_Instance_Shared_Pointers.Ref;
-      Args               : in out Gcode_Arguments.Arguments;
-      Planner            : Planner_Interface'Class;
-      Command_Identifier : Gcode_Command_Identifier) is separate;
 
    overriding
    procedure Process_After_Block (This : Inactivity_Shutdown_Update; Context : Block_End_Context'Class) is
@@ -91,18 +67,12 @@ package body Prunt.Default_Modules.Machine_Idle_Timeout is
            & " s."));
    end Process_After_Block;
 
-   overriding
-   function Initialize
-     (This                : Module;
-      Config_Data         : Config.Config_Data;
-      Report_Config_Error : access procedure (Path : Config.Config_Path; Message : Virtual_String);
-      Status_Emitter      : Status_Manager.Status_Emitter;
-      Get_Other_Instance  : access function (Tag : Ada.Tags.Tag) return My_Modules.Module_Instance_Shared_Pointers.Ref)
+   function Create
+     (Parsed_Config      : User_Config;
+      Config_Data        : Config.Config_Data;
+      Get_Other_Instance : access function (Tag : Ada.Tags.Tag) return My_Modules.Module_Instance_Shared_Pointers.Ref)
       return My_Modules.Module_Instance'Class
    is
-      pragma Unreferenced (This, Report_Config_Error, Status_Emitter);
-
-      Parsed_Config                     : constant User_Config := Config_Data_To_User_Config (Config_Data);
       Config_Saving_Module_Instance_Ref : constant My_Modules.Module_Instance_Shared_Pointers.Ref :=
         Get_Other_Instance (Config_Saving_Module.Module_Instance'Tag);
       Config_Saver                      : Config_Saving_Module.Config_Saver'Class renames
@@ -114,7 +84,7 @@ package body Prunt.Default_Modules.Machine_Idle_Timeout is
          Config_Saver.Register_For_Saving (Config_Data);
          Result.Initialize (Parsed_Config, Config_Data, Idle_Emitter_Instance);
       end return;
-   end Initialize;
+   end Create;
 
    task body Inactivity_Watchdog is
       use type Ada.Real_Time.Time;
@@ -223,7 +193,7 @@ package body Prunt.Default_Modules.Machine_Idle_Timeout is
       begin
          Timeout := Value;
          Config.Machine_Idle_Timeout.Timeout := Value;
-         User_Config_To_Config_Data (Config_Data, Config);
+         My_Config_Conversions.User_Config_To_Config_Data (Config_Data, Config);
       end Apply_Runtime_Timeout;
 
       function Get_Timeout return Time is

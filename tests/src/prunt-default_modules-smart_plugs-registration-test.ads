@@ -17,16 +17,13 @@
 --  SOFTWARE.
 --------------------------------------------------
 
-with Prunt.Default_Modules.Basic_Motor_Drivers;
 with Trendy_Test;
 
 generic
-   with package Basic_Motor_Drivers_Module is new Default_Modules.Basic_Motor_Drivers (<>);
-   --  The driver module of the motors, which provides their configurations to the Motor Drivers module.
-package Prunt.Default_Modules.Homing.No_Input_Switches_Test is
+   Trace : in out Virtual_String;
+package Prunt.Default_Modules.Smart_Plugs.Registration.Test is
 
    function All_Tests return Trendy_Test.Test_Group;
-   --  Return the tests of homing on hardware without input switches. The instance must have no input switches and no
-   --  TMC2240 motors, so that the controller activates neither the Input Switches nor the TMC2240 Drivers module.
+   --  Return smart plug configuration and shutdown tests.
 
-end Prunt.Default_Modules.Homing.No_Input_Switches_Test;
+end Prunt.Default_Modules.Smart_Plugs.Registration.Test;

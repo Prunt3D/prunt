@@ -19,10 +19,13 @@
 
 with Trendy_Test; use Trendy_Test;
 with Ada.Containers.Indefinite_Holders;
+with Ada.Tags;
+with Prunt.Gcode_Arguments;
 with Prunt.Motion_Planner;
 with VSS.Strings.Conversions;
 
-package body Prunt.Default_Modules.Smart_Plugs.Test is
+package body Prunt.Default_Modules.Smart_Plugs.Registration.Test is
+
 
    package Events is new Ada.Containers.Indefinite_Holders (Extra_Block_Resetting_Data'Class);
 
@@ -160,11 +163,10 @@ package body Prunt.Default_Modules.Smart_Plugs.Test is
    procedure Test_Smart_Plug_Shutdown (T : in out Trendy_Test.Operation'Class);
 
    procedure Test_Smart_Plug_Shutdown (T : in out Trendy_Test.Operation'Class) is
-      Instance : Module_Instance;
-      Pending  : aliased Events.Holder;
-      Planner  : constant Mock_Planner := (Pending => Pending'Unchecked_Access);
-      Context  : Mock_Context;
-      Ref      : My_Modules.Module_Instance_Shared_Pointers.Ref;
+      Pending : aliased Events.Holder;
+      Planner : constant Mock_Planner := (Pending => Pending'Unchecked_Access);
+      Context : Mock_Context;
+      Ref     : My_Modules.Module_Instance_Shared_Pointers.Ref;
 
       procedure Dispatch (Line : Virtual_String);
 
@@ -172,7 +174,8 @@ package body Prunt.Default_Modules.Smart_Plugs.Test is
          Args   : Gcode_Arguments.Arguments := Gcode_Arguments.Parse_Arguments (Line);
          Number : constant Gcode_Arguments.Argument_Integer := Args.Consume_Integer ('M');
       begin
-         Instance.Gcode_Dispatch (Ref, Args, Planner, ('M', Number));
+         Gcode_Dispatch
+           (Module'(My_Modules.Module with null record), Ref, Args, Planner, ('M', Number));
          Gcode_Arguments.Validate_All_Consumed (Args);
       end Dispatch;
    begin
@@ -240,6 +243,8 @@ package body Prunt.Default_Modules.Smart_Plugs.Test is
          Instance    : My_Modules.Module_Instance'Class :=
            Plug_Module.Initialize
              (File.Get_Data ("Smart Plug"), Report_Config_Error'Access, Status, Get_Other_Instance'Access);
+         pragma Unreferenced (Instance);
+         --  Initialized only to check that the disabled plug configuration is valid.
          Pending     : aliased Events.Holder;
          Planner     : constant Mock_Planner := (Pending => Pending'Unchecked_Access);
          Context     : Mock_Context;
@@ -249,7 +254,8 @@ package body Prunt.Default_Modules.Smart_Plugs.Test is
       begin
          T.Assert (not Read_Configuration (File.Get_Data ("Smart Plug")).Enabled, "plug must be disabled");
          Trace := "";
-         Instance.Gcode_Dispatch (Ref, Args, Planner, ('M', Number));
+         Gcode_Dispatch
+           (Module'(My_Modules.Module with null record), Ref, Args, Planner, ('M', Number));
          Args.Validate_All_Consumed;
          T.Assert (not Pending.Is_Empty, "a disabled plug must still allow board shutdown");
          T.Assert (Trace.Is_Empty, "shutdown must wait for queued motion even without a plug");
@@ -339,4 +345,4 @@ package body Prunt.Default_Modules.Smart_Plugs.Test is
       end;
    end Test_Saved_Changes_Wait_For_Restart;
 
-end Prunt.Default_Modules.Smart_Plugs.Test;
+end Prunt.Default_Modules.Smart_Plugs.Registration.Test;

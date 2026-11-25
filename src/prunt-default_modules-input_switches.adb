@@ -17,47 +17,13 @@
 --  SOFTWARE.
 --------------------------------------------------
 
+with Prunt.Default_Modules.Input_Switches.Status_Keys;
+
 package body Prunt.Default_Modules.Input_Switches is
 
    pragma Extensions_Allowed (On);
 
-   function Build_Schema return Config.Config_Property_Maps.Map is separate;
-
-   function Config_Data_To_User_Config (Data : Config.Config_Data) return User_Config is separate;
-
-   procedure User_Config_To_Config_Data (Data : in out Config.Config_Data; Config : User_Config) is separate;
-
-   overriding
-   function Gcode_Commands (This : Module) return Gcode_Command_Vectors.Vector is separate;
-
-   overriding
-   procedure Gcode_Dispatch
-     (This               : Module_Instance;
-      Self_Ref           : My_Modules.Module_Instance_Shared_Pointers.Ref;
-      Args               : in out Gcode_Arguments.Arguments;
-      Planner            : Planner_Interface'Class;
-      Command_Identifier : Gcode_Command_Identifier) is separate;
-
-   overriding
-   function Config_Schema (This : Module) return Config.Versioned_Config_Schema'Class is
-   begin
-      return
-        Config.Versioned_Config_Schema'
-          (Version => 1, Module_Instance_Tag => Module_Instance'Tag, Top_Level_Items => Build_Schema);
-   end Config_Schema;
-
-   overriding
-   function Status_Schema (This : Module) return Status_Manager.Status_Group_Maps.Map is
-      pragma Unreferenced (This);
-   begin
-      return
-        ["Triggered" =>
-           [for S in Input_Switch_Name use+S'Image =>
-              (Kind        => Status_Manager.Boolean_Kind,
-               Unit        => "",
-               Description => "True if input switch " & (+S'Image) & " is currently triggered.",
-               Condition   => "")]];
-   end Status_Schema;
+   package My_Status_Keys is new Status_Keys;
 
    function Switch_Is_Triggered (Config : User_Config; Switch : Input_Switch_Name) return Boolean is
    begin
@@ -90,21 +56,14 @@ package body Prunt.Default_Modules.Input_Switches is
       end if;
    end Process_After_Block;
 
-   overriding
-   function Initialize
-     (This                : Module;
-      Config_Data         : Config.Config_Data;
-      Report_Config_Error : access procedure (Path : Config.Config_Path; Message : Virtual_String);
-      Status_Emitter      : Status_Manager.Status_Emitter;
-      Get_Other_Instance  : access function (Tag : Ada.Tags.Tag) return My_Modules.Module_Instance_Shared_Pointers.Ref)
-      return My_Modules.Module_Instance'Class
-   is
-      pragma Unreferenced (This, Report_Config_Error, Get_Other_Instance);
+   function Create
+     (Parsed_Config : User_Config; Status_Emitter : Status_Manager.Status_Emitter)
+      return My_Modules.Module_Instance'Class is
    begin
       return Result : Module_Instance do
-         Result.Initialize (Config_Data_To_User_Config (Config_Data), Status_Emitter);
+         Result.Initialize (Parsed_Config, Status_Emitter);
       end return;
-   end Initialize;
+   end Create;
 
    task body Status_Updater is
       Config_Ref    : User_Config;
@@ -129,7 +88,7 @@ package body Prunt.Default_Modules.Input_Switches is
             delay Status_Report_Period;
 
             for S in Input_Switch_Name loop
-               Status_Ref.Set_Value ("Triggered", +S'Image, Switch_Is_Triggered (Config_Ref, S));
+               Status_Ref.Set_Value (My_Status_Keys.Triggered (S), Switch_Is_Triggered (Config_Ref, S));
             end loop;
          end select;
       end loop;

@@ -19,10 +19,12 @@
 
 with Trendy_Test; use Trendy_Test;
 with Ada.Containers.Indefinite_Vectors;
+with Prunt.Gcode_Arguments;
 with Prunt.Motion_Planner;
 with VSS.Strings.Conversions;
 
-package body Prunt.Default_Modules.Motor_Drivers.Test is
+package body Prunt.Default_Modules.Motor_Drivers.Registration.Test is
+
 
    Trace : Virtual_String;
    --  Receives planner calls, block-end waits and motor handler calls in the order they happen.
@@ -248,7 +250,8 @@ package body Prunt.Default_Modules.Motor_Drivers.Test is
       Number  : constant Gcode_Arguments.Argument_Integer := Args.Consume_Integer ('M');
    begin
       Trace := "";
-      Gcode_Dispatch (Module_Instance (Instance.Get.Element.all), Instance, Args, Planner, ('M', Number));
+      Gcode_Dispatch
+        (Module'(My_Modules.Module with null record), Instance, Args, Planner, ('M', Number));
       Gcode_Arguments.Validate_All_Consumed (Args);
       return Trace;
    end Dispatch_Trace;
@@ -594,4 +597,4 @@ package body Prunt.Default_Modules.Motor_Drivers.Test is
          Test_Recorded_Startup_Power'Unrestricted_Access];
    end All_Tests;
 
-end Prunt.Default_Modules.Motor_Drivers.Test;
+end Prunt.Default_Modules.Motor_Drivers.Registration.Test;

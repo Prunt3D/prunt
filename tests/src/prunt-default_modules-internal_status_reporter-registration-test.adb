@@ -18,13 +18,15 @@
 --------------------------------------------------
 
 with Ada.Strings.Fixed;
+with Prunt.Gcode_Arguments;
 with Prunt.Worker_Release_Test_Support; use Prunt.Worker_Release_Test_Support;
 with Trendy_Test; use Trendy_Test;
 with VSS.Strings.Conversions;
 
-package body Prunt.Default_Modules.Internal_Status_Reporter.Test is
+package body Prunt.Default_Modules.Internal_Status_Reporter.Registration.Test is
 
    pragma Extensions_Allowed (On);
+
 
    package Recording is new Prunt.Worker_Release_Test_Support.Flush_Recording;
 
@@ -54,10 +56,9 @@ package body Prunt.Default_Modules.Internal_Status_Reporter.Test is
    procedure Test_Position_Auto_Report_Interval (T : in out Operation'Class);
 
    procedure Test_Position_Auto_Report_Interval (T : in out Operation'Class) is
-      Instance : Module_Instance;
-      Pending  : aliased Recording.Flushed_Events.Holder;
-      Planner  : constant Recording.Recording_Planner := (Flushed => Pending'Unchecked_Access);
-      Ref      : My_Modules.Module_Instance_Shared_Pointers.Ref;
+      Pending : aliased Recording.Flushed_Events.Holder;
+      Planner : constant Recording.Recording_Planner := (Flushed => Pending'Unchecked_Access);
+      Ref     : My_Modules.Module_Instance_Shared_Pointers.Ref;
 
       procedure Dispatch (Line : Virtual_String);
 
@@ -65,7 +66,8 @@ package body Prunt.Default_Modules.Internal_Status_Reporter.Test is
          Args   : Gcode_Arguments.Arguments := Gcode_Arguments.Parse_Arguments (Line);
          Number : constant Gcode_Arguments.Argument_Integer := Args.Consume_Integer ('M');
       begin
-         Instance.Gcode_Dispatch (Ref, Args, Planner, ('M', Number));
+         Gcode_Dispatch
+           (Module'(My_Modules.Module with null record), Ref, Args, Planner, ('M', Number));
          Gcode_Arguments.Validate_All_Consumed (Args);
       end Dispatch;
 
@@ -131,7 +133,7 @@ package body Prunt.Default_Modules.Internal_Status_Reporter.Test is
          begin
             Flushed.Clear;
             Gcode_Dispatch
-              (Module_Instance (Instance_Ref.Get.Element.all), Instance_Ref, Args, Planner, ('M', Number));
+              (Module'(My_Modules.Module with null record), Instance_Ref, Args, Planner, ('M', Number));
             Gcode_Arguments.Validate_All_Consumed (Args);
          end Dispatch;
 
@@ -194,4 +196,4 @@ package body Prunt.Default_Modules.Internal_Status_Reporter.Test is
          [Test_Position_Auto_Report_Interval'Unrestricted_Access,
           Test_Long_Position_Auto_Report_Interval'Unrestricted_Access]);
 
-end Prunt.Default_Modules.Internal_Status_Reporter.Test;
+end Prunt.Default_Modules.Internal_Status_Reporter.Registration.Test;
