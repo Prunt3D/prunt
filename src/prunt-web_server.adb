@@ -437,6 +437,8 @@ package body Prunt.Web_Server is
                Send_Content_Type (Client, "image/png");
             elsif Ends_With (Status.File, ".svg") then
                Send_Content_Type (Client, "image/svg+xml");
+            elsif Ends_With (Status.File, ".woff2") then
+               Send_Content_Type (Client, "font/woff2");
             elsif Ends_With (Status.File, ".webmanifest") then
                Send_Content_Type (Client, "application/manifest+json");
             elsif Ends_With (Status.File, ".xml") then
@@ -569,6 +571,8 @@ package body Prunt.Web_Server is
                      Send_Content_Type (Client, "image/png");
                   elsif Ends_With (Status.File, ".svg") then
                      Send_Content_Type (Client, "image/svg+xml");
+                  elsif Ends_With (Status.File, ".woff2") then
+                     Send_Content_Type (Client, "font/woff2");
                   elsif Ends_With (Status.File, ".webmanifest") then
                      Send_Content_Type (Client, "application/manifest+json");
                   elsif Ends_With (Status.File, ".xml") then
