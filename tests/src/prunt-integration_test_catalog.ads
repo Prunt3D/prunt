@@ -26,4 +26,8 @@ package Prunt.Integration_Test_Catalog is
    function Scenario_Count return Natural;
    function Scenario_Name (Index : Positive) return String;
 
+   procedure Check_Scenario_Files;
+   --  Raise Program_Error naming every scenario file in integration_scenarios that no scenario runs, and every
+   --  registered path with no file, so that a scenario cannot be left out of a test run unnoticed.
+
 end Prunt.Integration_Test_Catalog;

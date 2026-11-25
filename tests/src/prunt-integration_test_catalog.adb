@@ -20,6 +20,7 @@
 pragma Extensions_Allowed (On);
 
 with Ada.Characters.Handling;
+with Ada.Directories;
 with Ada.Strings.Fixed;
 with Ada.Strings.Unbounded; use Ada.Strings.Unbounded;
 
@@ -86,7 +87,46 @@ package body Prunt.Integration_Test_Catalog is
       (To_Unbounded_String ("integration.motion_pause_absolute_raise_park"),
        To_Unbounded_String ("integration_scenarios/motion_pause_absolute_raise_park.json")),
       (To_Unbounded_String ("integration.motion_pause_absolute_relative_z_park"),
-       To_Unbounded_String ("integration_scenarios/motion_pause_absolute_relative_z_park.json"))];
+       To_Unbounded_String ("integration_scenarios/motion_pause_absolute_relative_z_park.json")),
+      (To_Unbounded_String ("integration.motor_drivers"),
+       To_Unbounded_String ("integration_scenarios/motor_drivers.json")),
+      (To_Unbounded_String ("integration.power_control"),
+
+   procedure Check_Scenario_Files is
+      use Ada.Directories;
+
+      Directory : constant String := "integration_scenarios";
+      Search    : Search_Type;
+      Item      : Directory_Entry_Type;
+      Problems  : Unbounded_String;
+   begin
+      Start_Search (Search, Directory, "*.json", [Ordinary_File => True, others => False]);
+      while More_Entries (Search) loop
+         Get_Next_Entry (Search, Item);
+         declare
+            Path       : constant String := Directory & "/" & Simple_Name (Item);
+            Registered : Boolean := False;
+         begin
+            for Scenario of Scenarios loop
+               Registered := Registered or else To_String (Scenario.Path) = Path;
+            end loop;
+            if not Registered then
+               Append (Problems, ASCII.LF & "  " & Path & " is not registered");
+            end if;
+         end;
+      end loop;
+      End_Search (Search);
+
+      for Scenario of Scenarios loop
+         if not Exists (To_String (Scenario.Path)) then
+            Append (Problems, ASCII.LF & "  " & To_String (Scenario.Path) & " does not exist");
+         end if;
+      end loop;
+
+      if Problems /= Null_Unbounded_String then
+         raise Program_Error with "Integration scenario catalog is out of date:" & To_String (Problems);
+      end if;
+   end Check_Scenario_Files;
 
    function Find_Scenario_Path (Name : String) return String is
    begin

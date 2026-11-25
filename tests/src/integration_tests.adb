@@ -57,6 +57,9 @@ begin
       end;
    end loop;
 
+   --  Run_tests.sh runs the scenarios this lists, so a scenario missing from the catalog must fail here.
+   Prunt.Integration_Test_Catalog.Check_Scenario_Files;
+
    if List_Only then
       for I in 1 .. Prunt.Integration_Test_Catalog.Scenario_Count loop
          declare
