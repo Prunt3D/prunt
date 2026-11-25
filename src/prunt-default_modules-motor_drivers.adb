@@ -99,6 +99,12 @@ package body Prunt.Default_Modules.Motor_Drivers is
          Motor_Axes := Map;
       end Set_Motor_Axis_Map;
 
+      procedure Record_Motor_Power (Motor : Motor_Name; On : Boolean) is
+      begin
+         Current_On (Motor) := On;
+         Planned_On (Motor) := On;
+      end Record_Motor_Power;
+
       function Motor_Is_Enabled_In_Config (Motor : Motor_Name) return Boolean is
       begin
          return Config.Motors (Motor).Enabled;

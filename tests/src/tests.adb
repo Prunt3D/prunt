@@ -82,6 +82,7 @@ with Prunt.Motion_Planner.Block_Ring_Test;
 with Prunt.Motion_Planner.Stereographic_Curves.Test;
 with Prunt.Motion_Planner.Planner_Primitive_Jet_Test;
 with Prunt.Moving_Averages.Test;
+with Prunt.StallGuard_Analysis.Test;
 with Prunt.Step_Generator_Restart_Test;
 with Prunt.Step_Generator_Shaping_Test;
 with Prunt.Step_Generator_Timing_Test;
@@ -187,6 +188,28 @@ procedure Tests is
    Basic_Motor_Power_Trace : VSS.Strings.Virtual_String;
    Fail_Basic_Motor_Power  : Boolean := False;
 
+   --  Two motors, so that the basic motor driver tests can see that a failure does not stop the next motor's callback.
+   type Basic_Motor_Test_Name is (First_Basic_Motor, Second_Basic_Motor);
+   pragma Unreferenced (First_Basic_Motor, Second_Basic_Motor);
+
+   package Basic_Motor_Test_Controller_Types is new
+     Prunt.Controller_Generic_Types
+       (Motor_Name                   => Basic_Motor_Test_Name,
+        Heater_Name                  => Machine_Idle_Timeout_Test_Name,
+        Thermistor_Name              => Machine_Idle_Timeout_Test_Name,
+        Board_Temperature_Probe_Name => Machine_Idle_Timeout_Test_Name,
+        Fan_Name                     => Machine_Idle_Timeout_Test_Name,
+        Tachometer_Name              => Machine_Idle_Timeout_Test_Name,
+        Input_Switch_Name            => Machine_Idle_Timeout_Test_Name);
+   package Basic_Motor_Test_Default_Modules is new
+     Prunt.Default_Modules
+       (My_Controller_Generic_Types => Basic_Motor_Test_Controller_Types,
+        My_Logger                   => Machine_Idle_Timeout_Test_Logger,
+        Worker_Stop_Timeout         => 2.0);
+   package Basic_Motor_Test_Motor_Drivers is new Basic_Motor_Test_Default_Modules.Motor_Drivers;
+   package Basic_Motor_Test_Motor_Drivers_Test is new Basic_Motor_Test_Motor_Drivers.Test;
+
+   procedure Disable_Basic_Motor (Motor : Basic_Motor_Test_Name) is
       pragma Unreferenced (Motor);
    begin
       Basic_Motor_Power_Trace.Append ("disable;");
@@ -195,6 +218,7 @@ procedure Tests is
       end if;
    end Disable_Basic_Motor;
 
+   procedure Enable_Basic_Motor (Motor : Basic_Motor_Test_Name) is
       pragma Unreferenced (Motor);
    begin
       Basic_Motor_Power_Trace.Append ("enable;");
@@ -204,16 +228,30 @@ procedure Tests is
    end Enable_Basic_Motor;
 
    package Basic_Test_Motor_Drivers is new
+     Basic_Motor_Test_Default_Modules.Basic_Motor_Drivers
        (Motor_Hardware       =>
           [others =>
              (Kind                      => Prunt.Basic_Motor_Kind,
               Maximum_Delta_Per_Command => 1.0,
               Enable                    => Enable_Basic_Motor'Unrestricted_Access,
               Disable                   => Disable_Basic_Motor'Unrestricted_Access)],
+        Motor_Drivers_Module => Basic_Motor_Test_Motor_Drivers);
    package Basic_Motor_Drivers_Test is new
      Basic_Test_Motor_Drivers.Test
        (Power_Trace                   => Basic_Motor_Power_Trace,
         Fail_Power_Change             => Fail_Basic_Motor_Power,
+        Create_Motor_Drivers_Instance => Basic_Motor_Test_Motor_Drivers_Test.Create_Unconfigured_Instance);
+   procedure Stop_Test_Capture (Result : out Machine_Idle_Timeout_Test_Controller_Types.TMC2240_Capture) is
+   begin
+      Prunt.TMC2240_Test_UART.Note_Capture_Stopped;
+      Result.Count := 2;
+      Result.Overflowed := False;
+      Result.Final_Steps := 1_000;
+      Result.Samples (1) := (Steps => 10, Result => 300, Stalled => False);
+      Result.Samples (2) := (Steps => 990, Result => 5, Stalled => True);
+   end Stop_Test_Capture;
+   --  The capture that every test motor's board returns.
+
    package TMC2240_Test_Drivers is new
      Machine_Idle_Timeout_Test_Default_Modules.TMC2240_Drivers
           [others =>
@@ -224,6 +262,9 @@ procedure Tests is
               TMC2240_Diag_0            => Machine_Idle_Timeout_Test_Name'First,
               TMC2240_Diag_0_Push_Pull  => False,
               TMC2240_UART_Write        => Prunt.TMC2240_Test_UART.Write'Access,
+              TMC2240_UART_Read         => Prunt.TMC2240_Test_UART.Read'Access,
+              TMC2240_Start_Capture     => Prunt.TMC2240_Test_UART.Start_Capture'Access,
+              TMC2240_Stop_Capture      => Stop_Test_Capture'Unrestricted_Access)],
    package Excessive_Extrusion_Transforms is new
      Prunt.Kinematic_Transforms
        (Machine_Idle_Timeout_Test_Name,
@@ -553,6 +594,7 @@ begin
    Trendy_Test.Register (Homing_Test.All_Tests);
    Trendy_Test.Register (No_Input_Switch_Homing_Test.All_Tests);
    Trendy_Test.Register (Prunt.Wizards.Test.All_Tests);
+   Trendy_Test.Register (Prunt.StallGuard_Analysis.Test.All_Tests);
    Trendy_Test.Register (Moving_Averages_Float_Test.All_Tests);
    Trendy_Test.Register (Moving_Averages_Long_Float_Test.All_Tests);
    Trendy_Test.Register (Prunt.Bounded_Indefinite_Queues_Test.All_Tests);

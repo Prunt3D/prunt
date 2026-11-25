@@ -114,6 +114,7 @@ package body Prunt.Default_Modules.Basic_Motor_Drivers is
          Motor_Drivers_Module_Instance : Motor_Drivers_Module.Module_Instance_Interface'Class renames
            Motor_Drivers_Module.Module_Instance_Interface'Class (Motor_Drivers_Module_Instance_Ref.Get.Element.all);
       begin
+         Motor_Drivers_Ref := Motor_Drivers_Module_Instance_Ref;
          for M in Motor_Name loop
             case Config_In.Motors (M).Fixed_Kind is
                when Basic_Motor_Kind  =>
@@ -148,6 +149,9 @@ package body Prunt.Default_Modules.Basic_Motor_Drivers is
                   else
                      Motor_Hardware (M).Disable (M);
                   end if;
+                  --  So that the first move does not turn it on again, and a pause before then can still move it.
+                  Motor_Drivers_Module.Module_Instance_Interface'Class (Motor_Drivers_Ref.Get.Element.all)
+                    .Record_Motor_Power (M, On => Motor_Enabled (M));
                exception
                   when Hardware_Communication_Error =>
                      Failed := True;

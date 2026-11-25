@@ -386,6 +386,50 @@ package body Prunt.Default_Modules.TMC2240_Drivers.Test is
          "restoring after homing writes the normal velocity thresholds back");
    end Test_Homing_Keeps_StallGuard_Active;
 
+   procedure Test_StallGuard_Capture_Query (T : in out Trendy_Test.Operation'Class) is
+      Motor : constant Motor_Name := Motor_Name'First;
+      SG4   : constant TMC_Types.TMC2240.UART_Query_Message :=
+        StallGuard_Capture_Query
+          ((Kind => StallGuard4_Homing_Detector, Motor => Motor, Enable_Filter => False, SG4_Threshold => 100));
+      SG2   : constant TMC_Types.TMC2240.UART_Query_Message :=
+        StallGuard_Capture_Query
+          ((Kind => StallGuard2_Homing_Detector, Motor => Motor, Enable_Filter => False, SG2_Threshold => 0));
+   begin
+      T.Register;
+
+      T.Assert (StallGuard_Capture_Is_Supported (Motor), "a board with capture callbacks supports capture");
+      T.Assert
+        (SG4.Content.Register = SG4_RESULT_Address and then SG2.Content.Register = DRV_STATUS_Address,
+         "StallGuard4 captures SG4_RESULT and StallGuard2 captures DRV_STATUS");
+      T.Assert
+        (SG4.Content.Node = Motor_Hardware (Motor).TMC2240_UART_Address
+         and then SG4.Content.CRC = TMC_Types.TMC2240.Compute_CRC (SG4)
+         and then SG2.Content.CRC = TMC_Types.TMC2240.Compute_CRC (SG2),
+         "the capture reads address the motor's driver and carry a valid CRC");
+   end Test_StallGuard_Capture_Query;
+
+   procedure Test_StallGuard_Capture_Steps_Per_Read (T : in out Trendy_Test.Operation'Class) is
+      SG4 : constant Homing_Driver_Parameters :=
+        (Kind => StallGuard4_Homing_Detector, Motor => Motor_Name'First, Enable_Filter => False, SG4_Threshold => 100);
+      SG2 : constant Homing_Driver_Parameters :=
+        (Kind => StallGuard2_Homing_Detector, Motor => Motor_Name'First, Enable_Filter => False, SG2_Threshold => 0);
+   begin
+      T.Register;
+
+      T.Assert
+        (Steps_Per_StallGuard_Result (SG4, MS_256) = 256
+         and then Steps_Per_StallGuard_Result (SG4, MS_16) = 16
+         and then Steps_Per_StallGuard_Result (SG4, MS_Full_Steps) = 1,
+         "a capture reads once per full step, which is MRES steps");
+      T.Assert
+        (Steps_Per_StallGuard_Result ((SG4 with delta Enable_Filter => True), MS_16) = 16
+         and then Steps_Per_StallGuard_Result (SG2, MS_16) = 16,
+         "the StallGuard4 filter and unfiltered StallGuard2 keep one result per full step");
+      T.Assert
+        (Steps_Per_StallGuard_Result ((SG2 with delta Enable_Filter => True), MS_16) = 64,
+         "filtered StallGuard2 gives one result per four full steps");
+   end Test_StallGuard_Capture_Steps_Per_Read;
+
    procedure Test_Velocity_Thresholds_Use_256_Microsteps (T : in out Trendy_Test.Operation'Class) is
       --  A 40 mm/revolution motor with 200 full steps per revolution moves 0.2 mm per full step. TSTEP counts 12.5 MHz
       --  clock cycles between 1/256 microsteps whatever MRES is, so 100 mm/s is 12.5E6 * (0.2 / 256) / 100 = 97.66
@@ -430,6 +474,8 @@ package body Prunt.Default_Modules.TMC2240_Drivers.Test is
           Test_Constant_Off_Time_Offset_Range'Unrestricted_Access,
           Test_Supply_Voltage_Check'Unrestricted_Access,
           Test_Homing_Keeps_StallGuard_Active'Unrestricted_Access,
-          Test_Velocity_Thresholds_Use_256_Microsteps'Unrestricted_Access]);
+          Test_Velocity_Thresholds_Use_256_Microsteps'Unrestricted_Access,
+          Test_StallGuard_Capture_Query'Unrestricted_Access,
+          Test_StallGuard_Capture_Steps_Per_Read'Unrestricted_Access]);
 
 end Prunt.Default_Modules.TMC2240_Drivers.Test;

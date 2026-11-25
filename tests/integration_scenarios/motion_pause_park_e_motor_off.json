@@ -1,5 +1,5 @@
 {
-  "description": "Pause with a relative park move that retracts, after homing and moving X and Y but before anything has turned the extruder on. Pause plans do not turn motors on, so X, Y and Z park and return while E stays where it is and its motor stays off. A later extrusion still turns it on.",
+  "description": "Pause with a relative park move that retracts, after homing, turning the extruder off with M84 E and moving X and Y. Pause plans do not turn motors on, so X, Y and Z park and return while E stays where it is and its motor stays off. A later extrusion still turns it on.",
   "config": {
     "Motion": {
       "Pause_Park": {
@@ -24,6 +24,7 @@
   },
   "actions": [
     { "kind": "submit_gcode", "command": "G28" },
+    { "kind": "submit_gcode", "command": "M84 E" },
     { "kind": "submit_gcode", "command": "G1 X10 Y20 F600" },
     { "kind": "wait_idle", "timeout_s": 5.0 },
     { "kind": "pause", "timeout_s": 8.0 },
@@ -38,14 +39,13 @@
     "position_tolerance": 0.05,
     "sample_position_reaches": { "X": 29.95, "Z": 0.95 },
     "min_samples": 1,
-    "event_counts": { "pause": 4, "motor": 4 },
+    "event_counts": { "pause": 4, "motor": 2 },
     "events": [
-      { "kind": "motor", "label": "enable", "target": "X_MOTOR", "count": 1 },
-      { "kind": "motor", "label": "enable", "target": "Y_MOTOR", "count": 1 },
-      { "kind": "motor", "label": "enable", "target": "Z_MOTOR", "count": 1 },
+      { "kind": "motor", "label": "disable", "target": "E_MOTOR", "count": 1 },
       { "kind": "motor", "label": "enable", "target": "E_MOTOR", "count": 1 }
     ],
     "event_order": [
+      { "kind": "motor", "label": "disable", "target": "E_MOTOR" },
       { "kind": "pause", "label": "pause_requested" },
       { "kind": "pause", "label": "paused" },
       { "kind": "pause", "label": "resume_requested" },

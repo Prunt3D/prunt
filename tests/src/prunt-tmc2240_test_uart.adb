@@ -27,6 +27,31 @@ package body Prunt.TMC2240_Test_UART is
    Written : Register_Flags := [others => False];
    Dropped : Register_Flags := [others => False];
 
+   Capturing     : Boolean := False;
+   Capture_Query : UART_Query_Byte_Array := [others => 0];
+
+   procedure Start_Capture (Message : UART_Query_Byte_Array; Steps_Per_Read : Positive) is
+      pragma Unreferenced (Steps_Per_Read);
+   begin
+      Capturing := True;
+      Capture_Query := Message;
+   end Start_Capture;
+
+   procedure Note_Capture_Stopped is
+   begin
+      Capturing := False;
+   end Note_Capture_Stopped;
+
+   function Capture_Running return Boolean
+   is (Capturing);
+
+   function Last_Capture_Query return UART_Query_Message is
+      Query : UART_Query_Message;
+   begin
+      Query.Bytes := Capture_Query;
+      return Query;
+   end Last_Capture_Query;
+
    procedure Reset is
    begin
       Written := [others => False];

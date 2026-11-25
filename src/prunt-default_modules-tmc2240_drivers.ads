@@ -66,6 +66,37 @@ package Prunt.Default_Modules.TMC2240_Drivers is
    --  Return whether Motor is a TMC2240 motor whose configuration enables StealthChop2. StallGuard4 only works in
    --  StealthChop2.
 
+   function SpreadCycle_Is_Selected_In_Config (This : Module_Instance_Interface; Motor : Motor_Name) return Boolean
+   is abstract;
+   --  Return whether Motor is a TMC2240 motor whose configuration selects the SpreadCycle chopper in CHM. StallGuard2
+   --  only works in SpreadCycle.
+
+   function StallGuard_Capture_Is_Supported (Motor : Motor_Name) return Boolean
+   is (Motor_Hardware (Motor).Kind = TMC2240_UART_Kind
+       and then Motor_Hardware (Motor).TMC2240_Start_Capture /= null
+       and then Motor_Hardware (Motor).TMC2240_Stop_Capture /= null);
+   --  Return whether the board can capture Motor's StallGuard results.
+
+   procedure Begin_StallGuard_Capture (This : in out Module_Instance_Interface; Parameters : Homing_Driver_Parameters)
+   is abstract;
+   --  Install the homing settings as Configure_Homing does and start capturing the motor's StallGuard result:
+   --  SG4_RESULT for StallGuard4 and DRV_STATUS for StallGuard2. Call it from a block-end handler before the motion to
+   --  capture, as Configure_Homing is called. Raises Constraint_Error if Parameters has no StallGuard detector, if
+   --  StallGuard_Capture_Is_Supported is False for its motor, or if a capture is already running.
+
+   procedure End_StallGuard_Capture
+     (This : in out Module_Instance_Interface; Motor : Motor_Name; Result : out TMC2240_Capture)
+   is abstract;
+   --  Stop the capture that Begin_StallGuard_Capture started for Motor and return it. The homing settings stay
+   --  installed until Restore_After_Homing. Raises Constraint_Error if no capture of Motor is running.
+
+   function StallGuard_Capture_Steps_Per_Read
+     (This : Module_Instance_Interface; Parameters : Homing_Driver_Parameters) return Positive
+   is abstract;
+   --  Return the steps that Parameters' motor moves between the reads of a capture that Begin_StallGuard_Capture
+   --  starts with Parameters, which are the steps between the driver's updates of the result it reads. Returns 1 if
+   --  that motor is not a TMC2240 motor.
+
    type Module is new My_Modules.Module with null record;
 
    overriding
@@ -84,9 +115,6 @@ package Prunt.Default_Modules.TMC2240_Drivers is
      new My_Modules.Module_Instance
      and Module_Instance_Interface
      and Cancellation_Handler with private;
-
-   overriding
-   procedure Finalize (This : in out Module_Instance) is null;
 
    overriding
    function Initialize
@@ -694,7 +722,8 @@ private
    with Pre => Parameters.Kind /= No_Homing_Detector;
    --  Return Normal with the changes that route the StallGuard output selected by Parameters to DIAG0 and keep that
    --  detector active at every homing velocity: the chopper is forced into the mode the detector works in, and
-   --  the velocity thresholds that would switch it out of that mode or disable stall detection are overridden.
+   --  the velocity thresholds that would switch it out of that mode or disable stall detection are overridden. For
+   --  StallGuard2 that mode is the SpreadCycle chopper of CHM, which Configure_Homing requires.
 
    procedure Write_Homing_Registers (Registers : Homing_Registers; Motor : Motor_Name)
    with Pre => Motor_Hardware (Motor).Kind = TMC2240_UART_Kind;
@@ -713,6 +742,22 @@ private
    --  pending for the motor.
 
    type Saved_Homing_Register_Map is array (Motor_Name) of Saved_Homing_Register_State;
+
+   function StallGuard_Capture_Query
+     (Parameters : Homing_Driver_Parameters) return TMC_Types.TMC2240.UART_Query_Message
+   with
+     Pre => Parameters.Kind /= No_Homing_Detector and then Motor_Hardware (Parameters.Motor).Kind = TMC2240_UART_Kind;
+   --  Return the read of the register that holds the StallGuard result of Parameters: SG4_RESULT for StallGuard4 and
+   --  DRV_STATUS, which also has the stall flag, for StallGuard2.
+
+   function Steps_Per_StallGuard_Result
+     (Parameters : Homing_Driver_Parameters; MRES : TMC_Types.TMC2240.Microstep_Resolution_Type) return Positive
+   is (Positive (MRES_To_Dimensionless (MRES))
+       * (if Parameters.Kind = StallGuard2_Homing_Detector and then Parameters.Enable_Filter then 4 else 1));
+   --  Return the steps at MRES between the driver's updates of the StallGuard result that Parameters selects, which
+   --  are the steps between the reads of a capture. The driver updates SG4_RESULT once per full step, and SG_RESULT
+   --  once per full step or, with the StallGuard2 filter (SFILT), once per four full steps. Reading more often only
+   --  repeats readings.
 
    protected type Module_Instance is new My_Modules.Module_Instance
    and Module_Instance_Interface
@@ -741,21 +786,46 @@ private
       function StealthChop2_Is_Enabled_In_Config (Motor : Motor_Name) return Boolean;
 
       overriding
+      function SpreadCycle_Is_Selected_In_Config (Motor : Motor_Name) return Boolean;
+
+      overriding
+      procedure Begin_StallGuard_Capture (Parameters : Homing_Driver_Parameters);
+
+      overriding
+      procedure End_StallGuard_Capture (Motor : Motor_Name; Result : out TMC2240_Capture);
+
+      overriding
+      function StallGuard_Capture_Steps_Per_Read (Parameters : Homing_Driver_Parameters) return Positive;
+
+      overriding
       procedure Handle_Cancel
         (Executed_Corner_ID      : Planner_Corner_ID;
          Cancellation_Barrier_ID : Planner_Corner_ID;
          Current_Position        : Position);
 
+      overriding
+      procedure Finalize;
+      --  Stop a running StallGuard capture, which holds the UART bus, so that the motor managers can then stop and
+      --  disable the drivers.
+
    private
       procedure Restore_Motor_After_Homing (Motor : Motor_Name);
 
-      Config         : User_Config;
-      Motor_Enabled  : Motor_Flags := [others => False];
-      Registers      : Motor_Registers_Map;
-      Managers       : Motor_Manager_Map;
-      Self_Ref       : My_Modules.Module_Instance_Shared_Pointers.Weak_Ref;
-      Status_Emitter : Status_Manager.Status_Emitter;
-      Saved_Homing   : Saved_Homing_Register_Map := [others => (Valid => False)];
+      procedure Stop_Captures;
+      --  Stop any running StallGuard capture and discard its samples. TMC2240_Stop_Capture ends the capture, which
+      --  then no longer holds the UART bus, even when it raises Hardware_Communication_Error, so that error is
+      --  ignored: the board has already reported it.
+
+      Config            : User_Config;
+      Motor_Enabled     : Motor_Flags := [others => False];
+      Motor_Drivers_Ref : My_Modules.Module_Instance_Shared_Pointers.Ref;
+      Registers         : Motor_Registers_Map;
+      Managers          : Motor_Manager_Map;
+      Self_Ref          : My_Modules.Module_Instance_Shared_Pointers.Weak_Ref;
+      Status_Emitter    : Status_Manager.Status_Emitter;
+      Saved_Homing      : Saved_Homing_Register_Map := [others => (Valid => False)];
+      Capturing         : Motor_Flags := [others => False];
+      --  The motor whose StallGuard result is being captured, if any.
    end Module_Instance;
 
    type UART_Motor_Handler is new Motor_Drivers_Module.Motor_Handler with record

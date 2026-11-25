@@ -52,4 +52,16 @@ package Prunt.TMC2240_Test_UART is
       Reply          : out TMC_Types.TMC2240.UART_Data_Byte_Array);
    --  Reply with the stored register, or report a failure for an unwritten register or a dropped readback.
 
+   procedure Start_Capture (Message : TMC_Types.TMC2240.UART_Query_Byte_Array; Steps_Per_Read : Positive);
+   --  Record a capture of the register that Message reads.
+
+   procedure Note_Capture_Stopped;
+   --  Record that the capture has stopped. The motor test hardware's stop callback calls this.
+
+   function Capture_Running return Boolean;
+   --  Return whether a capture has started and not stopped.
+
+   function Last_Capture_Query return TMC_Types.TMC2240.UART_Query_Message;
+   --  Return the read that the last capture repeats.
+
 end Prunt.TMC2240_Test_UART;

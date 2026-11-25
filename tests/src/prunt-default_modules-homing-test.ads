@@ -25,4 +25,36 @@ package Prunt.Default_Modules.Homing.Test is
    function All_Tests return Trendy_Test.Test_Group;
    --  Return the tests of the detector pass sequences that Home_To_Detector homing queues.
 
+private
+
+   protected type Cartesian_Kinematics is
+     new My_Modules.Module_Instance and Kinematics_Module.Module_Instance_Interface
+   with
+      overriding
+      procedure Start
+        (Self_Ref : My_Modules.Module_Instance_Shared_Pointers.Weak_Ref; Planner : Planner_Interface'Class);
+
+      overriding
+      function Get_Default_Motion_Planner_Configuration return Kinematics_Module.Motion_Planner_Configuration;
+
+      overriding
+      function Axis_Is_Motor_Separable (Axis : Axis_Name) return Boolean;
+
+      overriding
+      function Motor_Affects_Axis (Motor : Motor_Name; Axis : Axis_Name) return Boolean;
+
+      overriding
+      function Get_Homing_Configuration return Kinematics_Module.Kinematics_Homing_Configuration;
+   end Cartesian_Kinematics;
+   --  Kinematics that are not linear delta, for homing that drives no motor, such as Set_To_Value homing.
+
+   overriding
+   procedure Gcode_Dispatch
+     (This               : Cartesian_Kinematics;
+      Self_Ref           : My_Modules.Module_Instance_Shared_Pointers.Ref;
+      Args               : in out Gcode_Arguments.Arguments;
+      Planner            : Planner_Interface'Class;
+      Command_Identifier : Gcode_Command_Identifier)
+   is null;
+
 end Prunt.Default_Modules.Homing.Test;

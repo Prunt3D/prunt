@@ -18,6 +18,7 @@
 --------------------------------------------------
 
 with Ada.Containers.Vectors;
+with Prunt.Motion_Planner;
 with Prunt.Worker_Release_Test_Support;
 
 package body Prunt.Default_Modules.Homing.Test is
@@ -26,6 +27,7 @@ package body Prunt.Default_Modules.Homing.Test is
    procedure Test_StallGuard_Initially_Active (T : in out Trendy_Test.Operation'Class);
    procedure Test_Input_Switch_Two_Passes (T : in out Trendy_Test.Operation'Class);
    procedure Test_Live_StallGuard_Threshold (T : in out Trendy_Test.Operation'Class);
+   procedure Test_Prerequisites_Only (T : in out Trendy_Test.Operation'Class);
 
    type Operation_Kind is (Reset_Operation, Corner_Operation, Flush_Operation, Loop_Operation, Resolve_Operation);
 
@@ -468,6 +470,10 @@ package body Prunt.Default_Modules.Homing.Test is
                        .Threshold
                      = 255,
             "On linear delta an axis has no threshold to set");
+         T.Assert
+           (Instance.StallGuard_Setup (X_Axis).Uses_StallGuard
+            and then not On_Delta.StallGuard_Setup (X_Axis).Uses_StallGuard,
+            "On linear delta no axis homes to a StallGuard detector of its own");
 
          pragma Warnings (Off, "*modified by call, but value might not be referenced");
          Config.Save (Data);
@@ -484,11 +490,170 @@ package body Prunt.Default_Modules.Homing.Test is
         (Stored.Homing.Axes (X_Axis).Move_To_After = 0.0 * mm, "Saving a threshold writes no other live value");
    end Test_Live_StallGuard_Threshold;
 
+   type Axis_Flags is array (Axis_Name) of Boolean;
+
+   type Homing_Planner is new Recording_Planner with record
+      Homed : access Axis_Flags;
+   end record;
+   --  A recording planner which also keeps which axes are homed, for homing beyond the detector passes. Its moves may
+   --  require homed axes, and its workspace contains every position used here.
+
+   overriding
+   procedure Add_Corner
+     (This          : Homing_Planner;
+      Pos           : Position;
+      Feedrate      : Velocity;
+      Dwell_After   : Time := 0.0 * s;
+      Require_Homed : Boolean := True;
+      Ignore_Bounds : Boolean := False);
+
+   overriding
+   function Axis_Is_Homed (This : Homing_Planner; Axis : Axis_Name) return Boolean
+   is (This.Homed (Axis));
+
+   overriding
+   procedure Mark_Axis_Homed (This : Homing_Planner; Axis : Axis_Name);
+
+   overriding
+   procedure Mark_Axis_Unhomed (This : Homing_Planner; Axis : Axis_Name);
+
+   overriding
+   function Get_Last_Kinematic_Parameters (This : Homing_Planner) return Motion_Planner.Kinematic_Parameters
+   is ((Bounds =>
+          (Kind    => Motion_Planner.Rectangular_Workspace,
+           Lower_X => -1000.0 * mm,
+           Upper_X => 1000.0 * mm,
+           Lower_Y => -1000.0 * mm,
+           Upper_Y => 1000.0 * mm,
+           Lower_Z => -1000.0 * mm,
+           Upper_Z => 1000.0 * mm,
+           Lower_E => -1000.0 * mm,
+           Upper_E => 1000.0 * mm),
+        others => <>));
+
+   overriding
+   function Is_Estimate (This : Homing_Planner) return Boolean
+   is (False);
+
+   overriding
+   procedure Add_Corner
+     (This          : Homing_Planner;
+      Pos           : Position;
+      Feedrate      : Velocity;
+      Dwell_After   : Time := 0.0 * s;
+      Require_Homed : Boolean := True;
+      Ignore_Bounds : Boolean := False)
+   is
+      pragma Unreferenced (Dwell_After, Require_Homed, Ignore_Bounds);
+   begin
+      This.Data.Operations.Append
+        (Operation'(Kind => Corner_Operation, Pos => Pos, Feedrate => Feedrate, others => <>));
+      This.Data.Pos := Pos;
+   end Add_Corner;
+
+   overriding
+   procedure Mark_Axis_Homed (This : Homing_Planner; Axis : Axis_Name) is
+   begin
+      This.Homed (Axis) := True;
+   end Mark_Axis_Homed;
+
+   overriding
+   procedure Mark_Axis_Unhomed (This : Homing_Planner; Axis : Axis_Name) is
+   begin
+      This.Homed (Axis) := False;
+   end Mark_Axis_Unhomed;
+
+   protected body Cartesian_Kinematics is
+      procedure Start
+        (Self_Ref : My_Modules.Module_Instance_Shared_Pointers.Weak_Ref; Planner : Planner_Interface'Class) is null;
+
+      function Get_Default_Motion_Planner_Configuration return Kinematics_Module.Motion_Planner_Configuration
+      is ((others => <>));
+
+      function Axis_Is_Motor_Separable (Axis : Axis_Name with Unreferenced) return Boolean
+      is (True);
+
+      function Motor_Affects_Axis (Motor : Motor_Name with Unreferenced; Axis : Axis_Name with Unreferenced)
+         return Boolean
+      is (False);
+
+      function Get_Homing_Configuration return Kinematics_Module.Kinematics_Homing_Configuration
+      is ((Kind => Kinematics_Module.Non_Delta_Kinematics));
+   end Cartesian_Kinematics;
+
+   procedure Test_Prerequisites_Only (T : in out Trendy_Test.Operation'Class) is
+      Stored         : aliased Recording;
+      Homed          : aliased Axis_Flags := [X_Axis | Y_Axis | E_Axis => True, Z_Axis => False];
+      Planner        : constant Homing_Planner := (Data => Stored'Unchecked_Access, Homed => Homed'Unchecked_Access);
+      Homing_Config  : User_Config := (others => <>);
+      Kinematics_Ref : My_Modules.Module_Instance_Shared_Pointers.Ref;
+      Homing_Ref     : My_Modules.Module_Instance_Shared_Pointers.Ref;
+
+      function New_Homing return My_Modules.Module_Instance_Parent'Class;
+      --  Return a homing instance with Homing_Config and the kinematics of Kinematics_Ref.
+
+      function New_Kinematics return My_Modules.Module_Instance_Parent'Class;
+
+      function New_Homing return My_Modules.Module_Instance_Parent'Class is
+         Null_Ref : constant My_Modules.Module_Instance_Shared_Pointers.Ref :=
+           My_Modules.Module_Instance_Shared_Pointers.Null_Ref;
+         Data     : Config.Config_Data;
+      begin
+         return Result : Module_Instance do
+            Result.Initialize (Homing_Config, Data, Null_Ref, Kinematics_Ref, Null_Ref, Linear_Delta_In => False);
+         end return;
+      end New_Homing;
+
+      function New_Kinematics return My_Modules.Module_Instance_Parent'Class is
+      begin
+         return Result : Cartesian_Kinematics;
+      end New_Kinematics;
+   begin
+      T.Register;
+
+      --  X homes to a detector once Y is homed and Z is at 10 mm. Y is homed already, and Z homes by setting 5 mm.
+      Homing_Config.Homing.Axes (X_Axis).Homing_Method :=
+        (Kind             => Home_To_Detector,
+         Home_To_Detector =>
+           (Detector => (Kind => StallGuard2, StallGuard2_Parameters => (others => <>)), others => <>));
+      Homing_Config.Homing.Axes (X_Axis).Prerequisites (Y_Axis) := (Kind => Must_Be_Homed);
+      Homing_Config.Homing.Axes (X_Axis).Prerequisites (Z_Axis) :=
+        (Kind => Must_Be_At_Position, Must_Be_At_Position => (Position => 10.0 * mm));
+      Homing_Config.Homing.Axes (Y_Axis).Homing_Method := (Kind => Set_To_Value, Set_To_Value => (others => <>));
+      Homing_Config.Homing.Axes (Z_Axis).Homing_Method :=
+        (Kind => Set_To_Value, Set_To_Value => (Position => 5.0 * mm));
+      Homing_Config.Homing.Axes (Z_Axis).Move_To_After := 5.0 * mm;
+
+      Kinematics_Ref.Set (New_Kinematics'Access);
+      Homing_Ref.Set (New_Homing'Access);
+
+      Stored.Pos := [X_Axis => 20.0 * mm, Y_Axis => 7.0 * mm, others => 0.0 * mm];
+      Home_Prerequisites (Homing_Ref, Planner, X_Axis);
+
+      T.Assert (Natural (Stored.Operations.Length) = 3, "Only the prerequisites are homed and positioned");
+      T.Assert
+        (Stored.Operations (1).Kind = Reset_Operation
+         and then Stored.Operations (1).Pos (Z_Axis) = 5.0 * mm
+         and then Stored.Operations (1).Event = Finish_Event,
+         "The unhomed Z prerequisite is homed first");
+      T.Assert
+        (Stored.Operations (2).Kind = Corner_Operation
+         and then Stored.Operations (2).Pos (Z_Axis) = 10.0 * mm
+         and then Stored.Operations (2).Pos (X_Axis) = 20.0 * mm
+         and then Stored.Operations (2).Feedrate = Defaults.Slow_Approach_Velocity,
+         "Z then moves to its prerequisite position at its slow approach velocity");
+      T.Assert (Stored.Operations (3).Kind = Flush_Operation, "The prerequisite move is flushed");
+      T.Assert
+        (Homed = [X_Axis | Y_Axis | Z_Axis | E_Axis => True] and then Stored.Pos (X_Axis) = 20.0 * mm,
+         "X itself is neither homed again nor moved");
+   end Test_Prerequisites_Only;
+
    function All_Tests return Trendy_Test.Test_Group
    is (Trendy_Test.Test_Group'
          [Test_StallGuard_Single_Pass'Unrestricted_Access,
           Test_StallGuard_Initially_Active'Unrestricted_Access,
           Test_Input_Switch_Two_Passes'Unrestricted_Access,
-          Test_Live_StallGuard_Threshold'Unrestricted_Access]);
+          Test_Live_StallGuard_Threshold'Unrestricted_Access,
+          Test_Prerequisites_Only'Unrestricted_Access]);
 
 end Prunt.Default_Modules.Homing.Test;

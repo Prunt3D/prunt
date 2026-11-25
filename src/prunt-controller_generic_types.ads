@@ -88,6 +88,32 @@ package Prunt.Controller_Generic_Types is
 
    --  Vendor defined parameters:
 
+   TMC2240_Capture_Capacity : constant := 4_096;
+   --  At most this many samples of one capture are kept.
+
+   type TMC2240_Capture_Sample is record
+      Steps   : Integer := 0;
+      --  The motor's steps since the capture started when the register was read, counted positive in the direction
+      --  in which the motor's position increases.
+      Result  : Natural range 0 .. 1_023 := 0;
+      --  Bits 0 .. 9 of the register: SG_RESULT of DRV_STATUS, or SG4_RESULT of SG4_RESULT.
+      Stalled : Boolean := False;
+      --  Bit 24 of the register: the StallGuard flag of DRV_STATUS. Always False for SG4_RESULT.
+   end record;
+
+   type TMC2240_Capture_Sample_Array is array (1 .. TMC2240_Capture_Capacity) of TMC2240_Capture_Sample;
+
+   type TMC2240_Capture is record
+      Count       : Natural range 0 .. TMC2240_Capture_Capacity := 0;
+      Overflowed  : Boolean := False;
+      --  True when samples were dropped because the board or this record ran out of space.
+      Final_Steps : Integer := 0;
+      --  The motor's steps since the capture started, when it stopped. A homing loop move that stopped early stops
+      --  short of its planned distance, which this shows.
+      Samples     : TMC2240_Capture_Sample_Array;
+      --  The first Count samples, in the order they were read.
+   end record;
+
    type Motor_Hardware_Parameters (Kind : Motor_Hardware_Kind := Basic_Motor_Kind) is record
       Maximum_Delta_Per_Command : Dimensionless;
 
@@ -130,6 +156,21 @@ package Prunt.Controller_Generic_Types is
             --
             --  This procedure may be called from any task and may be called during step generation. Multiple calls may
             --  also run simultaneously. The server implementation should ensure that this will not cause any issues.
+
+            TMC2240_Start_Capture :
+              access procedure (Message : TMC_Types.TMC2240.UART_Query_Byte_Array; Steps_Per_Read : Positive);
+            --  Optional: null when the board cannot capture, which makes StallGuard calibration unavailable. Start
+            --  sending Message, a register read built as for TMC2240_UART_Read, repeatedly, and keep each good reply
+            --  as a TMC2240_Capture_Sample with this motor's step count, counted from zero now, until
+            --  TMC2240_Stop_Capture. The first read starts at once, and each later one once the motor has moved at
+            --  least Steps_Per_Read steps, in either direction, from where the previous one started. Other UART
+            --  traffic on the same bus waits until the stop. Only one capture runs at a time.
+
+            TMC2240_Stop_Capture : access procedure (Result : out TMC2240_Capture);
+            --  Stop the capture that TMC2240_Start_Capture started and return its samples. Non-null exactly when
+            --  TMC2240_Start_Capture is. Prunt calls it once per capture, so the capture must end, and other UART
+            --  traffic on the bus must stop waiting for it, even when the board cannot confirm the stop. Raises
+            --  Hardware_Communication_Error, after ending the capture, if the board did not confirm the stop.
       end case;
    end record;
 

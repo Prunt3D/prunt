@@ -644,6 +644,22 @@ package body Prunt.Default_Modules.TMC2240_Drivers is
       end;
    end Read;
 
+   function StallGuard_Capture_Query
+     (Parameters : Homing_Driver_Parameters) return TMC_Types.TMC2240.UART_Query_Message
+   is
+      Register : constant TMC_Types.TMC2240.UART_Register_Address :=
+        (if Parameters.Kind = StallGuard4_Homing_Detector then SG4_RESULT_Address else DRV_STATUS_Address);
+   begin
+      return
+         Query : TMC_Types.TMC2240.UART_Query_Message :=
+           (Bytes_Mode => False,
+            Content    =>
+              (Node => Motor_Hardware (Parameters.Motor).TMC2240_UART_Address, Register => Register, others => <>))
+      do
+         Query.Content.CRC := TMC_Types.TMC2240.Compute_CRC (Query);
+      end return;
+   end StallGuard_Capture_Query;
+
    function Registers_For_Homing
      (Normal : Homing_Registers; Parameters : Homing_Driver_Parameters; IRUN_During_Homing : Dimensionless)
       return Homing_Registers is
@@ -663,7 +679,8 @@ package body Prunt.Default_Modules.TMC2240_Drivers is
                null;
 
             when StallGuard2_Homing_Detector =>
-               --  StallGuard2 does not work in StealthChop2.
+               --  StallGuard2 only works in SpreadCycle, which Configure_Homing requires CHM to select, so leave
+               --  StealthChop2.
                Result.GCONF.En_PWM_Mode := False;
                Result.COOLCONF.SGT := TMC_Types.Unsigned_7 (Parameters.SG2_Threshold mod 128);
                Result.COOLCONF.SFILT := TMC_Boolean (Parameters.Enable_Filter);
@@ -981,6 +998,7 @@ package body Prunt.Default_Modules.TMC2240_Drivers is
       begin
          Config := Config_In;
          Status_Emitter := Status_Emitter_In;
+         Motor_Drivers_Ref := Motor_Drivers_Module_Instance_Ref;
 
          for M in Motor_Name loop
             case Config.Motors (M).Fixed_Kind is
@@ -1029,6 +1047,9 @@ package body Prunt.Default_Modules.TMC2240_Drivers is
             case Managers (M).Kind is
                when TMC2240_UART_Kind =>
                   Managers (M).UART.Get.Setup (Registers (M), M, Status_Emitter);
+                  --  Setup has set TOFF for whether the motor is enabled, so the first move need not turn it on.
+                  Motor_Drivers_Module.Module_Instance_Interface'Class (Motor_Drivers_Ref.Get.Element.all)
+                    .Record_Motor_Power (M, On => Motor_Enabled (M));
 
                when others            =>
                   null;
@@ -1057,6 +1078,10 @@ package body Prunt.Default_Modules.TMC2240_Drivers is
 
          if Parameters.Kind = StallGuard4_Homing_Detector and then not StealthChop2_Is_Enabled_In_Config (Motor) then
             raise Constraint_Error with "StallGuard4 homing requires StealthChop2 to be enabled for the motor.";
+         end if;
+
+         if Parameters.Kind = StallGuard2_Homing_Detector and then not SpreadCycle_Is_Selected_In_Config (Motor) then
+            raise Constraint_Error with "StallGuard2 homing requires the SpreadCycle chopper for the motor.";
          end if;
 
          if not Saved_Homing (Motor).Valid then
@@ -1096,6 +1121,13 @@ package body Prunt.Default_Modules.TMC2240_Drivers is
            and then Config.Motors (Motor).TMC2240_Parameters.StealthChop2.Kind = Enabled;
       end StealthChop2_Is_Enabled_In_Config;
 
+      function SpreadCycle_Is_Selected_In_Config (Motor : Motor_Name) return Boolean is
+      begin
+         return
+           Config.Motors (Motor).Fixed_Kind = TMC2240_UART_Kind
+           and then Config.Motors (Motor).TMC2240_Parameters.CHM.Kind = SpreadCycle;
+      end SpreadCycle_Is_Selected_In_Config;
+
       procedure Restore_Motor_After_Homing (Motor : Motor_Name) is
       begin
          if not Saved_Homing (Motor).Valid then
@@ -1106,6 +1138,64 @@ package body Prunt.Default_Modules.TMC2240_Drivers is
          Saved_Homing (Motor) := (Valid => False);
       end Restore_Motor_After_Homing;
 
+      procedure Begin_StallGuard_Capture (Parameters : Homing_Driver_Parameters) is
+      begin
+         if Parameters.Kind = No_Homing_Detector or else not StallGuard_Capture_Is_Supported (Parameters.Motor) then
+            raise Constraint_Error with "The motor's board cannot capture its StallGuard result.";
+         elsif (for some M in Motor_Name => Capturing (M)) then
+            raise Constraint_Error with "A StallGuard capture is already running.";
+         end if;
+
+         Configure_Homing (Parameters);
+         Motor_Hardware (Parameters.Motor).TMC2240_Start_Capture
+           (StallGuard_Capture_Query (Parameters).Bytes,
+            StallGuard_Capture_Steps_Per_Read (Parameters));
+         Capturing (Parameters.Motor) := True;
+      end Begin_StallGuard_Capture;
+
+      function StallGuard_Capture_Steps_Per_Read (Parameters : Homing_Driver_Parameters) return Positive is
+      begin
+         if Config.Motors (Parameters.Motor).Fixed_Kind /= TMC2240_UART_Kind then
+            return 1;
+         end if;
+         return Steps_Per_StallGuard_Result (Parameters, Config.Motors (Parameters.Motor).TMC2240_Parameters.MRES);
+      end StallGuard_Capture_Steps_Per_Read;
+
+      procedure End_StallGuard_Capture (Motor : Motor_Name; Result : out TMC2240_Capture) is
+      begin
+         if not Capturing (Motor) then
+            raise Constraint_Error with "No StallGuard capture of " & Motor'Image & " is running.";
+         end if;
+
+         --  The capture ends whatever the board replies, as TMC2240_Stop_Capture requires.
+         Capturing (Motor) := False;
+         Motor_Hardware (Motor).TMC2240_Stop_Capture (Result);
+      end End_StallGuard_Capture;
+
+      procedure Stop_Captures is
+      begin
+         for Motor in Motor_Name loop
+            if Capturing (Motor) then
+               Capturing (Motor) := False;
+               declare
+                  Discarded : TMC2240_Capture;
+               begin
+                  Motor_Hardware (Motor).TMC2240_Stop_Capture (Discarded);
+               exception
+                  when Hardware_Communication_Error =>
+                     null;
+               end;
+            end if;
+         end loop;
+      end Stop_Captures;
+
+      procedure Finalize is
+      begin
+         --  A run that ends without a cancellation, for example because of an error or a reload, can leave a capture
+         --  running.
+         Stop_Captures;
+      end Finalize;
+
       procedure Handle_Cancel
         (Executed_Corner_ID      : Planner_Corner_ID;
          Cancellation_Barrier_ID : Planner_Corner_ID;
@@ -1113,6 +1203,9 @@ package body Prunt.Default_Modules.TMC2240_Drivers is
       is
          pragma Unreferenced (Executed_Corner_ID, Cancellation_Barrier_ID, Current_Position);
       begin
+         --  A capture holds every other UART access on its bus, including the writes that restore the drivers.
+         Stop_Captures;
+
          for Motor in Motor_Name loop
             Restore_Motor_After_Homing (Motor);
          end loop;

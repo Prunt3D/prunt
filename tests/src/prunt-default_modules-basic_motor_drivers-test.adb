@@ -21,13 +21,16 @@ with Prunt.Worker_Release_Test_Support;
 
 package body Prunt.Default_Modules.Basic_Motor_Drivers.Test is
 
-   function Create_Instance (Enabled : Boolean) return My_Modules.Module_Instance_Shared_Pointers.Ref;
-   --  Create an initialized but not started instance where every motor has the given Enabled setting.
+   function Create_Instance
+     (Motor_Drivers_Ref : My_Modules.Module_Instance_Shared_Pointers.Ref)
+      return My_Modules.Module_Instance_Shared_Pointers.Ref;
+   --  Create an initialized but not started instance that provides every motor's configuration to Motor_Drivers_Ref,
+   --  from Create_Motor_Drivers_Instance.
 
-   function Create_Instance (Enabled : Boolean) return My_Modules.Module_Instance_Shared_Pointers.Ref is
-      Motor_Drivers_Ref : constant My_Modules.Module_Instance_Shared_Pointers.Ref :=
-        Create_Motor_Drivers_Instance (Enabled);
-
+   function Create_Instance
+     (Motor_Drivers_Ref : My_Modules.Module_Instance_Shared_Pointers.Ref)
+      return My_Modules.Module_Instance_Shared_Pointers.Ref
+   is
       function Create return My_Modules.Module_Instance_Parent'Class;
 
       function Create return My_Modules.Module_Instance_Parent'Class is
@@ -60,18 +63,26 @@ package body Prunt.Default_Modules.Basic_Motor_Drivers.Test is
    procedure Test_Start_Applies_Enabled_Setting (T : in out Trendy_Test.Operation'Class) is
       Planner : Prunt.Worker_Release_Test_Support.Unused_Planner;
    begin
-      T.Register;
+      --  Sequential, as the tests share the power trace and the failure switch.
+      T.Register (Parallelize => False);
       Fail_Power_Change := False;
       for Enabled in Boolean loop
          declare
-            Instance_Ref : constant My_Modules.Module_Instance_Shared_Pointers.Ref := Create_Instance (Enabled);
-            Instance     : Module_Instance renames Module_Instance (Instance_Ref.Get.Element.all);
+            Motor_Drivers_Ref : constant My_Modules.Module_Instance_Shared_Pointers.Ref :=
+              Create_Motor_Drivers_Instance (Enabled);
+            Instance_Ref      : constant My_Modules.Module_Instance_Shared_Pointers.Ref :=
+              Create_Instance (Motor_Drivers_Ref);
+            Instance          : Module_Instance renames Module_Instance (Instance_Ref.Get.Element.all);
          begin
             Power_Trace := "";
             Instance.Start (Instance_Ref.Weak, Planner);
             T.Assert
               (Power_Trace = (if Enabled then Repeat ("enable;") else Repeat ("disable;")),
                "start must power up enabled motors and power down the others");
+            T.Assert
+              (My_Modules.Motion_Preparer'Class (Motor_Drivers_Ref.Get.Element.all).Motors_Are_Enabled
+                 ([others => True]),
+               "start must record the motors it powers up, so that moves and pauses see them as on");
 
             Power_Trace := "";
             Instance.Finalize;
@@ -82,11 +93,13 @@ package body Prunt.Default_Modules.Basic_Motor_Drivers.Test is
 
    procedure Test_Failed_Start_Still_Finalizes (T : in out Trendy_Test.Operation'Class) is
       Planner      : Prunt.Worker_Release_Test_Support.Unused_Planner;
-      Instance_Ref : constant My_Modules.Module_Instance_Shared_Pointers.Ref := Create_Instance (Enabled => True);
+      Instance_Ref : constant My_Modules.Module_Instance_Shared_Pointers.Ref :=
+        Create_Instance (Create_Motor_Drivers_Instance (Enabled => True));
       Instance     : Module_Instance renames Module_Instance (Instance_Ref.Get.Element.all);
       Start_Failed : Boolean := False;
    begin
-      T.Register;
+      --  Sequential, as the tests share the power trace and the failure switch.
+      T.Register (Parallelize => False);
       Power_Trace := "";
       Fail_Power_Change := True;
       begin

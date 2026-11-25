@@ -540,6 +540,26 @@ package body Prunt.Default_Modules.Motor_Drivers.Test is
       Cancelling := False;
    end Test_Release_Skipped_During_Cancellation;
 
+   procedure Test_Recorded_Startup_Power (T : in out Trendy_Test.Operation'Class);
+
+   procedure Test_Recorded_Startup_Power (T : in out Trendy_Test.Operation'Class) is
+      Extruder : constant My_Modules.Module_Instance_Shared_Pointers.Ref := Create_Instance (E_Axis);
+   begin
+      T.Register (Parallelize => False);
+
+      --  A driver module turns its enabled motors on at startup and records it.
+      for Motor in Motor_Name loop
+         Module_Instance (Extruder.Get.Element.all).Record_Motor_Power (Motor, On => True);
+      end loop;
+      T.Assert (All_Motors_Enabled (Extruder), "motors recorded as on at startup must count as on for pause plans");
+      T.Assert (Prepare_Trace (Extruder) = "", "the first move must not turn on motors recorded as on at startup");
+      T.Assert (Process_Pending_Trace = "", "nothing must be queued for motors that are already on");
+
+      T.Assert (Dispatch_Trace (Extruder, "M84 E") = "flush;", "M84 E must queue the extruder release");
+      T.Assert (Process_Pending_Trace = "idle;disable;", "the queued release must turn the extruder off");
+      T.Assert (Prepare_Trace (Extruder) = "flush;", "a move after M84 E must turn the extruder on again");
+   end Test_Recorded_Startup_Power;
+
    function Create_Unconfigured_Instance (Enabled : Boolean) return My_Modules.Module_Instance_Shared_Pointers.Ref is
       function Create return My_Modules.Module_Instance_Parent'Class;
 
@@ -567,7 +587,8 @@ package body Prunt.Default_Modules.Motor_Drivers.Test is
          Test_Cancel_Restores_Current_State'Unrestricted_Access,
          Test_Failed_Flush_Releases_Claim'Unrestricted_Access,
          Test_Cancelled_Wait_Leaves_Motors_On'Unrestricted_Access,
-         Test_Release_Skipped_During_Cancellation'Unrestricted_Access];
+         Test_Release_Skipped_During_Cancellation'Unrestricted_Access,
+         Test_Recorded_Startup_Power'Unrestricted_Access];
    end All_Tests;
 
 end Prunt.Default_Modules.Motor_Drivers.Test;

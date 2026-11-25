@@ -1,6 +1,7 @@
 {
-  "description": "Turn a motor on once when the first move that needs it is queued, again after M84 turns it off, and when homing an axis even if homing only sets its position.",
+  "description": "Turn a motor on once when the first move that needs it is queued after M84 has turned every motor off, again after M84 E turns it off, and when homing an axis even if homing only sets its position. Startup has already turned the enabled motors on, so M84 comes first.",
   "actions": [
+    { "kind": "submit_gcode", "command": "M84" },
     { "kind": "submit_gcode", "command": "G1 E1 F600" },
     { "kind": "submit_gcode", "command": "G1 E2 F600" },
     { "kind": "wait_idle", "timeout_s": 5.0 },
@@ -15,15 +16,19 @@
   "expect": {
     "final_position": { "X": 20.0, "Y": 0.0, "Z": 0.0, "E": 3.0 },
     "position_tolerance": 0.05,
-    "event_counts": { "gcode": 7, "motor": 6 },
+    "event_counts": { "gcode": 8, "motor": 10 },
     "events": [
       { "kind": "motor", "label": "enable", "target": "E_MOTOR", "count": 2 },
-      { "kind": "motor", "label": "disable", "target": "E_MOTOR", "count": 1 },
+      { "kind": "motor", "label": "disable", "target": "E_MOTOR", "count": 2 },
       { "kind": "motor", "label": "enable", "target": "X_MOTOR", "count": 1 },
       { "kind": "motor", "label": "enable", "target": "Y_MOTOR", "count": 1 },
-      { "kind": "motor", "label": "enable", "target": "Z_MOTOR", "count": 1 }
+      { "kind": "motor", "label": "enable", "target": "Z_MOTOR", "count": 1 },
+      { "kind": "motor", "label": "disable", "target": "X_MOTOR", "count": 1 },
+      { "kind": "motor", "label": "disable", "target": "Y_MOTOR", "count": 1 },
+      { "kind": "motor", "label": "disable", "target": "Z_MOTOR", "count": 1 }
     ],
     "event_order": [
+      { "kind": "motor", "label": "disable", "target": "E_MOTOR" },
       { "kind": "motor", "label": "enable", "target": "E_MOTOR" },
       { "kind": "motor", "label": "disable", "target": "E_MOTOR" },
       { "kind": "motor", "label": "enable", "target": "E_MOTOR" },

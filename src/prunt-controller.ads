@@ -55,6 +55,7 @@ private with Prunt.Default_Modules.Motion;
 private with Prunt.Default_Modules.Motor_Drivers;
 private with Prunt.Default_Modules.Power_Control;
 private with Prunt.Default_Modules.Smart_Plugs;
+private with Prunt.Default_Modules.StallGuard_Calibration;
 private with Prunt.Default_Modules.TMC2240_Drivers;
 private with Prunt.Default_Modules.Tachometers;
 private with Prunt.Default_Modules.Thermistors;
@@ -395,6 +396,7 @@ private
            Input_Switches_Module  => Input_Switches,
            TMC2240_Drivers_Module => TMC2240_Drivers,
            Interpolation_Time     => Interpolation_Time);
+      package StallGuard_Calibration is new My_Default_Modules.StallGuard_Calibration (Homing_Module => Homing);
       package Input_Shapers is new
         My_Default_Modules.Input_Shapers (Config_Saving_Module => Config_Saving, Kinematics_Module => Kinematics);
       package Motion is new
@@ -621,6 +623,10 @@ private
            (Has_Motor_Kind (TMC2240_UART_Kind),
             "TMC2240 Drivers",
             My_Default_Modules_Children.TMC2240_Drivers.Module'(My_Modules.Module with null record))
+       & Module_If
+           (Has_Motor_Kind (TMC2240_UART_Kind),
+            "StallGuard Calibration",
+            My_Default_Modules_Children.StallGuard_Calibration.Module'(My_Modules.Module with null record))
        & Module_If
            (True, "Kinematics", My_Default_Modules_Children.Kinematics.Module'(My_Modules.Module with null record))
        & Module_If

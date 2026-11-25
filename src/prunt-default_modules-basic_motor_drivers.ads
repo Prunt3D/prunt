@@ -130,9 +130,10 @@ private
       procedure Finalize;
 
    private
-      Started       : Boolean := False;
-      Motor_Enabled : Motor_Flags := [others => False];
+      Started           : Boolean := False;
+      Motor_Enabled     : Motor_Flags := [others => False];
       --  Whether each basic motor is enabled in the Motor Drivers configuration.
+      Motor_Drivers_Ref : My_Modules.Module_Instance_Shared_Pointers.Ref;
    end Module_Instance;
 
 end Prunt.Default_Modules.Basic_Motor_Drivers;

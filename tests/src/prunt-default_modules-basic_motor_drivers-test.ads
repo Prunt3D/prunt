@@ -30,6 +30,7 @@ generic
 package Prunt.Default_Modules.Basic_Motor_Drivers.Test is
 
    function All_Tests return Trendy_Test.Test_Group;
-   --  Return startup and shutdown power tests. Motor_Hardware must use the basic motor kind for every motor.
+   --  Return startup and shutdown power tests. Motor_Hardware must use the basic motor kind for every motor, and there
+   --  must be more than one motor for the tests to see that a failure does not stop the next motor's power change.
 
 end Prunt.Default_Modules.Basic_Motor_Drivers.Test;

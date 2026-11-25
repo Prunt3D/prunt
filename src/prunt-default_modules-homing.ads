@@ -107,6 +107,23 @@ package Prunt.Default_Modules.Homing is
    is abstract;
    --  Return homing-driver parameters for Motor while homing Axis.
 
+   type StallGuard_Axis_Setup is record
+      Uses_StallGuard           : Boolean := False;
+      --  Whether the axis homes to a StallGuard2 or StallGuard4 detector. The other components mean nothing otherwise.
+      Driver_Parameters         : TMC2240_Drivers_Module.Homing_Driver_Parameters;
+      --  The detector's motor, kind, threshold and filter, as homing installs them.
+      Towards_Negative_Infinity : Boolean := True;
+      Fast_Approach_Velocity    : Velocity := 0.0 * mm / s;
+      Slow_Approach_Velocity    : Velocity := 0.0 * mm / s;
+      Maximum_Overtravel        : Length := 0.0 * mm;
+      Fast_Maximum_Travel       : Length := 0.0 * mm;
+   end record;
+
+   function StallGuard_Setup (This : Module_Instance_Interface; Axis : Axis_Name) return StallGuard_Axis_Setup
+   is abstract;
+   --  Return how Axis homes to a StallGuard detector, with the threshold of the moment. No axis does on linear delta,
+   --  where G28 homes the towers together with their own detectors.
+
    function StallGuard_Threshold_Is_Overridden (This : Module_Instance_Interface; Axis : Axis_Name) return Boolean
    is abstract;
    --  Return whether a configuration override fixes the StallGuard threshold of Axis's homing detector, so that
@@ -150,6 +167,14 @@ package Prunt.Default_Modules.Homing is
       X, Y, Z  : Boolean);
    --  Home the selected axes, or every homing axis when none is selected, as G28 does with the same axes. Self_Ref
    --  must designate a Module_Instance of this package.
+
+   procedure Home_Prerequisites
+     (Self_Ref : My_Modules.Module_Instance_Shared_Pointers.Ref;
+      Planner  : Planner_Interface'Class;
+      Axis     : Axis_Name);
+   --  Home and position the prerequisite axes of Axis as G28 does before it homes Axis, without homing or moving Axis
+   --  itself, for modules that drive Axis into its end themselves. Linear delta homing has no prerequisites, so this
+   --  does nothing there. Self_Ref must designate a Module_Instance of this package.
 
 private
 
@@ -698,6 +723,9 @@ private
 
       overriding
       function Get_Homing_Parameters (Axis : Axis_Name; Motor : Motor_Name) return Axis_Homing_Parameters;
+
+      overriding
+      function StallGuard_Setup (Axis : Axis_Name) return StallGuard_Axis_Setup;
 
       overriding
       function StallGuard_Threshold_Is_Overridden (Axis : Axis_Name) return Boolean;

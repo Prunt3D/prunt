@@ -102,6 +102,11 @@ package Prunt.Default_Modules.Motor_Drivers is
    procedure Set_Motor_Axis_Map (This : in out Module_Instance_Interface; Map : Motor_Axis_Map) is abstract;
    --  Provide the axes affected by each motor. Kinematics provides this after it resolves the configured motor map.
 
+   procedure Record_Motor_Power (This : in out Module_Instance_Interface; Motor : Motor_Name; On : Boolean)
+   is abstract;
+   --  Record that the module driving Motor has turned it on or off itself, as it does in its Start, so that moves do
+   --  not turn it on again and pause plans can move it. Call this only before any G-code runs.
+
    type Module_Instance (<>) is synchronized
      new My_Modules.Module_Instance
      and Module_Instance_Interface
@@ -128,8 +133,9 @@ package Prunt.Default_Modules.Motor_Drivers is
       Planner       : Planner_Interface'Class;
       Moving_Motors : My_Modules.Motor_Selection);
    --  Turn on any configured motor in Moving_Motors that is not already on or queued to be turned on, at the block
-   --  boundary in front of the move. Motors are treated as off until Prunt has turned them on, as their state at
-   --  startup is not known.
+   --  boundary in front of the move. Motors are treated as off until Prunt has turned them on, as their state is not
+   --  known before that. The driver modules turn the enabled ones on at startup and record it with
+   --  Record_Motor_Power.
 
    overriding
    function Motors_Are_Enabled (This : Module_Instance; Motors : My_Modules.Motor_Selection) return Boolean;
@@ -360,6 +366,9 @@ private
       procedure Set_Motor_Axis_Map (Map : Motor_Axis_Map);
 
       overriding
+      procedure Record_Motor_Power (Motor : Motor_Name; On : Boolean);
+
+      overriding
       function Motor_Is_Enabled_In_Config (Motor : Motor_Name) return Boolean;
 
       overriding
@@ -414,7 +423,7 @@ private
       Motor_Axes             : Motor_Axis_Map := [others => [others => False]];
       Motor_Handlers         : Motor_Handler_Maps.Map;
       Current_On             : My_Modules.Motor_Selection := [others => False];
-      --  Motors Prunt has turned on and not turned off since. The state at startup is not known, so it starts off.
+      --  Motors Prunt has turned on and not turned off since. The state before that is not known, so it starts off.
       Planned_On             : My_Modules.Motor_Selection := [others => False];
       --  Current_On after every power change queued on the primary planner has been applied.
    end Module_Instance;

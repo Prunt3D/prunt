@@ -338,6 +338,22 @@ package body Prunt.Default_Modules.Homing is
       StallGuard4_Without_StealthChop2    : constant Virtual_String :=
         "StallGuard4 only works in StealthChop2, which is disabled for the selected motor. Enable StealthChop2 in "
         & "that motor's driver settings or use StallGuard2.";
+      StallGuard2_Without_SpreadCycle     : constant Virtual_String :=
+        "StallGuard2 only works in SpreadCycle, which the chopper mode (CHM) of the selected motor does not select. "
+        & "Select SpreadCycle in that motor's driver settings or use StallGuard4.";
+
+      function SpreadCycle_Is_Not_Selected (Motor : Motor_Name) return Boolean;
+      --  Return whether Motor is a TMC2240 motor whose configuration selects a chopper other than SpreadCycle.
+
+      function SpreadCycle_Is_Not_Selected (Motor : Motor_Name) return Boolean is
+      begin
+         return
+           TMC2240_Drivers_Module.Motor_Hardware (Motor).Kind = TMC2240_UART_Kind
+           and then
+             not TMC2240_Drivers_Module.Module_Instance_Interface'Class
+                   (TMC2240_Drivers_Module_Instance_Ref.Get.Element.all)
+                   .SpreadCycle_Is_Selected_In_Config (Motor);
+      end SpreadCycle_Is_Not_Selected;
 
       function StealthChop2_Is_Disabled (Motor : Motor_Name) return Boolean;
       --  Return whether Motor is a TMC2240 motor whose configuration disables StealthChop2.
@@ -449,6 +465,11 @@ package body Prunt.Default_Modules.Homing is
                                 and then StealthChop2_Is_Disabled (Detector_Motor)
                               then
                                  Report_Detector_Error (Tower, StallGuard4_Without_StealthChop2);
+                              end if;
+                              if Configured_Detector.Kind = StallGuard2
+                                and then SpreadCycle_Is_Not_Selected (Detector_Motor)
+                              then
+                                 Report_Detector_Error (Tower, StallGuard2_Without_SpreadCycle);
                               end if;
                            end;
                      end case;
@@ -592,6 +613,15 @@ package body Prunt.Default_Modules.Homing is
                                       .Detector
                                       .Kind,
                                     StallGuard4_Without_StealthChop2);
+                              end if;
+                              if Method.Detector.Kind = StallGuard2 and then SpreadCycle_Is_Not_Selected (Motor) then
+                                 Report_Config_Error
+                                   (My_Config_Paths.Root.Homing.Axes (Axis)
+                                      .Homing_Method
+                                      .Home_To_Detector
+                                      .Detector
+                                      .Kind,
+                                    StallGuard2_Without_SpreadCycle);
                               end if;
                            end;
                      end case;
@@ -809,6 +839,47 @@ package body Prunt.Default_Modules.Homing is
          return Config;
       end Get_Config;
 
+      function StallGuard_Setup (Axis : Axis_Name) return StallGuard_Axis_Setup is
+         Axis_Config : User_Config_Axis_Homing renames Config.Homing.Axes (Axis);
+         Method      : User_Config_Homing_Method renames Axis_Config.Homing_Method;
+      begin
+         if Linear_Delta or else Axis = E_Axis or else Method.Kind /= Home_To_Detector then
+            return (others => <>);
+         end if;
+
+         declare
+            Detector : User_Config_Homing_Detector renames Method.Home_To_Detector.Detector;
+            Result   : StallGuard_Axis_Setup :=
+              (Uses_StallGuard           => True,
+               Driver_Parameters         => (Kind => TMC2240_Drivers_Module.No_Homing_Detector, others => <>),
+               Towards_Negative_Infinity => Method.Home_To_Detector.Move_Towards_Negative_Infinity,
+               Fast_Approach_Velocity    => Axis_Config.Motion.Fast_Approach_Velocity,
+               Slow_Approach_Velocity    => Axis_Config.Motion.Slow_Approach_Velocity,
+               Maximum_Overtravel        => Axis_Config.Motion.Maximum_Overtravel,
+               Fast_Maximum_Travel       => Axis_Config.Motion.Fast_Maximum_Travel);
+         begin
+            case Detector.Kind is
+               when StallGuard2             =>
+                  Result.Driver_Parameters :=
+                    (Kind          => TMC2240_Drivers_Module.StallGuard2_Homing_Detector,
+                     Motor         => Detector.StallGuard2_Parameters.Motor,
+                     Enable_Filter => Detector.StallGuard2_Parameters.Enable_Filter,
+                     SG2_Threshold => Integer (Detector.StallGuard2_Parameters.Threshold));
+
+               when StallGuard4             =>
+                  Result.Driver_Parameters :=
+                    (Kind          => TMC2240_Drivers_Module.StallGuard4_Homing_Detector,
+                     Motor         => Detector.StallGuard4_Parameters.Motor,
+                     Enable_Filter => Detector.StallGuard4_Parameters.Enable_Filter,
+                     SG4_Threshold => Natural (Detector.StallGuard4_Parameters.Threshold));
+
+               when Disabled | Input_Switch =>
+                  return (others => <>);
+            end case;
+            return Result;
+         end;
+      end StallGuard_Setup;
+
       function StallGuard_Threshold_Is_Overridden (Axis : Axis_Name) return Boolean is
       begin
          return Prunt.Config.Is_Overridden (Config_Data, StallGuard_Threshold_Path (Config, Linear_Delta, Axis).Path);
@@ -997,13 +1068,23 @@ package body Prunt.Default_Modules.Homing is
         (Motion.Slow_Approach_Velocity, Slow_Setup, Axis_Finish_Event'(Module_Instance_Ref => Self_Ref, Axis => Axis));
    end Queue_Detector_Passes;
 
-   procedure Auto_Home
-     (This     : Module_Instance;
-      Self_Ref : My_Modules.Module_Instance_Shared_Pointers.Ref;
-      Planner  : Planner_Interface'Class;
-      X        : Gcode_Optional_No_Value;
-      Y        : Gcode_Optional_No_Value;
-      Z        : Gcode_Optional_No_Value)
+   type Axis_Selection is array (Axis_Name) of Boolean;
+
+   procedure Home
+     (This               : Module_Instance;
+      Self_Ref           : My_Modules.Module_Instance_Shared_Pointers.Ref;
+      Planner            : Planner_Interface'Class;
+      Requested_Axes     : Axis_Selection;
+      Prerequisites_Only : Boolean);
+   --  Home the requested axes as G28 does, or, when Prerequisites_Only, only home and position their prerequisite
+   --  axes.
+
+   procedure Home
+     (This               : Module_Instance;
+      Self_Ref           : My_Modules.Module_Instance_Shared_Pointers.Ref;
+      Planner            : Planner_Interface'Class;
+      Requested_Axes     : Axis_Selection;
+      Prerequisites_Only : Boolean)
    is
       Config            : constant User_Config := This.Get_Config;
       Kinematics_Config : constant Kinematics_Module.Kinematics_Homing_Configuration :=
@@ -1012,11 +1093,6 @@ package body Prunt.Default_Modules.Homing is
         My_Modules.Loop_Move_Planner_Interface'Class (Planner);
 
       type Axis_Homing_State is (Pending, Visiting, Done);
-
-      Requested_Axes : constant array (Axis_Name) of Boolean :=
-        (if not (X.Present or else Y.Present or else Z.Present)
-         then [X_Axis | Y_Axis | Z_Axis => True, E_Axis => False]
-         else [X_Axis => X.Present, Y_Axis => Y.Present, Z_Axis => Z.Present, E_Axis => False]);
 
       Axis_States : array (Axis_Name) of Axis_Homing_State :=
         [for A in Axis_Name => (if Requested_Axes (A) or else not Planner.Axis_Is_Homed (A) then Pending else Done)];
@@ -1193,6 +1269,13 @@ package body Prunt.Default_Modules.Homing is
                end case;
             end;
          end loop;
+
+         --  Home_Prerequisites requests only the axis that it prepares, so the prerequisite axes, which are not
+         --  requested, are still homed in full.
+         if Prerequisites_Only and then Requested_Axes (Axis) then
+            Axis_States (Axis) := Done;
+            return;
+         end if;
 
          Planner.Mark_Axis_Unhomed (Axis);
 
@@ -1508,7 +1591,10 @@ package body Prunt.Default_Modules.Homing is
       end Home_Delta_Group;
    begin
       if Kinematics_Config.Kind = Kinematics_Module.Linear_Delta_Kinematics then
-         Home_Delta_Group;
+         --  Grouped delta homing has no prerequisites.
+         if not Prerequisites_Only then
+            Home_Delta_Group;
+         end if;
          return;
       end if;
 
@@ -1522,6 +1608,25 @@ package body Prunt.Default_Modules.Homing is
       when others =>
          Abandon_Homing;
          raise;
+   end Home;
+
+   procedure Auto_Home
+     (This     : Module_Instance;
+      Self_Ref : My_Modules.Module_Instance_Shared_Pointers.Ref;
+      Planner  : Planner_Interface'Class;
+      X        : Gcode_Optional_No_Value;
+      Y        : Gcode_Optional_No_Value;
+      Z        : Gcode_Optional_No_Value) is
+   begin
+      Home
+        (This               => This,
+         Self_Ref           => Self_Ref,
+         Planner            => Planner,
+         Requested_Axes     =>
+           (if not (X.Present or else Y.Present or else Z.Present)
+            then [X_Axis | Y_Axis | Z_Axis => True, E_Axis => False]
+            else [X_Axis => X.Present, Y_Axis => Y.Present, Z_Axis => Z.Present, E_Axis => False]),
+         Prerequisites_Only => False);
    end Auto_Home;
 
    procedure Home_Axes
@@ -1537,5 +1642,18 @@ package body Prunt.Default_Modules.Homing is
          Y        => (Present => Y),
          Z        => (Present => Z));
    end Home_Axes;
+
+   procedure Home_Prerequisites
+     (Self_Ref : My_Modules.Module_Instance_Shared_Pointers.Ref;
+      Planner  : Planner_Interface'Class;
+      Axis     : Axis_Name) is
+   begin
+      Home
+        (This               => Module_Instance (Self_Ref.Get.Element.all),
+         Self_Ref           => Self_Ref,
+         Planner            => Planner,
+         Requested_Axes     => [for A in Axis_Name => A = Axis],
+         Prerequisites_Only => True);
+   end Home_Prerequisites;
 
 end Prunt.Default_Modules.Homing;

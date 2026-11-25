@@ -961,6 +961,8 @@ package body Prunt.Default_Modules.Kinematics.Test is
       function Distance_Per_Unit (Motor : Motor_Name; Microsteps : Dimensionless) return Length;
       overriding
       procedure Set_Motor_Axis_Map (Map : Motor_Drivers_Module.Motor_Axis_Map);
+      overriding
+      procedure Record_Motor_Power (Motor : Motor_Name; On : Boolean);
    end Mock_Motor_Drivers;
    --  Motor drivers in which every motor moves a millimetre per unit, for building the planner's configuration.
 
@@ -983,6 +985,8 @@ package body Prunt.Default_Modules.Kinematics.Test is
       is (1.0 * mm);
 
       procedure Set_Motor_Axis_Map (Map : Motor_Drivers_Module.Motor_Axis_Map) is null;
+
+      procedure Record_Motor_Power (Motor : Motor_Name; On : Boolean) is null;
    end Mock_Motor_Drivers;
 
    procedure Test_Configured_Limits (T : in out Trendy_Test.Operation'Class);
