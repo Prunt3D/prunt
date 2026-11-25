@@ -929,8 +929,14 @@ package body Prunt.Default_Modules.Homing is
 
          if not Motion_Planner.Position_Is_In_Bounds (Check_Pos, Params) then
             raise Gcode_Bad_Inputs_Error
-              with "Homing would move " & Axis'Image & " outside the workspace (" & Axis'Image & " = " & Target'Image
-              & ").";
+              with
+                "Homing would move "
+                & Axis'Image
+                & " outside the workspace ("
+                & Axis'Image
+                & " = "
+                & Target'Image
+                & ").";
          end if;
       end Check_Homed_Axis_Target;
 
@@ -1066,7 +1072,9 @@ package body Prunt.Default_Modules.Homing is
                   Initial_Position     : constant Position := [Home_Position with delta Axis => 0.0 * mm];
                   Any_Initially_Active : Boolean := False;
                begin
-                  for Motor in Motor_Name loop
+                  --  As for delta homing, an estimate can not read the detectors, so it assumes that none is active
+                  --  and no back-off is needed.
+                  for Motor in Motor_Name when not Planner.Is_Estimate loop
                      if This.Motor_Affects_Axis (Motor, Axis)
                        and then
                          Input_Switches_Module.Input_Switch_Hardware (Fast_Setup.Stop_Conditions (Motor).Input_Switch)
@@ -1321,18 +1329,22 @@ package body Prunt.Default_Modules.Homing is
             Planner.Mark_Axis_Unhomed (Axis);
          end loop;
 
-         for Tower in Delta_Tower_Name loop
-            declare
-               Condition : Stop_Condition renames Fast_Setup.Stop_Conditions (Representative_Motor (Tower));
-            begin
-               if Input_Switches_Module.Input_Switch_Hardware (Condition.Input_Switch).Get_State
-                    (Condition.Input_Switch)
-                 = Condition.Stop_State
-               then
-                  Any_Initially_Active := True;
-               end if;
-            end;
-         end loop;
+         --  An estimate can not read the switches, so it assumes that none is active and no back-off is needed. The
+         --  back-off is short and homing takes an unknown time anyway.
+         if not Planner.Is_Estimate then
+            for Tower in Delta_Tower_Name loop
+               declare
+                  Condition : Stop_Condition renames Fast_Setup.Stop_Conditions (Representative_Motor (Tower));
+               begin
+                  if Input_Switches_Module.Input_Switch_Hardware (Condition.Input_Switch).Get_State
+                       (Condition.Input_Switch)
+                    = Condition.Stop_State
+                  then
+                     Any_Initially_Active := True;
+                  end if;
+               end;
+            end loop;
+         end if;
 
          --  As for Home_Axis, the homing moves are in homing coordinates until the towers are marked homed.
          Planner.Flush_And_Reset_Position

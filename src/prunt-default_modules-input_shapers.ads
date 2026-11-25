@@ -194,6 +194,10 @@ private
    procedure Process_After_Block (This : Input_Shaping_Config_Update; Context : Block_End_Context'Class);
    --  Apply shaper changes.
 
+   overriding
+   function Describe_Block_End (This : Input_Shaping_Config_Update with Unreferenced) return Block_End_Description
+   is ((Reason => "Changing input shaping", others => <>));
+
    function Build_Shaper_Parameters
      (Method : User_Config_Input_Shaping_Method) return Prunt.Input_Shapers.Shaper_Parameters;
    --  Convert a shaping configuration.

@@ -400,6 +400,10 @@ private
    procedure Process_After_Block (This : Temperature_Report_Event; Context : Block_End_Context'Class);
    --  Log a temperature report.
 
+   overriding
+   function Describe_Block_End (This : Temperature_Report_Event with Unreferenced) return Block_End_Description
+   is ((Reason => "Reporting temperatures", others => <>));
+
    type Temperature_Auto_Report_Event is new Extra_Block_Resetting_Data with record
       Module_Instance_Ref : My_Modules.Module_Instance_Shared_Pointers.Ref;
       Interval            : Duration;
@@ -408,6 +412,10 @@ private
    overriding
    procedure Process_After_Block (This : Temperature_Auto_Report_Event; Context : Block_End_Context'Class);
    --  Update periodic temperature reporting.
+
+   overriding
+   function Describe_Block_End (This : Temperature_Auto_Report_Event with Unreferenced) return Block_End_Description
+   is ((Reason => "Changing temperature reporting", others => <>));
 
    procedure Log_Temperatures (Enabled_Thermistors : Thermistor_Enabled_Array; Requires_Fresh : Boolean);
    --  Log all enabled thermistor temperatures.

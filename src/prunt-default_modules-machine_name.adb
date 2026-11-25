@@ -134,6 +134,22 @@ package body Prunt.Default_Modules.Machine_Name is
       begin
          return Prunt.Config.Is_Overridden (Config_Data, My_Config_Paths.Root.Machine_Name.Name.Path);
       end Name_Is_Overridden;
+
+      function Capture_Estimation_State return Estimation_State'Class is
+      begin
+         return Machine_Name_Estimation_State'(Name => Config.Machine_Name.Name);
+      end Capture_Estimation_State;
+
+      procedure Restore_Estimation_State (State : Estimation_State'Class; Planner : Planner_Interface'Class) is
+         pragma Unreferenced (Planner);
+      begin
+         Set_Estimated_Name (Machine_Name_Estimation_State (State).Name);
+      end Restore_Estimation_State;
+
+      procedure Set_Estimated_Name (Value : Virtual_String) is
+      begin
+         Config.Machine_Name.Name := Value;
+      end Set_Estimated_Name;
    end Module_Instance;
 
    procedure Expected_Printer_Check (This : Module_Instance; Planner : Planner_Interface'Class; P : Virtual_String) is
@@ -161,6 +177,10 @@ package body Prunt.Default_Modules.Machine_Name is
       end if;
 
       Planner.Flush (Machine_Name_Update'(Module_Instance_Ref => Self_Ref, Name => P));
+      if Planner.Is_Estimate then
+         --  The block end never runs on an estimation instance, so that a later M16 in the file checks the new name.
+         Module_Instance (Self_Ref.Get.Element.all).Set_Estimated_Name (P);
+      end if;
    end Set_Machine_Name;
 
    procedure Report_Machine_Name

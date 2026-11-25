@@ -102,9 +102,12 @@ package Prunt.Default_Modules.Motor_Drivers is
    procedure Set_Motor_Axis_Map (This : in out Module_Instance_Interface; Map : Motor_Axis_Map) is abstract;
    --  Provide the axes affected by each motor. Kinematics provides this after it resolves the configured motor map.
 
-   type Module_Instance (<>) is synchronized new My_Modules.Module_Instance and Module_Instance_Interface
+   type Module_Instance (<>) is synchronized
+     new My_Modules.Module_Instance
+     and Module_Instance_Interface
      and My_Modules.Motion_Preparer
-     and Cancellation_Handler with private;
+     and Cancellation_Handler
+     and Estimation_State_Handler with private;
 
    overriding
    procedure Finalize (This : in out Module_Instance) is null;
@@ -319,9 +322,16 @@ private
    package Motor_Handler_Maps is new
      Ada.Containers.Indefinite_Ordered_Maps (Key_Type => Motor_Name, Element_Type => Motor_Handler'Class);
 
-   protected type Module_Instance is new My_Modules.Module_Instance and Module_Instance_Interface
-     and My_Modules.Motion_Preparer
-     and Cancellation_Handler with
+   type Motor_Drivers_Estimation_State is new Estimation_State with record
+      Planned_On : My_Modules.Motor_Selection;
+   end record;
+   --  The planned motor power, which decides whether a move first queues an enable.
+
+   protected type Module_Instance is new My_Modules.Module_Instance
+   and Module_Instance_Interface
+   and My_Modules.Motion_Preparer
+   and Cancellation_Handler
+   and Estimation_State_Handler with
       procedure Initialize (Config_In : User_Config);
 
       overriding
@@ -376,6 +386,12 @@ private
          Current_Position        : Position);
       --  Queued power changes are discarded at a cancellation barrier, so the current state becomes the planned one.
 
+      overriding
+      function Capture_Estimation_State return Estimation_State'Class;
+
+      overriding
+      procedure Restore_Estimation_State (State : Estimation_State'Class; Planner : Planner_Interface'Class);
+
    private
       Config                 : User_Config;
       Self_Ref               : My_Modules.Module_Instance_Shared_Pointers.Weak_Ref;
@@ -404,5 +420,9 @@ private
    --  preceding motion to finish executing first, and does nothing if G-code cancellation is active by then. Enabling
    --  does not need to wait, because no queued step can be for a motor that is off, and the next block's commands are
    --  only queued after this returns.
+
+   overriding
+   function Describe_Block_End (This : Motor_Power_Event) return Block_End_Description
+   is ((Reason => (if This.Enable then "Turning motors on" else "Turning motors off"), others => <>));
 
 end Prunt.Default_Modules.Motor_Drivers;

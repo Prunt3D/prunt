@@ -1906,7 +1906,8 @@ package body Prunt.Controller is
    function Recursive_Module_Initialization
      (Report_Config_Error : access procedure (Path : Config.Config_Data_Paths.Vector; Message : Virtual_String);
       My_Config_File      : Config.Config_File;
-      Log_Dependency_Tree : Boolean := False) return Module_Instance_Maps.Map
+      Log_Dependency_Tree : Boolean := False;
+      Use_Scratch_Status  : Boolean := False) return Module_Instance_Maps.Map
    is
       use Module_Maps;
       use Module_Instance_Maps;
@@ -2122,7 +2123,9 @@ package body Prunt.Controller is
                        Element (C).Initialize
                          (Config_Data,
                           Report_Config_Error_With_Module'Access,
-                          Status_Manager.Get_Emitter (My_Status_Data, Module_Name),
+                          (if Use_Scratch_Status
+                           then Status_Manager.Get_Emitter (Scratch_Status_Data, Module_Name)
+                           else Status_Manager.Get_Emitter (My_Status_Data, Module_Name)),
                           Get_Other_Instance'Access);
                   end Get_Data;
 

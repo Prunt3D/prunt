@@ -244,6 +244,19 @@ package body Prunt.Default_Modules.Motor_Drivers is
          Pause_Enable_Queued := [others => False];
       end Handle_Cancel;
 
+      function Capture_Estimation_State return Estimation_State'Class is
+      begin
+         return Motor_Drivers_Estimation_State'(Planned_On => Planned_On);
+      end Capture_Estimation_State;
+
+      procedure Restore_Estimation_State (State : Estimation_State'Class; Planner : Planner_Interface'Class) is
+         pragma Unreferenced (Planner);
+      begin
+         Planned_On := Motor_Drivers_Estimation_State (State).Planned_On;
+         Current_On := Planned_On;
+         Pause_Enable_Queued := [others => False];
+      end Restore_Estimation_State;
+
    end Module_Instance;
 
    overriding

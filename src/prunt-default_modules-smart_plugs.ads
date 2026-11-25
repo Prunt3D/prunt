@@ -111,6 +111,11 @@ private
    procedure Process_After_Block (This : Smart_Plug_Power_Off_Event; Context : Block_End_Context'Class);
    --  Wait for physical motion to stop before requesting controller and board shutdown.
 
+   overriding
+   function Describe_Block_End (This : Smart_Plug_Power_Off_Event with Unreferenced) return Block_End_Description
+   is ((Reason => "Turning the smart plug off", Ends_Run => True, others => <>));
+   --  The controller shuts down here, so nothing after it runs.
+
    procedure Power_Off_Smart_Plug (Planner : Planner_Interface'Class; P : Gcode_No_Value)
    with Annotate => (Prunt_Config, Gcode_Command, "M81");
    --  Safely shut down the board, then turn off the configured smart plug. The board still shuts down if the plug is

@@ -51,7 +51,8 @@ package Prunt.Default_Modules.Motion is
      and Pause_Handler
      and Planner_State_Handler
      and Config_Save_Preparer
-     and Cancellation_Handler with private;
+     and Cancellation_Handler
+     and Estimation_State_Handler with private;
 
    overriding
    procedure Finalize (This : in out Module_Instance) is null;
@@ -589,11 +590,19 @@ private
    procedure Process_After_Block (This : Motion_Report_Event; Context : Block_End_Context'Class);
    --  Log a motion report.
 
+   overriding
+   function Describe_Block_End (This : Motion_Report_Event with Unreferenced) return Block_End_Description
+   is ((Reason => "Reporting motion settings", others => <>));
+
    type Motion_Wait_Event is new Extra_Block_Resetting_Data with null record;
 
    overriding
    procedure Process_After_Block (This : Motion_Wait_Event; Context : Block_End_Context'Class);
    --  Wait for hardware execution to finish the preceding motion block.
+
+   overriding
+   function Describe_Block_End (This : Motion_Wait_Event with Unreferenced) return Block_End_Description
+   is ((Reason => "Waiting for moves to finish", others => <>));
 
    procedure Rapid_Linear_Move
      (This     : Module_Instance;
@@ -1072,11 +1081,20 @@ private
    --  runs commands in the order they appear in files instead of running them out-of-order like other motion planners,
    --  so using this for synchronization is unnecessary.
 
+   type Motion_Estimation_State is new Estimation_State with record
+      Config           : User_Config;
+      State            : Motion_State;
+      Stored_Positions : Saved_Position_Array;
+   end record;
+   --  The planned state, saved positions and configuration that later commands read. M500 can change the
+   --  configuration at runtime.
+
    protected type Module_Instance is new My_Modules.Module_Instance
    and Pause_Handler
    and Planner_State_Handler
    and Config_Save_Preparer
-   and Cancellation_Handler with
+   and Cancellation_Handler
+   and Estimation_State_Handler with
       procedure Initialize
         (Config_In         : User_Config;
          Config_Data_In    : Prunt.Config.Config_Data;
@@ -1103,6 +1121,12 @@ private
         (Executed_Corner_ID      : Planner_Corner_ID;
          Cancellation_Barrier_ID : Planner_Corner_ID;
          Current_Position        : Position);
+
+      overriding
+      function Capture_Estimation_State return Estimation_State'Class;
+
+      overriding
+      procedure Restore_Estimation_State (State : Estimation_State'Class; Planner : Planner_Interface'Class);
 
       procedure Execute_Linear_Move
         (Planner : Planner_Interface'Class;

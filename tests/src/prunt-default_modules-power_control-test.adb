@@ -62,6 +62,9 @@ package body Prunt.Default_Modules.Power_Control.Test is
    function Cancellation_Is_Active (This : Mock_Planner) return Boolean
    is (Cancelling);
    overriding
+   function Is_Estimate (This : Mock_Planner) return Boolean
+   is (False);
+   overriding
    procedure Add_Corner
      (This          : Mock_Planner;
       Pos           : Position;

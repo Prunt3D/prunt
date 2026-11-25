@@ -674,15 +674,13 @@ package body Prunt.Default_Modules.Motion is
       Homed          : Homed_Axis_Flags) return Position
    is
       function Checked_Target
-        (Target             : Position;
-         Behavior           : User_Config_Pause_Park_Out_Of_Bounds_Behavior;
-         Target_Description : String) return Position;
+        (Target : Position; Behavior : User_Config_Pause_Park_Out_Of_Bounds_Behavior; Target_Description : String)
+         return Position;
       --  Check or clip the homed axes of Target and return it with every unhomed axis at its pause coordinate.
 
       function Checked_Target
-        (Target             : Position;
-         Behavior           : User_Config_Pause_Park_Out_Of_Bounds_Behavior;
-         Target_Description : String) return Position
+        (Target : Position; Behavior : User_Config_Pause_Park_Out_Of_Bounds_Behavior; Target_Description : String)
+         return Position
       is
          use type Motion_Planner.Workspace_Bounds_Kind;
 
@@ -918,6 +916,28 @@ package body Prunt.Default_Modules.Motion is
 
          Update_Status (Status_Setters, Status_Emitter, Committed_State);
       end Catch_Up_Planner_State;
+
+      function Capture_Estimation_State return Estimation_State'Class is
+      begin
+         return
+           Motion_Estimation_State'
+             (Config => Config, State => Planned_State, Stored_Positions => Planned_Stored_Positions);
+      end Capture_Estimation_State;
+
+      procedure Restore_Estimation_State (State : Estimation_State'Class; Planner : Planner_Interface'Class) is
+         Restored : Motion_Estimation_State renames Motion_Estimation_State (State);
+      begin
+         Config := Restored.Config;
+         Planned_State := Restored.State;
+         Last_Queued_State := Restored.State;
+         Committed_State := Restored.State;
+         Planned_Stored_Positions := Restored.Stored_Positions;
+         Committed_Stored_Positions := Restored.Stored_Positions;
+         Pending_States.Clear;
+         Pending_Stored_Position_Updates.Clear;
+         Committed_Corner_ID := Planner.Get_State_Anchor_Corner_ID;
+         Update_Status (Status_Setters, Status_Emitter, Committed_State);
+      end Restore_Estimation_State;
 
       procedure Prepare_Config_For_Save is
          Gcode_Path   : constant My_Config_Paths.Path_Node_2 := My_Config_Paths.Root.Motion_Gcode;

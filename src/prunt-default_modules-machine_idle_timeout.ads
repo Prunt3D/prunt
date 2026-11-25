@@ -107,6 +107,10 @@ private
    procedure Process_After_Block (This : Inactivity_Shutdown_Update; Context : Block_End_Context'Class);
    --  Apply an inactivity-timeout change.
 
+   overriding
+   function Describe_Block_End (This : Inactivity_Shutdown_Update with Unreferenced) return Block_End_Description
+   is ((Reason => "Changing the inactivity timeout", others => <>));
+
    type Inactivity_Shutdown_Report_Event is new Extra_Block_Resetting_Data with record
       Module_Instance_Ref : My_Modules.Module_Instance_Shared_Pointers.Ref;
    end record;
@@ -114,6 +118,10 @@ private
    overriding
    procedure Process_After_Block (This : Inactivity_Shutdown_Report_Event; Context : Block_End_Context'Class);
    --  Log the inactivity timeout.
+
+   overriding
+   function Describe_Block_End (This : Inactivity_Shutdown_Report_Event with Unreferenced) return Block_End_Description
+   is ((Reason => "Reporting the inactivity timeout", others => <>));
 
    procedure Set_Inactivity_Shutdown
      (This     : Module_Instance;

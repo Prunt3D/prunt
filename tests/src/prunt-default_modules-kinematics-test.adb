@@ -416,6 +416,9 @@ package body Prunt.Default_Modules.Kinematics.Test is
    function Next_Move_Starts_From_Stop (This : Mock_Planner) return Boolean
    is (True);
    overriding
+   function Is_Estimate (This : Mock_Planner) return Boolean
+   is (False);
+   overriding
    function Get_Last_Kinematic_Parameters (This : Mock_Planner) return Motion_Planner.Kinematic_Parameters
    is (Planner_Params);
    overriding

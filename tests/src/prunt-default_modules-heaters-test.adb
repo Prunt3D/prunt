@@ -56,6 +56,9 @@ package body Prunt.Default_Modules.Heaters.Test is
    function Cancellation_Is_Active (This : Mock_Planner) return Boolean
    is (False);
    overriding
+   function Is_Estimate (This : Mock_Planner) return Boolean
+   is (False);
+   overriding
    procedure Add_Corner
      (This          : Mock_Planner;
       Pos           : Position;
@@ -552,6 +555,88 @@ package body Prunt.Default_Modules.Heaters.Test is
       end loop;
    end Test_Bed_Wait_Ramp_Duration;
 
+   procedure Test_Estimation_State_And_Waits (T : in out Trendy_Test.Operation'Class) is
+      Device       : constant Module := (My_Modules.Module with null record);
+      Status       : constant Status_Manager.Status_Data_Collection :=
+        Status_Manager.Build_Collection (["Heaters" => Device.Status_Schema]);
+      Settings     : User_Config;
+      Sensor_Ref   : My_Modules.Module_Instance_Shared_Pointers.Ref;
+      Live_Ref     : My_Modules.Module_Instance_Shared_Pointers.Ref;
+      Estimate_Ref : My_Modules.Module_Instance_Shared_Pointers.Ref;
+      H            : constant Heater_Name := Heater_Name'First;
+      Planner      : Mock_Planner;
+
+      function Create_Sensor return My_Modules.Module_Instance_Parent'Class;
+      function Create_Heater return My_Modules.Module_Instance_Parent'Class;
+      function Rejects_Extrusion (Ref : My_Modules.Module_Instance_Shared_Pointers.Ref) return Boolean;
+
+      function Create_Sensor return My_Modules.Module_Instance_Parent'Class is
+      begin
+         return Result : Mock_Thermistors do
+            Result.Set_Failed (True);
+         end return;
+      end Create_Sensor;
+
+      function Create_Heater return My_Modules.Module_Instance_Parent'Class is
+      begin
+         return Result : Module_Instance do
+            Result.Initialize
+              (Settings,
+               Status.Get_Emitter ("Heaters"),
+               Sensor_Ref,
+               My_Modules.Module_Instance_Shared_Pointers.Null_Ref);
+         end return;
+      end Create_Heater;
+
+      function Rejects_Extrusion (Ref : My_Modules.Module_Instance_Shared_Pointers.Ref) return Boolean is
+      begin
+         Module_Instance (Ref.Get.Element.all).Validate_Extrusion_Setpoints;
+         return False;
+      exception
+         when Gcode_Bad_Inputs_Error =>
+            return True;
+      end Rejects_Extrusion;
+   begin
+      T.Register;
+      Settings.Gcode_Defaults := (others => (Kind => Enabled, Heater => H));
+      Settings.Heaters (H) := (Kind => Enabled, others => <>);
+      Settings.Heaters (H).Cold_Extrusion_Prevention := (Kind => Enabled, Minimum_Temperature => 170.0 * celsius);
+      Sensor_Ref.Set (Create_Sensor'Access);
+      Live_Ref.Set (Create_Heater'Access);
+      Estimate_Ref.Set (Create_Heater'Access);
+
+      --  The target is queued but never applied, so only the planned target allows extrusion.
+      Set_Hotend_Temperature (Live_Ref, Planner, 200.0);
+      T.Assert (not Rejects_Extrusion (Live_Ref), "The live instance allows extrusion at its planned target");
+      T.Assert (Rejects_Extrusion (Estimate_Ref), "A new instance has no planned target");
+      declare
+         State : constant Estimation_State'Class :=
+           Estimation_State_Handler'Class (Live_Ref.Get.Element.all).Capture_Estimation_State;
+      begin
+         Estimation_State_Handler'Class (Estimate_Ref.Get.Element.all).Restore_Estimation_State (State, Planner);
+      end;
+      T.Assert (not Rejects_Extrusion (Estimate_Ref), "A restored instance has the captured planned target");
+      Module_Instance (Estimate_Ref.Get.Element.all).Handle_Cancel (0, 0, [others => 0.0 * mm]);
+      T.Assert
+        (not Rejects_Extrusion (Estimate_Ref),
+         "A restored target counts as applied, as if everything planned had run");
+
+      declare
+         Instance : Module_Instance renames Module_Instance (Live_Ref.Get.Element.all);
+         Ramped   : constant Block_End_Description :=
+           Instance.Build_Temperature_Wait (H, 200.0 * celsius, True, 30.0, False).Describe_Block_End;
+         Maybe    : constant Block_End_Description :=
+           Instance.Build_Temperature_Wait (H, 200.0 * celsius, True, 30.0, True).Describe_Block_End;
+      begin
+         T.Assert
+           (Ramped.Unknown_Duration and then Maybe.Unknown_Duration,
+            "A heater wait depends on the temperature, so its duration is unknown");
+         T.Assert (Ramped.Reason = "Waiting for heater " & (+H'Image), "The reason names the heater");
+         T.Assert (Ramped.Known_Duration = 30.0 * s, "A ramp that always runs is the least the wait can take");
+         T.Assert (Maybe.Known_Duration = 0.0 * s, "A ramp that only runs while heating may not run at all");
+      end;
+   end Test_Estimation_State_And_Waits;
+
    procedure Test_Heater_Release (T : in out Trendy_Test.Operation'Class) is
       Device      : constant Module := (My_Modules.Module with null record);
       Status      : constant Status_Manager.Status_Data_Collection :=
@@ -661,6 +746,7 @@ package body Prunt.Default_Modules.Heaters.Test is
          [Test_Cold_Extrusion'Unrestricted_Access,
           Test_Cold_Extrusion_Setpoints'Unrestricted_Access,
           Test_Bed_Wait_Ramp_Duration'Unrestricted_Access,
+          Test_Estimation_State_And_Waits'Unrestricted_Access,
           Test_Heater_Release'Unrestricted_Access]);
 
 end Prunt.Default_Modules.Heaters.Test;

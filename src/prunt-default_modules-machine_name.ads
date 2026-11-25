@@ -43,7 +43,7 @@ package Prunt.Default_Modules.Machine_Name is
    function Status_Schema (This : Module) return Status_Manager.Status_Group_Maps.Map;
    --  Return the status schema.
 
-   type Module_Instance (<>) is synchronized new My_Modules.Module_Instance with private;
+   type Module_Instance (<>) is synchronized new My_Modules.Module_Instance and Estimation_State_Handler with private;
 
    overriding
    procedure Finalize (This : in out Module_Instance) is null;
@@ -101,6 +101,10 @@ private
    procedure Process_After_Block (This : Machine_Name_Update; Context : Block_End_Context'Class);
    --  Apply a machine-name change.
 
+   overriding
+   function Describe_Block_End (This : Machine_Name_Update with Unreferenced) return Block_End_Description
+   is ((Reason => "Changing the machine name", others => <>));
+
    type Machine_Name_Report_Event is new Extra_Block_Resetting_Data with record
       Module_Instance_Ref : My_Modules.Module_Instance_Shared_Pointers.Ref;
    end record;
@@ -108,6 +112,10 @@ private
    overriding
    procedure Process_After_Block (This : Machine_Name_Report_Event; Context : Block_End_Context'Class);
    --  Log the machine name.
+
+   overriding
+   function Describe_Block_End (This : Machine_Name_Report_Event with Unreferenced) return Block_End_Description
+   is ((Reason => "Reporting the machine name", others => <>));
 
    procedure Expected_Printer_Check
      (This    : Module_Instance;
@@ -143,7 +151,12 @@ private
    with Annotate => (Prunt_Config, Gcode_Command, "M550");
    --  Report the current machine name to the log.
 
-   protected type Module_Instance is new My_Modules.Module_Instance with
+   type Machine_Name_Estimation_State is new Estimation_State with record
+      Name : Virtual_String;
+   end record;
+   --  The name that M16 checks, which M550 and the Configuration page change at runtime.
+
+   protected type Module_Instance is new My_Modules.Module_Instance and Estimation_State_Handler with
       procedure Initialize
         (Config_In         : User_Config;
          Config_Data_In    : Prunt.Config.Config_Data;
@@ -158,8 +171,17 @@ private
 
       function Get_Current_Name return Virtual_String;
 
+      procedure Set_Estimated_Name (Value : Virtual_String);
+      --  Change the name that M16 checks on an estimation instance, whose configuration is a read-only snapshot.
+
       function Name_Is_Overridden return Boolean;
       --  Return whether a configuration override fixes the machine name.
+
+      overriding
+      function Capture_Estimation_State return Estimation_State'Class;
+
+      overriding
+      procedure Restore_Estimation_State (State : Estimation_State'Class; Planner : Planner_Interface'Class);
    private
       Self_Ref       : My_Modules.Module_Instance_Shared_Pointers.Weak_Ref;
       Config         : User_Config;

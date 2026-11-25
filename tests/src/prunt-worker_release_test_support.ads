@@ -90,6 +90,9 @@ package Prunt.Worker_Release_Test_Support is
    function Cancellation_Is_Active (This : Unused_Planner) return Boolean
    is (raise Program_Error);
    overriding
+   function Is_Estimate (This : Unused_Planner) return Boolean
+   is (raise Program_Error);
+   overriding
    procedure Add_Corner
      (This          : Unused_Planner;
       Pos           : Position;

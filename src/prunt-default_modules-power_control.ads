@@ -80,11 +80,22 @@ private
    --  Forward a power-state change to the board after queued work has stopped. A power-off does nothing if G-code
    --  cancellation is active by then.
 
+   overriding
+   function Describe_Block_End (This : Power_State_Change_Event) return Block_End_Description
+   is (if This.Turn_On
+       then (Reason => "Turning the power supply on", Unknown_Duration => True, others => <>)
+       else (Reason => "Turning the power supply off", others => <>));
+   --  Turning on runs the board's power-on procedure, which may wait for the supply.
+
    type Power_State_Report_Event is new Extra_Block_Resetting_Data with null record;
 
    overriding
    procedure Process_After_Block (This : Power_State_Report_Event; Context : Block_End_Context'Class);
    --  Read the board power state and log it.
+
+   overriding
+   function Describe_Block_End (This : Power_State_Report_Event with Unreferenced) return Block_End_Description
+   is ((Reason => "Reporting the power supply state", others => <>));
 
    procedure Power_On (Planner : Planner_Interface'Class)
    with Annotate => (Prunt_Config, Gcode_Command, "M80");

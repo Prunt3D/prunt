@@ -101,6 +101,10 @@ private
    procedure Process_After_Block (This : Position_Report_Event; Context : Block_End_Context'Class);
    --  Log the current position.
 
+   overriding
+   function Describe_Block_End (This : Position_Report_Event with Unreferenced) return Block_End_Description
+   is ((Reason => "Reporting the position", others => <>));
+
    type Position_Auto_Report_Event is new Extra_Block_Resetting_Data with record
       Module_Instance_Ref : My_Modules.Module_Instance_Shared_Pointers.Ref;
       Interval            : Duration;
@@ -109,6 +113,10 @@ private
    overriding
    procedure Process_After_Block (This : Position_Auto_Report_Event; Context : Block_End_Context'Class);
    --  Update periodic position reporting.
+
+   overriding
+   function Describe_Block_End (This : Position_Auto_Report_Event with Unreferenced) return Block_End_Description
+   is ((Reason => "Changing position reporting", others => <>));
 
    function Current_Position_Report (Pos : Position) return Virtual_String;
    --  Format a position report.

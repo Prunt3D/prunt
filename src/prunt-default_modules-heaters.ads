@@ -74,7 +74,8 @@ package Prunt.Default_Modules.Heaters is
      and Module_Instance_Interface
      and Pause_Handler
      and Extrusion_Setpoint_Validator
-     and Cancellation_Handler with private;
+     and Cancellation_Handler
+     and Estimation_State_Handler with private;
 
    overriding
    function Initialize
@@ -302,6 +303,11 @@ private
    procedure Process_After_Block (This : Heater_Temperature_Wait; Context : Block_End_Context'Class);
    --  Wait for the selected heater.
 
+   overriding
+   function Describe_Block_End (This : Heater_Temperature_Wait) return Block_End_Description;
+   --  The wait depends on the heater's temperature, so its duration is unknown. A ramp that always runs sets the
+   --  least it can take.
+
    type Heater_Target_Array is array (Heater_Name) of Temperature;
 
    procedure Set_Hotend_Temperature
@@ -473,11 +479,17 @@ private
 
    package Current_Reporter_Pointers is new Prunt.Limited_Shared_Pointers (Current_Reporter_Wrapper);
 
+   type Heaters_Estimation_State is new Estimation_State with record
+      Targets : Heater_Target_Array;
+   end record;
+   --  The planned targets, which extrusion is validated against.
+
    protected type Module_Instance is new My_Modules.Module_Instance
    and Module_Instance_Interface
    and Pause_Handler
    and Extrusion_Setpoint_Validator
-   and Cancellation_Handler with
+   and Cancellation_Handler
+   and Estimation_State_Handler with
       procedure Initialize
         (Config_In                           : User_Config;
          Status_Emitter_In                   : Status_Manager.Status_Emitter;
@@ -513,6 +525,12 @@ private
         (Executed_Corner_ID      : Planner_Corner_ID;
          Cancellation_Barrier_ID : Planner_Corner_ID;
          Current_Position        : Position);
+
+      overriding
+      function Capture_Estimation_State return Estimation_State'Class;
+
+      overriding
+      procedure Restore_Estimation_State (State : Estimation_State'Class; Planner : Planner_Interface'Class);
 
       procedure Save_Pause_Targets;
 

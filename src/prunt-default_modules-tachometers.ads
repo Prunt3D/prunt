@@ -108,6 +108,10 @@ private
    procedure Process_After_Block (This : Tachometer_Report_Event; Context : Block_End_Context'Class);
    --  Log a tachometer report.
 
+   overriding
+   function Describe_Block_End (This : Tachometer_Report_Event with Unreferenced) return Block_End_Description
+   is ((Reason => "Reporting tachometer speeds", others => <>));
+
    type Tachometer_Auto_Report_Event is new Extra_Block_Resetting_Data with record
       Module_Instance_Ref : My_Modules.Module_Instance_Shared_Pointers.Ref;
       Interval            : Duration;
@@ -116,6 +120,10 @@ private
    overriding
    procedure Process_After_Block (This : Tachometer_Auto_Report_Event; Context : Block_End_Context'Class);
    --  Update periodic tachometer reporting.
+
+   overriding
+   function Describe_Block_End (This : Tachometer_Auto_Report_Event with Unreferenced) return Block_End_Description
+   is ((Reason => "Changing tachometer reporting", others => <>));
 
    function Build_Schema return Config.Config_Property_Maps.Map;
    --  Build the configuration schema.

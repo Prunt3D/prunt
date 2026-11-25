@@ -246,6 +246,27 @@ package Prunt.Module_Types is
    procedure Process_After_Block (This : Extra_Block_Resetting_Data; Context : Block_End_Context'Class) is null;
    --  Process resetting data after motion has stopped at the end of a planner block.
 
+   type Block_End_Description is record
+      Reason           : Virtual_String;
+      --  Why motion stops for this block end, such as "Waiting for heater temperature". Estimates count stops by
+      --  reason, so use the same text for every block end of a kind, without values such as a target temperature.
+      --  Empty when the command that queued the block end explains it well enough.
+      Unknown_Duration : Boolean := False;
+      --  Whether Process_After_Block can run for a time that cannot be known in advance, such as while it waits for a
+      --  heater, a sensor or the user.
+      Known_Duration   : Time := 0.0 * s;
+      --  How long Process_After_Block runs or, when Unknown_Duration is True, the part of that time known in advance.
+      Ends_Run         : Boolean := False;
+      --  Whether Process_After_Block ends the controller's run, such as by shutting it down, so that nothing queued
+      --  after it runs and an estimate ends there.
+   end record;
+
+   function Describe_Block_End (This : Extra_Block_Resetting_Data with Unreferenced) return Block_End_Description
+   is (Block_End_Description'(others => <>));
+   --  Describe what Process_After_Block does for a print-time estimate, which never calls it. By default the block end
+   --  takes no time and needs no reason. This runs on the estimator's task and must not touch hardware or module
+   --  state.
+
    type Gcode_Message_Event is new Extra_Block_Resetting_Data with record
       Message : Virtual_String;
    end record;
@@ -253,6 +274,10 @@ package Prunt.Module_Types is
    overriding
    procedure Process_After_Block (This : Gcode_Message_Event; Context : Block_End_Context'Class);
    --  Emit a preformatted G-code reply at its block boundary.
+
+   overriding
+   function Describe_Block_End (This : Gcode_Message_Event with Unreferenced) return Block_End_Description
+   is ((Reason => "Replying to a command", others => <>));
 
    type Pause_Context is abstract tagged null record;
 
@@ -321,6 +346,32 @@ package Prunt.Module_Types is
    --  Reject extrusion against insufficient queued heater setpoints with Gcode_Bad_Inputs_Error. This is a
    --  command-planning check; it must not consult the current measured temperature or run in the real-time path.
 
+   --  A print-time estimate runs G-code through estimation instances of every module: instances that are initialized
+   --  but never started, whose corner and block-end handlers never run, and whose dispatches plan on an estimating
+   --  planner (Planner_Interface.Is_Estimate). An estimation instance is built from the live one's configuration, so
+   --  it dispatches as the live one does unless its dispatch reads state that earlier G-code or execution can change.
+
+   type Estimation_State is abstract tagged null record;
+   --  A copy of a module's state, captured from its live instance when an estimate starts. It must hold only values,
+   --  no references to module instances or other shared objects, as it outlives the capture and is used by another
+   --  instance.
+
+   type Estimation_State_Handler is synchronized interface;
+   --  For a module whose G-code dispatch reads state that earlier G-code or execution can change, for example a
+   --  feedrate left by an earlier move. The estimator copies that state from the live instance into the estimation
+   --  instance. A module that does not implement this has nothing copied.
+
+   function Capture_Estimation_State (This : Estimation_State_Handler) return Estimation_State'Class is abstract;
+   --  Return the state that the next dispatched line would see: the planned state, including changes queued but not
+   --  yet executed. Called on the G-code processor's task between lines, so it must not wait.
+
+   procedure Restore_Estimation_State
+     (This : in out Estimation_State_Handler; State : Estimation_State'Class; Planner : Planner_Interface'Class)
+   is abstract;
+   --  Make State both the planned and the committed state of an estimation instance, as if everything planned had
+   --  executed up to Planner's current state anchor. State was captured from a live instance of the same module, and
+   --  Planner is the estimating planner. Called once, before any G-code is dispatched to the instance.
+
    procedure Mark_Axis_Homed (This : Planner_Interface; Axis : Axis_Name) is abstract;
    --  Mark Axis as homed. Primary planners block on an execution marker so cancellation leaves Axis unhomed; isolated
    --  pause planners update only their speculative pause state.
@@ -334,6 +385,11 @@ package Prunt.Module_Types is
 
    function Cancellation_Is_Active (This : Planner_Interface) return Boolean is abstract;
    --  Return whether processing through This is being interrupted by cancellation.
+
+   function Is_Estimate (This : Planner_Interface) return Boolean is abstract;
+   --  Return whether This plans a print-time estimate on estimation instances rather than motion for the machine.
+   --  Code reached from Gcode_Dispatch or Prepare_For_Motion with such a planner must not touch hardware, for example
+   --  to read a switch, and must assume a value instead. Nothing it queues is ever executed.
 
    procedure Validate_Extrusion (This : Planner_Interface; E_Delta : Length) is null;
    --  Preflight user-command extrusion before changing motion state or queuing any part of a compound move.  Zero

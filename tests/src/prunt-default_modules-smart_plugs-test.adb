@@ -56,6 +56,9 @@ package body Prunt.Default_Modules.Smart_Plugs.Test is
    function Cancellation_Is_Active (This : Mock_Planner) return Boolean
    is (False);
    overriding
+   function Is_Estimate (This : Mock_Planner) return Boolean
+   is (False);
+   overriding
    procedure Add_Corner
      (This          : Mock_Planner;
       Pos           : Position;

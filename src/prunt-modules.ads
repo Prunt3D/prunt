@@ -128,6 +128,9 @@ package Prunt.Modules is
    --  point. It is possible to use Self_Ref to bypass this, however it generally does not make sense to do so as
    --  g-code is only meant to execute after it makes its way through the planner.
    --
+   --  When Planner.Is_Estimate is True, This is an estimation instance and the dispatch must not touch hardware. See
+   --  Module_Types.Estimation_State_Handler.
+   --
    --  TODO: Default to null if this GCC bug is ever fixed: https://gcc.gnu.org/bugzilla/show_bug.cgi?id=124418
 
    procedure Start
@@ -184,6 +187,7 @@ package Prunt.Modules is
    --
    --  This is called from inside other modules' protected operations, and Planner.Flush can block until the executor
    --  drains the queue, so implement it outside any protected action and do not hold a lock across Planner.Flush.
+   --  As for Gcode_Dispatch, it must not touch hardware when Planner.Is_Estimate is True.
 
 private
 

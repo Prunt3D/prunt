@@ -224,6 +224,16 @@ package body Prunt.Default_Modules.Heaters is
    end Process_After_Block;
 
    overriding
+   function Describe_Block_End (This : Heater_Temperature_Wait) return Block_End_Description
+   is ((Reason           => "Waiting for heater " & (+This.Heater'Image),
+        Unknown_Duration => True,
+        Known_Duration   =>
+          (if This.Ramp_Duration > 0.0 and then not This.Ramp_Only_If_Heating
+           then Dimensionless (This.Ramp_Duration) * s
+           else 0.0 * s),
+        Ends_Run         => False));
+
+   overriding
    function Initialize
      (This                : Module;
       Config_Data         : Config.Config_Data;
@@ -686,6 +696,19 @@ package body Prunt.Default_Modules.Heaters is
          Planned_Targets := Current_Targets;
          Clear_Pause_Targets;
       end Handle_Cancel;
+
+      function Capture_Estimation_State return Estimation_State'Class is
+      begin
+         return Heaters_Estimation_State'(Targets => Planned_Targets);
+      end Capture_Estimation_State;
+
+      procedure Restore_Estimation_State (State : Estimation_State'Class; Planner : Planner_Interface'Class) is
+         pragma Unreferenced (Planner);
+      begin
+         Planned_Targets := Heaters_Estimation_State (State).Targets;
+         Current_Targets := Planned_Targets;
+         Pause_Targets_Valid := False;
+      end Restore_Estimation_State;
 
       procedure Save_Pause_Targets is
       begin

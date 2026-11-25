@@ -504,11 +504,19 @@ private
    procedure Process_After_Block (This : Axis_Start_Event; Context : Block_End_Context'Class);
    --  Configure the axis homing drivers and notify subscribers that axis homing has started.
 
+   overriding
+   function Describe_Block_End (This : Axis_Start_Event with Unreferenced) return Block_End_Description
+   is ((Reason => "Homing", others => <>));
+
    type Axis_Loop_Move_Event is new Extra_Block_Resetting_Data with null record;
 
    overriding
    procedure Process_After_Block (This : Axis_Loop_Move_Event; Context : Block_End_Context'Class);
    --  Wait for an axis loop move to finish before processing the following block.
+
+   overriding
+   function Describe_Block_End (This : Axis_Loop_Move_Event with Unreferenced) return Block_End_Description
+   is ((Reason => "Homing", others => <>));
 
    type Axis_Finish_Event is new Extra_Block_Resetting_Data with record
       Module_Instance_Ref : My_Modules.Module_Instance_Shared_Pointers.Ref;
@@ -519,6 +527,10 @@ private
    procedure Process_After_Block (This : Axis_Finish_Event; Context : Block_End_Context'Class);
    --  Notify subscribers that axis homing has finished and restore the axis homing drivers.
 
+   overriding
+   function Describe_Block_End (This : Axis_Finish_Event with Unreferenced) return Block_End_Description
+   is ((Reason => "Homing", others => <>));
+
    type Delta_Setup_Event is new Extra_Block_Resetting_Data with record
       Module_Instance_Ref : My_Modules.Module_Instance_Shared_Pointers.Ref;
    end record;
@@ -527,11 +539,19 @@ private
    procedure Process_After_Block (This : Delta_Setup_Event; Context : Block_End_Context'Class);
    --  Configure all delta homing drivers and notify subscribers that grouped homing has started.
 
+   overriding
+   function Describe_Block_End (This : Delta_Setup_Event with Unreferenced) return Block_End_Description
+   is ((Reason => "Homing", others => <>));
+
    type Delta_Loop_Move_Event is new Extra_Block_Resetting_Data with null record;
 
    overriding
    procedure Process_After_Block (This : Delta_Loop_Move_Event; Context : Block_End_Context'Class);
    --  Wait for a delta loop move to finish before processing the following block.
+
+   overriding
+   function Describe_Block_End (This : Delta_Loop_Move_Event with Unreferenced) return Block_End_Description
+   is ((Reason => "Homing", others => <>));
 
    type Check_Released_Event is new Extra_Block_Resetting_Data with record
       Module_Instance_Ref : My_Modules.Module_Instance_Shared_Pointers.Ref;
@@ -543,6 +563,10 @@ private
    procedure Process_After_Block (This : Check_Released_Event; Context : Block_End_Context'Class);
    --  Fail homing if any detector associated with the axis remains active after backoff.
 
+   overriding
+   function Describe_Block_End (This : Check_Released_Event with Unreferenced) return Block_End_Description
+   is ((Reason => "Homing", others => <>));
+
    type Check_Motor_Released_Event is new Extra_Block_Resetting_Data with record
       Module_Instance_Ref : My_Modules.Module_Instance_Shared_Pointers.Ref;
       Loop_Setup          : Loop_Move_Setup;
@@ -553,6 +577,10 @@ private
    procedure Process_After_Block (This : Check_Motor_Released_Event; Context : Block_End_Context'Class);
    --  Fail homing if the selected motor group's detector remains active after backoff.
 
+   overriding
+   function Describe_Block_End (This : Check_Motor_Released_Event with Unreferenced) return Block_End_Description
+   is ((Reason => "Homing", others => <>));
+
    type Delta_Clear_Event is new Extra_Block_Resetting_Data with record
       Module_Instance_Ref : My_Modules.Module_Instance_Shared_Pointers.Ref;
    end record;
@@ -561,6 +589,10 @@ private
    procedure Process_After_Block (This : Delta_Clear_Event; Context : Block_End_Context'Class);
    --  Notify subscribers that grouped delta homing has finished and restore all homing drivers.
 
+   overriding
+   function Describe_Block_End (This : Delta_Clear_Event with Unreferenced) return Block_End_Description
+   is ((Reason => "Homing", others => <>));
+
    type Homing_Abort_Event is new Extra_Block_Resetting_Data with record
       Module_Instance_Ref : My_Modules.Module_Instance_Shared_Pointers.Ref;
    end record;
@@ -568,6 +600,10 @@ private
    overriding
    procedure Process_After_Block (This : Homing_Abort_Event; Context : Block_End_Context'Class);
    --  Restore all homing drivers once the motion queued by an abandoned homing sequence has stopped.
+
+   overriding
+   function Describe_Block_End (This : Homing_Abort_Event with Unreferenced) return Block_End_Description
+   is ((Reason => "Homing", others => <>));
 
    procedure Auto_Home
      (This     : Module_Instance;

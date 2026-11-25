@@ -89,6 +89,10 @@ private
    procedure Process_After_Block (This : Config_Save_Event; Context : Block_End_Context'Class);
    --  Save the selected configuration.
 
+   overriding
+   function Describe_Block_End (This : Config_Save_Event with Unreferenced) return Block_End_Description
+   is ((Reason => "Saving the configuration", others => <>));
+
    type Config_List_Event is new Extra_Block_Resetting_Data with record
       Module_Instance_Ref : My_Modules.Module_Instance_Shared_Pointers.Ref;
    end record;
@@ -96,6 +100,10 @@ private
    overriding
    procedure Process_After_Block (This : Config_List_Event; Context : Block_End_Context'Class);
    --  List modules with savable settings.
+
+   overriding
+   function Describe_Block_End (This : Config_List_Event with Unreferenced) return Block_End_Description
+   is ((Reason => "Listing configuration settings", others => <>));
 
    procedure Save_Settings
      (Self_Ref : My_Modules.Module_Instance_Shared_Pointers.Ref; Planner : Planner_Interface'Class)

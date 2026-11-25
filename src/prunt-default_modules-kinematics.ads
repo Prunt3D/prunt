@@ -642,6 +642,10 @@ private
    procedure Process_After_Block (This : Kinematics_Config_Update; Context : Block_End_Context'Class);
    --  Apply kinematic-limit changes.
 
+   overriding
+   function Describe_Block_End (This : Kinematics_Config_Update with Unreferenced) return Block_End_Description
+   is ((Reason => "Changing kinematic limits", others => <>));
+
    procedure Change_Planner_Parameters
      (Planner                        : Planner_Interface'Class;
       Self_Ref                       : My_Modules.Module_Instance_Shared_Pointers.Ref;

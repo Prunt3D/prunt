@@ -114,6 +114,10 @@ private
    procedure Process_After_Block (This : Endstop_Report_Event; Context : Block_End_Context'Class);
    --  Log the captured switch states.
 
+   overriding
+   function Describe_Block_End (This : Endstop_Report_Event with Unreferenced) return Block_End_Description
+   is ((Reason => "Reporting input switch states", others => <>));
+
    function Build_Schema return Config.Config_Property_Maps.Map;
    --  Build the configuration schema.
 

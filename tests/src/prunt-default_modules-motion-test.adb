@@ -29,6 +29,7 @@ package body Prunt.Default_Modules.Motion.Test is
    type Command_Lines is array (Positive range <>) of Virtual_String;
 
    procedure Test_E_Rebasing (T : in out Trendy_Test.Operation'Class);
+   procedure Test_Estimation_State_Round_Trip (T : in out Trendy_Test.Operation'Class);
    procedure Test_Excessive_Extrusion_Arcs (T : in out Trendy_Test.Operation'Class);
    procedure Test_Excessive_Extrusion_Defaults_And_Limits (T : in out Trendy_Test.Operation'Class);
    procedure Test_Excessive_Extrusion_Linear_Moves (T : in out Trendy_Test.Operation'Class);
@@ -92,6 +93,9 @@ package body Prunt.Default_Modules.Motion.Test is
    is (True);
    overriding
    function Cancellation_Is_Active (This : Mock_Planner) return Boolean
+   is (False);
+   overriding
+   function Is_Estimate (This : Mock_Planner) return Boolean
    is (False);
    overriding
    procedure Add_Corner
@@ -395,6 +399,61 @@ package body Prunt.Default_Modules.Motion.Test is
       T.Assert (Data.Resets = 1, "a recovery leaving the limit is reset first");
       T.Assert (Near (Data.Pos (E_Axis), 7.0 * mm));
    end Test_E_Rebasing;
+
+   procedure Test_Estimation_State_Round_Trip (T : in out Trendy_Test.Operation'Class) is
+      Device           : constant Module := (My_Modules.Module with null record);
+      Status           : constant Status_Manager.Status_Data_Collection :=
+        Status_Manager.Build_Collection (["Motion" => Device.Status_Schema]);
+      Settings         : User_Config;
+      Live_Data        : aliased Mock_Planner_Data;
+      Live_Planner     : constant Mock_Planner := (Data => Live_Data'Unchecked_Access);
+      Live             : constant My_Modules.Module_Instance_Shared_Pointers.Ref :=
+        Create_Instance (Settings, Status.Get_Emitter ("Motion"));
+      Estimate_Data    : aliased Mock_Planner_Data;
+      Estimate_Planner : constant Mock_Planner := (Data => Estimate_Data'Unchecked_Access);
+      Estimate         : constant My_Modules.Module_Instance_Shared_Pointers.Ref :=
+        Create_Instance (Settings, Status.Get_Emitter ("Motion"));
+
+      procedure Dispatch_To_Both (Line : Virtual_String);
+
+      procedure Dispatch_To_Both (Line : Virtual_String) is
+      begin
+         Dispatch_Command (Live, Live_Planner, Line);
+         Dispatch_Command (Estimate, Estimate_Planner, Line);
+      end Dispatch_To_Both;
+   begin
+      T.Register;
+      --  Nothing executes on the live planner, so the changes after the first move are planned but not committed.
+      Live_Data.Executed := 0;
+      Dispatch_Command (Live, Live_Planner, "G1 X5 Y5 F600");
+      Dispatch_Command (Live, Live_Planner, "G60 S3");
+      Dispatch_Command (Live, Live_Planner, "G91");
+      Dispatch_Command (Live, Live_Planner, "G92 X100");
+      Dispatch_Command (Live, Live_Planner, "M220 S50");
+      Dispatch_Command (Live, Live_Planner, "M221 S80");
+
+      Estimate_Data.Pos := Live_Data.Pos;
+      declare
+         State : constant Estimation_State'Class :=
+           Estimation_State_Handler'Class (Live.Get.Element.all).Capture_Estimation_State;
+      begin
+         Estimation_State_Handler'Class (Estimate.Get.Element.all).Restore_Estimation_State (State, Estimate_Planner);
+      end;
+
+      Dispatch_To_Both ("G1 X2 E1");
+      T.Assert
+        (Estimate_Data.Pos = Live_Data.Pos and then Estimate_Data.Feedrate = Live_Data.Feedrate,
+         "A restored instance moves with the captured positioning mode, offset, feedrate and scales");
+      Dispatch_To_Both ("G61 S3 X Y F1200");
+      T.Assert
+        (Estimate_Data.Pos = Live_Data.Pos and then Estimate_Data.Feedrate = Live_Data.Feedrate,
+         "A restored instance returns to a position saved before the capture");
+      Dispatch_Command (Estimate, Estimate_Planner, "G90");
+      Dispatch_To_Both ("G1 X1");
+      T.Assert
+        (Estimate_Data.Pos (X_Axis) /= Live_Data.Pos (X_Axis),
+         "Commands dispatched to the restored instance do not change the live one");
+   end Test_Estimation_State_Round_Trip;
 
    procedure Test_Excessive_Extrusion_Arcs (T : in out Trendy_Test.Operation'Class) is
       Device     : constant Module := (My_Modules.Module with null record);
@@ -1233,6 +1292,7 @@ package body Prunt.Default_Modules.Motion.Test is
    function All_Tests return Trendy_Test.Test_Group
    is (Trendy_Test.Test_Group'
          [Test_E_Rebasing'Unrestricted_Access,
+          Test_Estimation_State_Round_Trip'Unrestricted_Access,
           Test_Excessive_Extrusion_Defaults_And_Limits'Unrestricted_Access,
           Test_Excessive_Extrusion_Linear_Moves'Unrestricted_Access,
           Test_Excessive_Extrusion_Arcs'Unrestricted_Access,

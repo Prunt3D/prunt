@@ -549,6 +549,11 @@ private
    My_Status_Data : constant Status_Manager.Status_Data_Collection :=
      Status_Manager.Build_Collection (Active_Module_Status_Schemas);
 
+   Scratch_Status_Data : constant Status_Manager.Status_Data_Collection :=
+     Status_Manager.Build_Collection (Active_Module_Status_Schemas);
+   --  Receives the status values of estimation instances, which dispatch can update, so that they never reach the
+   --  live status. Nothing reads it.
+
    package Module_Instance_Maps is new
      Prunt.Indefinite_Ordered_Maps_With_Insertion_Order
        (Virtual_String,
@@ -603,6 +608,14 @@ private
    --  Associates a module block-end handler with the G-code line which emitted it. Final is set only on the
    --  controller-added terminal block for an interactive command.
 
+   function Describe_Nested_Block_End (Data : Extra_Block_Resetting_Data_Holders.Holder) return Block_End_Description
+   is (if Data.Is_Empty then Block_End_Description'(others => <>) else Data.Element.Describe_Block_End);
+   --  Describe the module data that a controller wrapper forwards block completion to.
+
+   overriding
+   function Describe_Block_End (This : Gcode_Block_End_Data) return Block_End_Description
+   is (Describe_Nested_Block_End (This.Nested_Data));
+
    type Loop_Move_Block_End_Data is new Module_Types.Extra_Block_Resetting_Data with record
       Nested_Data : Extra_Block_Resetting_Data_Holders.Holder;
       Setup       : Loop_Move_Setup;
@@ -624,12 +637,24 @@ private
    --  Forward block completion to the module data supplied with Flush_Loop_Move.
 
    overriding
+   function Describe_Block_End (This : Loop_Move_Block_End_Data) return Block_End_Description
+   is (Describe_Nested_Block_End (This.Nested_Data));
+
+   overriding
    procedure Process_After_Block (This : Motor_Loop_Move_Block_End_Data; Context : Block_End_Context'Class);
    --  Forward block completion to the module data supplied with Flush_Motor_Loop_Move.
 
    overriding
+   function Describe_Block_End (This : Motor_Loop_Move_Block_End_Data) return Block_End_Description
+   is (Describe_Nested_Block_End (This.Nested_Data));
+
+   overriding
    procedure Process_After_Block (This : Motor_Move_Block_End_Data; Context : Block_End_Context'Class);
    --  Forward block completion to the module data supplied with Flush_Motor_Move.
+
+   overriding
+   function Describe_Block_End (This : Motor_Move_Block_End_Data) return Block_End_Description
+   is (Describe_Nested_Block_End (This.Nested_Data));
 
    Hardware_Maximum_Deltas_Per_Command : constant Motor_Position :=
      [for M in Motor_Name => Hardware.Motor_Hardware (M).Maximum_Delta_Per_Command];
@@ -795,8 +820,10 @@ private
    function Recursive_Module_Initialization
      (Report_Config_Error : access procedure (Path : Config.Config_Data_Paths.Vector; Message : Virtual_String);
       My_Config_File      : Config.Config_File;
-      Log_Dependency_Tree : Boolean := False) return Module_Instance_Maps.Map;
-   --  Initialize every active module after recursively satisfying its dependencies.
+      Log_Dependency_Tree : Boolean := False;
+      Use_Scratch_Status  : Boolean := False) return Module_Instance_Maps.Map;
+   --  Initialize every active module after recursively satisfying its dependencies. Instances publish their status to
+   --  Scratch_Status_Data instead of the live status when Use_Scratch_Status is True.
 
    protected Patch_Processor is
       procedure Apply
@@ -1048,6 +1075,10 @@ private
    procedure Process_After_Block (This : Axis_Homing_Update_Event; Context : Block_End_Context'Class);
    --  Apply a homing-state update once execution reaches its planner block.
 
+   overriding
+   function Describe_Block_End (This : Axis_Homing_Update_Event) return Block_End_Description
+   is ((Reason => (if This.Homed then "Marking an axis homed" else "Marking an axis unhomed"), others => <>));
+
    type Pause_Plan_End_Event is new Module_Types.Extra_Block_Resetting_Data with null record;
 
    overriding
@@ -1108,6 +1139,11 @@ private
    overriding
    function Cancellation_Is_Active (This : Planner_Wrapper) return Boolean;
    --  Report whether cancellation is currently interrupting primary G-code processing.
+
+   overriding
+   function Is_Estimate (This : Planner_Wrapper with Unreferenced) return Boolean
+   is (False);
+   --  This planner drives the machine.
 
    overriding
    function Get_Last_Command_Index (This : Planner_Block_End_Context) return Command_Index;

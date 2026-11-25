@@ -71,6 +71,9 @@ package body Prunt.Default_Modules.Motor_Drivers.Test is
    function Cancellation_Is_Active (This : Mock_Planner) return Boolean
    is (Cancelling);
    overriding
+   function Is_Estimate (This : Mock_Planner) return Boolean
+   is (False);
+   overriding
    procedure Add_Corner
      (This          : Mock_Planner;
       Pos           : Position;
@@ -377,6 +380,28 @@ package body Prunt.Default_Modules.Motor_Drivers.Test is
       T.Assert (Process_Pending_Trace = "enable;", "M17 E must turn the extruder on");
    end Test_Motion_Turns_Motors_On;
 
+   procedure Test_Estimation_State_Round_Trip (T : in out Trendy_Test.Operation'Class);
+
+   procedure Test_Estimation_State_Round_Trip (T : in out Trendy_Test.Operation'Class) is
+      Live     : constant My_Modules.Module_Instance_Shared_Pointers.Ref := Create_Instance (E_Axis);
+      Estimate : constant My_Modules.Module_Instance_Shared_Pointers.Ref := Create_Instance (E_Axis);
+      Planner  : Mock_Planner;
+   begin
+      T.Register (Parallelize => False);
+      T.Assert (Prepare_Trace (Live) = "flush;", "the first live move must queue its motors to be turned on");
+      --  The enable has not run, so the live instance has only planned the extruder on.
+      declare
+         State : constant Estimation_State'Class :=
+           Estimation_State_Handler'Class (Live.Get.Element.all).Capture_Estimation_State;
+      begin
+         Estimation_State_Handler'Class (Estimate.Get.Element.all).Restore_Estimation_State (State, Planner);
+      end;
+      T.Assert
+        (Prepare_Trace (Estimate) = "",
+         "a restored instance must not turn on motors that the live instance has planned on");
+      T.Assert (Process_Pending_Trace = "enable;", "only the live instance queued an enable");
+   end Test_Estimation_State_Round_Trip;
+
    procedure Test_Pause_Motion_Uses_Current_State (T : in out Trendy_Test.Operation'Class);
 
    procedure Test_Pause_Motion_Uses_Current_State (T : in out Trendy_Test.Operation'Class) is
@@ -557,6 +582,7 @@ package body Prunt.Default_Modules.Motor_Drivers.Test is
          Test_Disabling_Positioning_Motor_Unhomes_Axis'Unrestricted_Access,
          Test_Enable_Follows_Queued_Disable'Unrestricted_Access,
          Test_Motion_Turns_Motors_On'Unrestricted_Access,
+         Test_Estimation_State_Round_Trip'Unrestricted_Access,
          Test_Pause_Motion_Uses_Current_State'Unrestricted_Access,
          Test_Cancel_Restores_Current_State'Unrestricted_Access,
          Test_Failed_Flush_Releases_Claim'Unrestricted_Access,
