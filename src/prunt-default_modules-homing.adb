@@ -317,6 +317,10 @@ package body Prunt.Default_Modules.Homing is
       pragma Unreferenced (This, Status_Emitter);
 
       Parsed_Config                       : constant User_Config := Config_Data_To_User_Config (Config_Data);
+      Config_Saving_Module_Instance_Ref   : constant My_Modules.Module_Instance_Shared_Pointers.Ref :=
+        Get_Other_Instance (Config_Saving_Module.Module_Instance'Tag);
+      Config_Saver                        : Config_Saving_Module.Config_Saver'Class renames
+        Config_Saving_Module.Config_Saver'Class (Config_Saving_Module_Instance_Ref.Get.Element.all);
       Input_Switches_Module_Instance_Ref  : constant My_Modules.Module_Instance_Shared_Pointers.Ref :=
         (if Input_Switches_Module.Input_Switch_Hardware'Length > 0
          then Get_Other_Instance (Input_Switches_Module.Module_Instance'Tag)
@@ -375,11 +379,14 @@ package body Prunt.Default_Modules.Homing is
       end if;
 
       return Result : Module_Instance do
+         Config_Saver.Register_For_Saving (Config_Data);
          Result.Initialize
            (Parsed_Config,
+            Config_Data,
             Input_Switches_Module_Instance_Ref,
             Kinematics_Module_Instance_Ref,
-            TMC2240_Drivers_Module_Instance_Ref);
+            TMC2240_Drivers_Module_Instance_Ref,
+            Linear_Delta_In => Kinematics_Config.Kind = Kinematics_Module.Linear_Delta_Kinematics);
 
          if Kinematics_Config.Kind = Kinematics_Module.Linear_Delta_Kinematics then
             declare
@@ -518,16 +525,19 @@ package body Prunt.Default_Modules.Homing is
                        (Parsed_Config.Homing.Axes (Axis).Motion.Fast_Maximum_Travel,
                         Parsed_Config.Homing.Axes (Axis).Motion.Fast_Approach_Velocity,
                         My_Config_Paths.Root.Homing.Axes (Axis).Motion.Fast_Maximum_Travel);
-                     Validate_Loop_Count
-                       (2.0 * Parsed_Config.Homing.Axes (Axis).Motion.Backoff_Distance,
-                        Parsed_Config.Homing.Axes (Axis).Motion.Slow_Approach_Velocity,
-                        My_Config_Paths.Root.Homing.Axes (Axis).Motion.Backoff_Distance);
-                     if 2.0 * Parsed_Config.Homing.Axes (Axis).Motion.Backoff_Distance
-                       < Parsed_Config.Homing.Axes (Axis).Motion.Maximum_Overtravel
-                     then
-                        Report_Config_Error
-                          (My_Config_Paths.Root.Homing.Axes (Axis).Motion.Backoff_Distance,
-                           "Twice the backoff distance must be at least the maximum overtravel.");
+                     --  Only the slow pass searches twice the backoff distance, and StallGuard homing makes none.
+                     if Uses_Slow_Approach (Method.Detector) then
+                        Validate_Loop_Count
+                          (2.0 * Parsed_Config.Homing.Axes (Axis).Motion.Backoff_Distance,
+                           Parsed_Config.Homing.Axes (Axis).Motion.Slow_Approach_Velocity,
+                           My_Config_Paths.Root.Homing.Axes (Axis).Motion.Backoff_Distance);
+                        if 2.0 * Parsed_Config.Homing.Axes (Axis).Motion.Backoff_Distance
+                          < Parsed_Config.Homing.Axes (Axis).Motion.Maximum_Overtravel
+                        then
+                           Report_Config_Error
+                             (My_Config_Paths.Root.Homing.Axes (Axis).Motion.Backoff_Distance,
+                              "Twice the backoff distance must be at least the maximum overtravel.");
+                        end if;
                      end if;
 
                      case Method.Detector.Kind is
@@ -682,14 +692,18 @@ package body Prunt.Default_Modules.Homing is
    protected body Module_Instance is
       procedure Initialize
         (Config_In                              : User_Config;
+         Config_Data_In                         : Prunt.Config.Config_Data;
          Input_Switches_Module_Instance_Ref_In  : My_Modules.Module_Instance_Shared_Pointers.Ref;
          Kinematics_Module_Instance_Ref_In      : My_Modules.Module_Instance_Shared_Pointers.Ref;
-         TMC2240_Drivers_Module_Instance_Ref_In : My_Modules.Module_Instance_Shared_Pointers.Ref) is
+         TMC2240_Drivers_Module_Instance_Ref_In : My_Modules.Module_Instance_Shared_Pointers.Ref;
+         Linear_Delta_In                        : Boolean) is
       begin
          Config := Config_In;
+         Config_Data := Config_Data_In;
          Input_Switches_Module_Instance_Ref := Input_Switches_Module_Instance_Ref_In;
          Kinematics_Module_Instance_Ref := Kinematics_Module_Instance_Ref_In;
          TMC2240_Drivers_Module_Instance_Ref := TMC2240_Drivers_Module_Instance_Ref_In;
+         Linear_Delta := Linear_Delta_In;
       end Initialize;
 
       procedure Start
@@ -795,6 +809,43 @@ package body Prunt.Default_Modules.Homing is
          return Config;
       end Get_Config;
 
+      function StallGuard_Threshold_Is_Overridden (Axis : Axis_Name) return Boolean is
+      begin
+         return Prunt.Config.Is_Overridden (Config_Data, StallGuard_Threshold_Path (Config, Linear_Delta, Axis).Path);
+      end StallGuard_Threshold_Is_Overridden;
+
+      procedure Set_StallGuard_Threshold (Axis : Axis_Name; Threshold : Integer) is
+         Path         : constant Prunt.Config.Config_Path := StallGuard_Threshold_Path (Config, Linear_Delta, Axis);
+         Changed_Data : Prunt.Config.Config_Data := Prunt.Config.Restrict_Writes (Config_Data, [Path.Path]);
+         Detector     : User_Config_Homing_Detector :=
+           Config.Homing.Axes (Axis).Homing_Method.Home_To_Detector.Detector;
+      begin
+         if Prunt.Config.Is_Overridden (Config_Data, Path.Path) then
+            raise Constraint_Error
+              with "The StallGuard threshold of " & Axis'Image & " is fixed by a configuration override.";
+         end if;
+
+         --  The range checks of the threshold components reject an out-of-range Threshold before anything changes.
+         case Detector.Kind is
+            when StallGuard2             =>
+               Detector.StallGuard2_Parameters.Threshold := User_Config_Integer (Threshold);
+
+            when StallGuard4             =>
+               Detector.StallGuard4_Parameters.Threshold := User_Config_Integer (Threshold);
+
+            when Disabled | Input_Switch =>
+               raise Program_Error with "StallGuard_Threshold_Path accepted a detector without a threshold.";
+         end case;
+
+         Config.Homing.Axes (Axis).Homing_Method.Home_To_Detector.Detector := Detector;
+
+         --  Changed_Data shares its store with Config_Data, so the write takes effect although this copy is never read
+         --  again.
+         pragma Warnings (Off, "*modified by call, but value might not be referenced");
+         User_Config_To_Config_Data (Changed_Data, Config);
+         pragma Warnings (On, "*modified by call, but value might not be referenced");
+      end Set_StallGuard_Threshold;
+
       function Switch_Is_Normally_Closed (Switch : Input_Switch_Name) return Boolean is
          Input_Switches_Instance : Input_Switches_Module.Module_Instance_Interface'Class renames
            Input_Switches_Module.Module_Instance_Interface'Class (Input_Switches_Module_Instance_Ref.Get.Element.all);
@@ -830,6 +881,122 @@ package body Prunt.Default_Modules.Homing is
 
    end Module_Instance;
 
+   function StallGuard_Threshold_Path
+     (Config : User_Config; Linear_Delta : Boolean; Axis : Axis_Name) return Prunt.Config.Config_Path
+   is
+      Method : User_Config_Homing_Method renames Config.Homing.Axes (Axis).Homing_Method;
+   begin
+      --  The axes' homing settings are not used on linear delta, so a threshold there would change nothing.
+      if Linear_Delta or else Axis = E_Axis or else Method.Kind /= Home_To_Detector then
+         raise Constraint_Error with Axis'Image & " does not home to a StallGuard detector.";
+      end if;
+
+      case Method.Home_To_Detector.Detector.Kind is
+         when StallGuard2             =>
+            return
+              My_Config_Paths.Root.Homing.Axes (Axis)
+                .Homing_Method
+                .Home_To_Detector
+                .Detector
+                .StallGuard2_Parameters
+                .Threshold;
+
+         when StallGuard4             =>
+            return
+              My_Config_Paths.Root.Homing.Axes (Axis)
+                .Homing_Method
+                .Home_To_Detector
+                .Detector
+                .StallGuard4_Parameters
+                .Threshold;
+
+         when Disabled | Input_Switch =>
+            raise Constraint_Error with Axis'Image & " does not home to a StallGuard detector.";
+      end case;
+   end StallGuard_Threshold_Path;
+
+   procedure Queue_Detector_Passes
+     (Planner              : Planner_Interface'Class;
+      Self_Ref             : My_Modules.Module_Instance_Shared_Pointers.Ref;
+      Axis                 : Axis_Name;
+      Method               : User_Config_Homing_To_Detector;
+      Motion               : User_Config_Homing_Motion;
+      Fast_Setup           : Loop_Move_Setup;
+      Slow_Setup           : Loop_Move_Setup;
+      Any_Initially_Active : Boolean)
+   is
+      Loop_Move_Planner : My_Modules.Loop_Move_Planner_Interface'Class renames
+        My_Modules.Loop_Move_Planner_Interface'Class (Planner);
+      Home_Position     : constant Position := [Planner.Get_Last_Position with delta Axis => Method.Home_Position];
+      Initial_Position  : constant Position := [Home_Position with delta Axis => 0.0 * mm];
+
+      function Towards_Detector (Distance : Length) return Length
+      is (if Method.Move_Towards_Negative_Infinity then -Distance else Distance);
+
+      procedure Approach
+        (Velocity : Prunt.Velocity; Setup : Loop_Move_Setup; Extra_Data : Extra_Block_Resetting_Data'Class);
+      --  Queue a pass towards the detector and resolve its stop at the home position.
+
+      procedure Back_Off (Origin : Position);
+      --  Queue a move to Backoff_Distance from Origin, away from the detector, and the check that it released every
+      --  detector.
+
+      procedure Approach
+        (Velocity : Prunt.Velocity; Setup : Loop_Move_Setup; Extra_Data : Extra_Block_Resetting_Data'Class) is
+      begin
+         Planner.Add_Corner
+           ([Planner.Get_Last_Position with delta
+               Axis => Planner.Get_Last_Position (Axis) + Towards_Detector (Motion.Maximum_Overtravel)],
+            Feedrate      => Velocity,
+            Require_Homed => False,
+            Ignore_Bounds => True);
+
+         declare
+            Tail_Offset : constant Position_Offset :=
+              Loop_Move_Planner.Flush_Loop_Move
+                (Stop_Conditions    => Setup.Stop_Conditions,
+                 Maximum_Loop_Count => Setup.Maximum_Loop_Count,
+                 Extra_Data         => Extra_Data);
+         begin
+            Planner.Resolve_Homing_Move (Home_Position + Tail_Offset);
+         end;
+      end Approach;
+
+      procedure Back_Off (Origin : Position) is
+      begin
+         Planner.Add_Corner
+           ([Origin with delta Axis => Origin (Axis) - Towards_Detector (Motion.Backoff_Distance)],
+            Feedrate      => Motion.Slow_Approach_Velocity,
+            Require_Homed => False,
+            Ignore_Bounds => True);
+         Planner.Flush
+           (Check_Released_Event'(Module_Instance_Ref => Self_Ref, Axis => Axis, Loop_Setup => Fast_Setup),
+            Live_Scales => False);
+      end Back_Off;
+   begin
+      Planner.Flush_And_Reset_Position
+        (New_Position  => Initial_Position,
+         Extra_Data    => Axis_Start_Event'(Module_Instance_Ref => Self_Ref, Axis => Axis),
+         Ignore_Bounds => True);
+
+      if Any_Initially_Active then
+         Back_Off (Initial_Position);
+      end if;
+
+      if not Uses_Slow_Approach (Method.Detector) then
+         Approach
+           (Motion.Fast_Approach_Velocity,
+            Fast_Setup,
+            Axis_Finish_Event'(Module_Instance_Ref => Self_Ref, Axis => Axis));
+         return;
+      end if;
+
+      Approach (Motion.Fast_Approach_Velocity, Fast_Setup, Axis_Loop_Move_Event'(null record));
+      Back_Off (Home_Position);
+      Approach
+        (Motion.Slow_Approach_Velocity, Slow_Setup, Axis_Finish_Event'(Module_Instance_Ref => Self_Ref, Axis => Axis));
+   end Queue_Detector_Passes;
+
    procedure Auto_Home
      (This     : Module_Instance;
       Self_Ref : My_Modules.Module_Instance_Shared_Pointers.Ref;
@@ -854,18 +1021,12 @@ package body Prunt.Default_Modules.Homing is
       Axis_States : array (Axis_Name) of Axis_Homing_State :=
         [for A in Axis_Name => (if Requested_Axes (A) or else not Planner.Axis_Is_Homed (A) then Pending else Done)];
 
-      function Directed_Length (Move_Towards_Negative_Infinity : Boolean; Distance : Length) return Length
-      is (if Move_Towards_Negative_Infinity then -Distance else Distance);
-
       function Flush_Configured_Loop_Move
         (Setup : Loop_Move_Setup; Extra_Data : Extra_Block_Resetting_Data'Class) return Position_Offset;
 
       function Flush_Configured_Motor_Loop_Move
         (Motor : Motor_Name; Setup : Loop_Move_Setup; Extra_Data : Extra_Block_Resetting_Data'Class)
          return Position_Offset;
-
-      procedure Flush_And_Resolve_Homing_Move
-        (Detector_Hit_Position : Position; Setup : Loop_Move_Setup; Extra_Data : Extra_Block_Resetting_Data'Class);
 
       function Flush_Configured_Loop_Move
         (Setup : Loop_Move_Setup; Extra_Data : Extra_Block_Resetting_Data'Class) return Position_Offset
@@ -882,14 +1043,6 @@ package body Prunt.Default_Modules.Homing is
              Stop_Condition     => Setup.Stop_Conditions (Motor),
              Maximum_Loop_Count => Setup.Maximum_Loop_Count,
              Extra_Data         => Extra_Data));
-
-      procedure Flush_And_Resolve_Homing_Move
-        (Detector_Hit_Position : Position; Setup : Loop_Move_Setup; Extra_Data : Extra_Block_Resetting_Data'Class)
-      is
-         Tail_Offset : constant Position_Offset := Flush_Configured_Loop_Move (Setup, Extra_Data);
-      begin
-         Planner.Resolve_Homing_Move (Detector_Hit_Position + Tail_Offset);
-      end Flush_And_Resolve_Homing_Move;
 
       procedure Abandon_Homing;
 
@@ -1066,10 +1219,10 @@ package body Prunt.Default_Modules.Homing is
                   Fast_Setup           : constant Loop_Move_Setup :=
                     Setup_For (Method.Detector, Motion.Fast_Maximum_Travel, Motion.Fast_Approach_Velocity);
                   Slow_Setup           : constant Loop_Move_Setup :=
-                    Setup_For (Method.Detector, 2.0 * Motion.Backoff_Distance, Motion.Slow_Approach_Velocity);
-                  Home_Position        : constant Position :=
-                    [Planner.Get_Last_Position with delta Axis => Method.Home_Position];
-                  Initial_Position     : constant Position := [Home_Position with delta Axis => 0.0 * mm];
+                    (if Uses_Slow_Approach (Method.Detector)
+                     then Setup_For (Method.Detector, 2.0 * Motion.Backoff_Distance, Motion.Slow_Approach_Velocity)
+                     else Fast_Setup);
+                  --  StallGuard homing makes no slow pass, so Initialize does not check the loop count of one.
                   Any_Initially_Active : Boolean := False;
                begin
                   --  As for delta homing, an estimate can not read the detectors, so it assumes that none is active
@@ -1085,58 +1238,15 @@ package body Prunt.Default_Modules.Homing is
                      end if;
                   end loop;
 
-                  Planner.Flush_And_Reset_Position
-                    (New_Position  => Initial_Position,
-                     Extra_Data    => Axis_Start_Event'(Module_Instance_Ref => Self_Ref, Axis => Axis),
-                     Ignore_Bounds => True);
-
-                  if Any_Initially_Active then
-                     Planner.Add_Corner
-                       ([Initial_Position with delta
-                           Axis => Directed_Length (Method.Move_Towards_Negative_Infinity, -Motion.Backoff_Distance)],
-                        Feedrate      => Motion.Slow_Approach_Velocity,
-                        Require_Homed => False,
-                        Ignore_Bounds => True);
-                     Planner.Flush
-                       (Check_Released_Event'
-                          (Module_Instance_Ref => Self_Ref, Axis => Axis, Loop_Setup => Fast_Setup),
-                        Live_Scales => False);
-                  end if;
-
-                  Planner.Add_Corner
-                    ([Planner.Get_Last_Position with delta
-                        Axis =>
-                          Planner.Get_Last_Position (Axis)
-                          + Directed_Length (Method.Move_Towards_Negative_Infinity, Motion.Maximum_Overtravel)],
-                     Feedrate      => Motion.Fast_Approach_Velocity,
-                     Require_Homed => False,
-                     Ignore_Bounds => True);
-
-                  Flush_And_Resolve_Homing_Move (Home_Position, Fast_Setup, Axis_Loop_Move_Event'(null record));
-
-                  Planner.Add_Corner
-                    ([Home_Position with delta
-                        Axis =>
-                          Method.Home_Position
-                          + Directed_Length (Method.Move_Towards_Negative_Infinity, -Motion.Backoff_Distance)],
-                     Feedrate      => Motion.Slow_Approach_Velocity,
-                     Require_Homed => False,
-                     Ignore_Bounds => True);
-                  Planner.Flush
-                    (Check_Released_Event'(Module_Instance_Ref => Self_Ref, Axis => Axis, Loop_Setup => Fast_Setup),
-                     Live_Scales => False);
-
-                  Planner.Add_Corner
-                    ([Planner.Get_Last_Position with delta
-                        Axis =>
-                          Planner.Get_Last_Position (Axis)
-                          + Directed_Length (Method.Move_Towards_Negative_Infinity, Motion.Maximum_Overtravel)],
-                     Feedrate      => Motion.Slow_Approach_Velocity,
-                     Require_Homed => False,
-                     Ignore_Bounds => True);
-
-                  Flush_And_Resolve_Homing_Move
-                    (Home_Position, Slow_Setup, Axis_Finish_Event'(Module_Instance_Ref => Self_Ref, Axis => Axis));
+                  Queue_Detector_Passes
+                    (Planner              => Planner,
+                     Self_Ref             => Self_Ref,
+                     Axis                 => Axis,
+                     Method               => Method,
+                     Motion               => Motion,
+                     Fast_Setup           => Fast_Setup,
+                     Slow_Setup           => Slow_Setup,
+                     Any_Initially_Active => Any_Initially_Active);
                end;
 
             when Disabled         =>

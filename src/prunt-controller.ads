@@ -389,7 +389,8 @@ private
            Motor_Drivers_Module => Motor_Drivers);
       package Homing is new
         My_Default_Modules.Homing
-          (Kinematics_Module      => Kinematics,
+          (Config_Saving_Module   => Config_Saving,
+           Kinematics_Module      => Kinematics,
            Input_Switches_Module  => Input_Switches,
            TMC2240_Drivers_Module => TMC2240_Drivers,
            Interpolation_Time     => Interpolation_Time);

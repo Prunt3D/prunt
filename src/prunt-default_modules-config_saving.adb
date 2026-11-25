@@ -117,10 +117,24 @@ package body Prunt.Default_Modules.Config_Saving is
       end Config_List;
    end Module_Instance;
 
+   procedure Queue_Save_All
+     (Instance_Ref : My_Modules.Module_Instance_Shared_Pointers.Ref; Planner : Planner_Interface'Class)
+   is
+      use type Ada.Tags.Tag;
+   begin
+      --  A membership test against Module_Instance is False here even for this module's own instance, so compare tags
+      --  as the controller does.
+      if Instance_Ref.Is_Null or else Instance_Ref.Get.Element'Tag /= Module_Instance'Tag then
+         raise Constraint_Error with "Queue_Save_All needs the configuration saving module's instance.";
+      end if;
+
+      Planner.Flush (Config_Save_Event'(Save_All => True, Module_Instance_Ref => Instance_Ref));
+   end Queue_Save_All;
+
    procedure Save_Settings
      (Self_Ref : My_Modules.Module_Instance_Shared_Pointers.Ref; Planner : Planner_Interface'Class) is
    begin
-      Planner.Flush (Config_Save_Event'(Save_All => True, Module_Instance_Ref => Self_Ref));
+      Queue_Save_All (Self_Ref, Planner);
    end Save_Settings;
 
    procedure Save_Settings

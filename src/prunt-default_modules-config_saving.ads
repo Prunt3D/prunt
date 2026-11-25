@@ -64,6 +64,12 @@ package Prunt.Default_Modules.Config_Saving is
       Command_Identifier : Gcode_Command_Identifier);
    --  Dispatch a G-code command.
 
+   procedure Queue_Save_All
+     (Instance_Ref : My_Modules.Module_Instance_Shared_Pointers.Ref; Planner : Planner_Interface'Class);
+   --  Queue the save that M500 queues: once the current block's motion stops, the settings of every module registered
+   --  for saving are written to the configuration file. Instance_Ref must refer to this module's instance. Other
+   --  modules use this to save without G-code.
+
 private
 
    function Return_False (Left, Right : Config.Config_Data with Unreferenced) return Boolean

@@ -22,6 +22,7 @@ pragma Extensions_Allowed (On);
 private with Ada.Containers.Vectors;
 with Ada.Tags;
 with Prunt.Config;
+with Prunt.Default_Modules.Config_Saving;
 with Prunt.Default_Modules.Input_Switches;
 with Prunt.Default_Modules.Kinematics;
 with Prunt.Default_Modules.TMC2240_Drivers;
@@ -30,6 +31,7 @@ with Prunt.Limited_Shared_Pointers;
 with Prunt.Module_Types; use Prunt.Module_Types;
 
 generic
+   with package Config_Saving_Module is new Default_Modules.Config_Saving (<>);
    with package Kinematics_Module is new Default_Modules.Kinematics (<>);
    with package Input_Switches_Module is new Default_Modules.Input_Switches (<>);
    with package TMC2240_Drivers_Module is new Default_Modules.TMC2240_Drivers (<>);
@@ -105,6 +107,19 @@ package Prunt.Default_Modules.Homing is
    is abstract;
    --  Return homing-driver parameters for Motor while homing Axis.
 
+   function StallGuard_Threshold_Is_Overridden (This : Module_Instance_Interface; Axis : Axis_Name) return Boolean
+   is abstract;
+   --  Return whether a configuration override fixes the StallGuard threshold of Axis's homing detector, so that
+   --  Set_StallGuard_Threshold cannot change it.
+
+   procedure Set_StallGuard_Threshold (This : in out Module_Instance_Interface; Axis : Axis_Name; Threshold : Integer)
+   is abstract;
+   --  Make Threshold the StallGuard threshold of Axis's homing detector from the next homing move on. The change is
+   --  kept until a restart unless M500 saves it. Only the threshold is written to the stored configuration, so a save
+   --  keeps values patched in elsewhere. Raises Constraint_Error unless Axis homes to a StallGuard2 or StallGuard4
+   --  detector and Threshold is in that detector's range, and when StallGuard_Threshold_Is_Overridden. On linear
+   --  delta, where G28 homes the towers together with their own detectors, no axis has a threshold to set.
+
    type Module_Instance (<>) is synchronized new My_Modules.Module_Instance and Module_Instance_Interface with private;
 
    overriding
@@ -177,6 +192,9 @@ private
       --  and restores the driver's normal settings after homing succeeds, fails, or is cancelled.
       --
       --  While homing, StealthChop2 is disabled and the selected motor's THIGH setting is ignored.
+      --
+      --  StallGuard homing uses a single approach at the fast approach velocity. There is no slow second approach,
+      --  because stalls are detected less reliably at low velocities and a second stall adds no precision.
 
       Motor : Motor_Name := First_StallGuard_Motor with
         Annotate =>
@@ -189,7 +207,7 @@ private
 
       Threshold : User_Config_Integer range -64 .. 63 := -64;
       --  StallGuard2 trigger threshold. Higher values make stall detection less sensitive. Start conservatively and
-      --  tune this value with the same current and velocity that will be used for homing.
+      --  tune this value with the homing current and the fast approach velocity.
 
       Enable_Filter : Boolean := False;
       --  Enable filtering. This can improve precision, but reduces the measurement frequency to once every four full
@@ -203,6 +221,9 @@ private
       --
       --  StealthChop2 must be enabled in the selected motor's driver settings. While homing, the driver stays in
       --  StealthChop2 at every velocity, regardless of that motor's TPWMTHRS and THIGH settings.
+      --
+      --  StallGuard homing uses a single approach at the fast approach velocity. There is no slow second approach,
+      --  because stalls are detected less reliably at low velocities and a second stall adds no precision.
 
       Motor : Motor_Name := First_StallGuard_Motor with
         Annotate =>
@@ -215,7 +236,7 @@ private
 
       Threshold : User_Config_Integer range 0 .. 255 := 255;
       --  StallGuard4 trigger threshold. Higher values make stall detection more sensitive. Start conservatively and
-      --  tune this value with the same current and velocity that will be used for homing.
+      --  tune this value with the homing current and the fast approach velocity.
 
       Enable_Filter : Boolean := False;
       --  Enable filtering. This can improve precision, but reduces the measurement frequency to once every four full
@@ -256,6 +277,9 @@ private
       --  Settings for homing sequences. The machine approaches quickly, executes a bounded tail when a detector stops
       --  the move, backs off far enough to release every detector, and approaches again at the slower velocity. During
       --  delta homing all three towers approach simultaneously and each motor monitors its configured detector.
+      --
+      --  An axis that homes to a StallGuard detector stops after the fast approach. It does not back off and approach
+      --  again.
 
       Fast_Approach_Velocity : Velocity range 0.000_001 * mm / s .. 1.0E100 * mm / s := 50.0 * mm / s;
       --  Requested velocity for the first detector approach. Normal kinematic limits still apply, so the actual
@@ -263,7 +287,8 @@ private
 
       Slow_Approach_Velocity : Velocity range 0.000_001 * mm / s .. 1.0E100 * mm / s := 5.0 * mm / s;
       --  Requested velocity for the second, more precise detector approach and for backoff and post-home moves.
-      --  Normal kinematic limits still apply.
+      --  Normal kinematic limits still apply. StallGuard detectors have no second approach, so for them this is only
+      --  the backoff and post-home velocity.
 
       Maximum_Overtravel : Length range 0.000_001 * mm .. 1.0E100 * mm := 1.0 * mm;
       --  Maximum distance the machine may continue towards the endstop after it triggers. Set this no greater than the
@@ -272,7 +297,8 @@ private
 
       Backoff_Distance : Length range 0.000_001 * mm .. 1.0E100 * mm := 2.0 * mm;
       --  Distance moved away from the detector after the fast pass and, when necessary, before the fast pass. Every
-      --  detector must be inactive at the end of this move or homing fails.
+      --  detector must be inactive at the end of this move or homing fails. StallGuard detectors back off only before
+      --  the fast pass, when the detector is already active.
 
       Fast_Maximum_Travel : Length range 0.000_001 * mm .. 1.0E100 * mm := 400.0 * mm;
       --  Maximum physical travel allowed while searching for a detector during the fast pass. Homing fails if any
@@ -612,6 +638,30 @@ private
    function Describe_Block_End (This : Homing_Abort_Event with Unreferenced) return Block_End_Description
    is ((Reason => "Homing", others => <>));
 
+   function StallGuard_Threshold_Path
+     (Config : User_Config; Linear_Delta : Boolean; Axis : Axis_Name) return Prunt.Config.Config_Path;
+   --  Return the configuration path of the StallGuard threshold of Axis's homing detector. Raises Constraint_Error
+   --  unless Axis homes to a StallGuard2 or StallGuard4 detector, which no axis does when Linear_Delta.
+
+   function Uses_Slow_Approach (Detector : User_Config_Homing_Detector) return Boolean
+   is (Detector.Kind not in StallGuard2 | StallGuard4);
+   --  Return whether Home_To_Detector homing with Detector backs off after the fast pass and approaches again at the
+   --  slow velocity.
+
+   procedure Queue_Detector_Passes
+     (Planner              : Planner_Interface'Class;
+      Self_Ref             : My_Modules.Module_Instance_Shared_Pointers.Ref;
+      Axis                 : Axis_Name;
+      Method               : User_Config_Homing_To_Detector;
+      Motion               : User_Config_Homing_Motion;
+      Fast_Setup           : Loop_Move_Setup;
+      Slow_Setup           : Loop_Move_Setup;
+      Any_Initially_Active : Boolean);
+   --  Queue the detector passes of Home_To_Detector homing for Axis: the position reset that starts them, a backoff
+   --  when Any_Initially_Active, the fast pass and, when Uses_Slow_Approach, the backoff, release check and slow pass.
+   --  Only the slow pass uses Slow_Setup. The last pass carries Axis_Finish_Event. Planner must also implement
+   --  My_Modules.Loop_Move_Planner_Interface.
+
    procedure Auto_Home
      (This     : Module_Instance;
       Self_Ref : My_Modules.Module_Instance_Shared_Pointers.Ref;
@@ -633,9 +683,11 @@ private
    protected type Module_Instance is new My_Modules.Module_Instance and Module_Instance_Interface with
       procedure Initialize
         (Config_In                              : User_Config;
+         Config_Data_In                         : Prunt.Config.Config_Data;
          Input_Switches_Module_Instance_Ref_In  : My_Modules.Module_Instance_Shared_Pointers.Ref;
          Kinematics_Module_Instance_Ref_In      : My_Modules.Module_Instance_Shared_Pointers.Ref;
-         TMC2240_Drivers_Module_Instance_Ref_In : My_Modules.Module_Instance_Shared_Pointers.Ref);
+         TMC2240_Drivers_Module_Instance_Ref_In : My_Modules.Module_Instance_Shared_Pointers.Ref;
+         Linear_Delta_In                        : Boolean);
 
       overriding
       procedure Start
@@ -647,13 +699,20 @@ private
       overriding
       function Get_Homing_Parameters (Axis : Axis_Name; Motor : Motor_Name) return Axis_Homing_Parameters;
 
+      overriding
+      function StallGuard_Threshold_Is_Overridden (Axis : Axis_Name) return Boolean;
+
+      overriding
+      procedure Set_StallGuard_Threshold (Axis : Axis_Name; Threshold : Integer);
+
       procedure Notify_Homing_Axis_Start (Axis : Axis_Name);
 
       procedure Notify_Homing_Axis_Finish (Axis : Axis_Name);
 
       function Get_Config return User_Config;
-      --  This is fine to use directly in g-code processors as we do not provide any way to change it post-startup in
-      --  this module.
+      --  Return the configuration. Only Set_StallGuard_Threshold changes it after startup. G28 takes one copy when it
+      --  starts, but configures the StallGuard driver of each axis with the threshold of the moment that the axis
+      --  starts homing on the hardware, so a new threshold applies from the next homing move on.
 
       function Switch_Is_Normally_Closed (Switch : Input_Switch_Name) return Boolean;
       function Switch_Is_Enabled (Switch : Input_Switch_Name) return Boolean;
@@ -664,10 +723,13 @@ private
    private
 
       Config                              : User_Config;
+      Config_Data                         : Prunt.Config.Config_Data;
       Subscribers                         : Homing_Subscriber_Vectors.Vector;
       Input_Switches_Module_Instance_Ref  : My_Modules.Module_Instance_Shared_Pointers.Ref;
       Kinematics_Module_Instance_Ref      : My_Modules.Module_Instance_Shared_Pointers.Ref;
       TMC2240_Drivers_Module_Instance_Ref : My_Modules.Module_Instance_Shared_Pointers.Ref;
+      Linear_Delta                        : Boolean := False;
+      --  Whether the kinematics are linear delta, so that G28 homes the towers instead of single axes.
    end Module_Instance;
 
 end Prunt.Default_Modules.Homing;

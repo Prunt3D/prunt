@@ -37,6 +37,7 @@ with Prunt.Default_Modules.Input_Switches.Test;
 with Prunt.Default_Modules.Heaters;
 with Prunt.Default_Modules.Heaters.Test;
 with Prunt.Default_Modules.Input_Shapers;
+with Prunt.Default_Modules.Homing.Test;
 with Prunt.Default_Modules.Homing.No_Input_Switches_Test;
 with Prunt.Default_Modules.Input_Shapers.Test;
 with Prunt.Default_Modules.Internal_Status_Reporter;
@@ -437,6 +438,14 @@ procedure Tests is
        (Input_Switch_Hardware =>
           [others => (Visible_To_User => True, Get_State => Get_Fault_Injected_Switch_State'Unrestricted_Access)]);
    package Input_Switches_Module_Test is new Fault_Injected_Input_Switches.Test (Input_Switch_Reads);
+   package Homing_Module is new
+     Machine_Idle_Timeout_Test_Default_Modules.Homing
+       (Config_Saving_Module   => Machine_Idle_Timeout_Test_Config_Saving,
+        Kinematics_Module      => Excessive_Extrusion_Kinematics,
+        Input_Switches_Module  => Fault_Injected_Input_Switches,
+        TMC2240_Drivers_Module => TMC2240_Test_Drivers,
+        Interpolation_Time     => 0.000_1 * Prunt.s);
+   package Homing_Test is new Homing_Module.Test;
 
    type No_Input_Switch_Name is range 1 .. 0;
    --  Hardware without input switches, such as a board with only basic motor drivers.
@@ -540,6 +549,7 @@ begin
    Trendy_Test.Register (Thermistors_Module_Test.All_Tests);
    Trendy_Test.Register (Tachometers_Module_Test.All_Tests);
    Trendy_Test.Register (Input_Switches_Module_Test.All_Tests);
+   Trendy_Test.Register (Homing_Test.All_Tests);
    Trendy_Test.Register (No_Input_Switch_Homing_Test.All_Tests);
    Trendy_Test.Register (Moving_Averages_Float_Test.All_Tests);
    Trendy_Test.Register (Moving_Averages_Long_Float_Test.All_Tests);
