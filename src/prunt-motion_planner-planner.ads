@@ -185,7 +185,7 @@ generic
    --  The minimum geometric corner angle for which a rounded transition may be generated. Sharper corners become hard
    --  stops. Corner angles are between 0° and 180°, with 180° denoting a straight passthrough.
 
-   Input_Queue_Length : Ada.Containers.Count_Type := 1_000;
+   Input_Queue_Length : Ada.Containers.Count_Type := Default_Planner_Input_Queue_Length;
    --  The maximum number of corners that can be enqueued before the enqueue procedure begins to block. This queue acts
    --  as a buffer while the planner is processing another block or waiting for a block to be consumed, when a block is
    --  not being processed or waiting to be consumed commands are rapidly transferred out of the queue. This impacts
@@ -232,8 +232,8 @@ package Prunt.Motion_Planner.Planner is
    subtype Finishing_Corners_Index is Corners_Index range 2 .. Corners_Index'Last;
 
    Block_Capacity : constant Positive;
-   --  Number of slots in each planner's ring. Configure this by changing the private Block_Index modulus;
-   --  storage, queue limits and wraparound all derive from that type.
+   --  Number of slots in each planner's ring. Configure this with Motion_Planner.Planner_Block_Capacity, the modulus
+   --  of the private Block_Index type, from which storage, queue limits and wraparound all derive.
 
    type Execution_Block_Kind is (Motion_Block_Kind, Extra_Data_Overflow_Block_Kind);
 
@@ -463,7 +463,7 @@ private
    type Execution_Block (N_Corners : Corners_Index := 1);
    type Execution_Block_Access is access constant Execution_Block with Storage_Size => 0;
 
-   type Block_Index is mod 5;
+   type Block_Index is mod Planner_Block_Capacity;
    Block_Capacity : constant Positive := Block_Index'Modulus;
    subtype Block_Count is Natural range 0 .. Block_Capacity;
 

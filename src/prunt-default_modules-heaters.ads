@@ -209,7 +209,8 @@ private
             Minimum_Temperature : Temperature range 0.0 * celsius .. 1.0E100 * celsius := 170.0 * celsius;
             --  Lowest measured temperature at which the extruder is allowed to move (typically `170 °C` for PLA/PETG).
             --  Commands that try to move E below this temperature raise an error; during a pause park, E simply stays
-            --  in place instead of faulting.
+            --  in place instead of faulting, and resuming from a park that moved E waits, still parked, until this
+            --  temperature is reached.
       end case;
    end record
    with Annotate => (Prunt_Config, User_Config);

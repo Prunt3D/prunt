@@ -28,19 +28,27 @@ package body Prunt.Default_Modules.Motion.Test is
 
    type Command_Lines is array (Positive range <>) of Virtual_String;
 
+   procedure Test_E_Multiplier_Changes_Keep_Logical_E (T : in out Trendy_Test.Operation'Class);
    procedure Test_E_Rebasing (T : in out Trendy_Test.Operation'Class);
    procedure Test_Estimation_State_Round_Trip (T : in out Trendy_Test.Operation'Class);
    procedure Test_Excessive_Extrusion_Arcs (T : in out Trendy_Test.Operation'Class);
    procedure Test_Excessive_Extrusion_Defaults_And_Limits (T : in out Trendy_Test.Operation'Class);
    procedure Test_Excessive_Extrusion_Linear_Moves (T : in out Trendy_Test.Operation'Class);
    procedure Test_Excessive_Extrusion_Recovery_And_Pause (T : in out Trendy_Test.Operation'Class);
+   procedure Test_Feedrate_Changes_Queue_Apart (T : in out Trendy_Test.Operation'Class);
+   procedure Test_G92_Offset_Keeps_Omitted_Axes (T : in out Trendy_Test.Operation'Class);
    procedure Test_Near_Tolerance_Arc_Bounds (T : in out Trendy_Test.Operation'Class);
    procedure Test_Park_Position_Keeps_Unhomed_Axes (T : in out Trendy_Test.Operation'Class);
+   procedure Test_Park_Return_Extrusion_Wait (T : in out Trendy_Test.Operation'Class);
    procedure Test_Pause_Park_Moves_Ready_Groups (T : in out Trendy_Test.Operation'Class);
+   procedure Test_Rejected_Moves_Keep_E_Offset (T : in out Trendy_Test.Operation'Class);
+   procedure Test_Rejected_Retraction_Settings (T : in out Trendy_Test.Operation'Class);
    procedure Test_Replace_G0_With_G1 (T : in out Trendy_Test.Operation'Class);
    procedure Test_Retract_Checks_Homing (T : in out Trendy_Test.Operation'Class);
    procedure Test_Saved_Position_Restores_Logical_E (T : in out Trendy_Test.Operation'Class);
    procedure Test_Saved_Position_Z_Hop (T : in out Trendy_Test.Operation'Class);
+   procedure Test_Scaled_Extrusion_Queues_No_State (T : in out Trendy_Test.Operation'Class);
+   procedure Test_Unhomed_Moves_Keep_State (T : in out Trendy_Test.Operation'Class);
    procedure Test_Volumetric_Arcs_And_Guards (T : in out Trendy_Test.Operation'Class);
    procedure Test_Volumetric_Inch_Units_And_Retract (T : in out Trendy_Test.Operation'Class);
    procedure Test_Volumetric_Linear_Moves (T : in out Trendy_Test.Operation'Class);
@@ -67,7 +75,13 @@ package body Prunt.Default_Modules.Motion.Test is
       --  The resets queued straight after a move, which share its corner.
       Largest_E        : Length := 0.0 * mm;
       --  The largest E coordinate magnitude of any queued corner.
+      Swept            : Dimensionless := 0.0;
+      --  The total angle that the queued helices sweep, classified as the planner classifies them.
       Homed            : Axis_Flags := [others => True];
+      Extrusion_Waits  : Natural := 0;
+      --  The park return extrusion waits flushed.
+      Corners_At_Wait  : Planner_Corner_ID := 0;
+      --  The number of corners queued when the last of them was flushed.
    end record;
 
    type Mock_Planner is new Planner_Interface with record
@@ -200,9 +214,22 @@ package body Prunt.Default_Modules.Motion.Test is
       Dwell_After   : Time := 0.0 * s;
       Require_Homed : Boolean := True)
    is
-      pragma Unreferenced (Center, Clockwise);
+      Arc : constant Motion_Planner.Helix_Arc :=
+        Motion_Planner.Executed_Helix_Arc (This.Data.Pos, Pos, Center, Clockwise);
    begin
+      --  As in the controller, since a full circle moves X and Y without changing them.
+      if Require_Homed then
+         for Axis in Axis_Name when Axis in X_Axis | Y_Axis loop
+            if not This.Data.Homed (Axis) then
+               raise Gcode_Bad_Inputs_Error with "Axis " & Axis'Image & " must be homed before moving.";
+            end if;
+         end loop;
+      end if;
+
       This.Data.Helices := @ + 1;
+      if Arc.Is_Arc then
+         This.Data.Swept := @ + abs Arc.Theta_Delta;
+      end if;
       This.Add_Corner (Pos, Feedrate, Dwell_After, Require_Homed);
    end Add_Helix;
 
@@ -224,6 +251,37 @@ package body Prunt.Default_Modules.Motion.Test is
    overriding
    function Extrusion_Is_Allowed (This : Mock_Pause_Context) return Boolean
    is (This.Extrusion_Allowed);
+
+   type Mock_Block_End_Data is record
+      Denied_Checks : Natural := 0;
+      --  The number of extrusion permission checks that deny extrusion before the checks allow it.
+      Checks        : Natural := 0;
+      Cancelling    : Boolean := False;
+      Logs          : Natural := 0;
+   end record;
+
+   type Mock_Block_End_Context is new Block_End_Context with record
+      Data : access Mock_Block_End_Data;
+   end record;
+
+   overriding
+   function Get_Last_Command_Index (This : Mock_Block_End_Context) return Command_Index
+   is (0);
+   overriding
+   procedure Wait_For_Idle (This : Mock_Block_End_Context) is null;
+   overriding
+   procedure Catch_Up_Planner_State (This : Mock_Block_End_Context) is null;
+   overriding
+   procedure Prepare_Config_For_Save (This : Mock_Block_End_Context) is null;
+   overriding
+   procedure Log (This : Mock_Block_End_Context; Message : Virtual_String);
+   overriding
+   procedure Log_If_Interactive (This : Mock_Block_End_Context; Message : Virtual_String) is null;
+   overriding
+   function Cancellation_Is_Active (This : Mock_Block_End_Context) return Boolean
+   is (This.Data.Cancelling);
+   overriding
+   function Extrusion_Is_Allowed (This : Mock_Block_End_Context) return Boolean;
 
    function Create_Instance
      (Settings      : User_Config;
@@ -267,6 +325,13 @@ package body Prunt.Default_Modules.Motion.Test is
    end Dispatch_Command;
 
    overriding
+   function Extrusion_Is_Allowed (This : Mock_Block_End_Context) return Boolean is
+   begin
+      This.Data.Checks := @ + 1;
+      return This.Data.Checks > This.Data.Denied_Checks;
+   end Extrusion_Is_Allowed;
+
+   overriding
    procedure Flush
      (This        : Mock_Planner;
       Extra_Data  : Extra_Block_Resetting_Data'Class := Extra_Block_Resetting_Data'(null record);
@@ -275,6 +340,9 @@ package body Prunt.Default_Modules.Motion.Test is
    begin
       if Extra_Data in Motion_Report_Event then
          This.Data.Report := Motion_Report_Event (Extra_Data).Message;
+      elsif Extra_Data in Park_Return_Extrusion_Wait_Event then
+         This.Data.Extrusion_Waits := @ + 1;
+         This.Data.Corners_At_Wait := This.Data.Count;
       end if;
       This.Data.Starts_From_Stop := True;
    end Flush;
@@ -307,6 +375,55 @@ package body Prunt.Default_Modules.Motion.Test is
          return Ada.Strings.Fixed.Index (Ada.Exceptions.Exception_Message (Error), "Excessive extrusion") /= 0;
    end Linear_Rejected;
 
+   overriding
+   procedure Log (This : Mock_Block_End_Context; Message : Virtual_String) is
+      pragma Unreferenced (Message);
+   begin
+      This.Data.Logs := @ + 1;
+   end Log;
+
+   procedure Test_E_Multiplier_Changes_Keep_Logical_E (T : in out Trendy_Test.Operation'Class) is
+      Device   : constant Module := (My_Modules.Module with null record);
+      Status   : constant Status_Manager.Status_Data_Collection :=
+        Status_Manager.Build_Collection (["Motion" => Device.Status_Schema]);
+      Settings : User_Config;
+      Data     : aliased Mock_Planner_Data;
+      Planner  : constant Mock_Planner := (Data => Data'Unchecked_Access);
+      Instance : constant My_Modules.Module_Instance_Shared_Pointers.Ref :=
+        Create_Instance (Settings, Status.Get_Emitter ("Motion"));
+
+      function E_G92_Offset_Status return Dimensionless
+      is (Prunt.JSON.Read (Status.JSON_Data).Get ("Motion").Get ("G92 offset").Get ("E_AXIS").Get);
+   begin
+      T.Register;
+      Dispatch_Command (Instance, Planner, "G1 E10 F600");
+      T.Assert (Data.Pos (E_Axis) = 10.0 * mm);
+
+      --  At this flow the physical E divided by E_Multiplier is about 1.0E19 mm, which adding a logical E of 10 mm to
+      --  does not change. Changing the flow back without a move in between still gives logical E 10 exactly, so an
+      --  absolute E10 does not move the extruder.
+      Dispatch_Command (Instance, Planner, "M221 S0.0000000000000001");
+      Dispatch_Command (Instance, Planner, "M221 S100");
+      Dispatch_Command (Instance, Planner, "G1 E10");
+      T.Assert (Data.Pos (E_Axis) = 10.0 * mm, "two flow changes without a move keep the logical E exactly");
+      Dispatch_Command (Instance, Planner, "G1 E11");
+      T.Assert (Data.Pos (E_Axis) = 11.0 * mm, "a move after the flow changes extrudes from the kept logical E");
+
+      --  A filament diameter this large makes the volumetric E_Multiplier as small.
+      Dispatch_Command (Instance, Planner, "M200 D10000000000");
+      Dispatch_Command (Instance, Planner, "M200 S0");
+      Dispatch_Command (Instance, Planner, "G1 E11");
+      T.Assert (Data.Pos (E_Axis) = 11.0 * mm, "two volumetric changes without a move keep the logical E exactly");
+
+      --  The status reports the logical E at physical E zero as the E G92 offset.
+      Dispatch_Command (Instance, Planner, "G92 E5");
+      T.Assert (E_G92_Offset_Status = -6.0, "the E G92 offset status is the logical E at physical E zero");
+      Dispatch_Command (Instance, Planner, "M221 S50");
+      T.Assert (E_G92_Offset_Status = -17.0, "the E G92 offset status follows the flow scale");
+      Dispatch_Command (Instance, Planner, "G1 E6");
+      T.Assert (Data.Pos (E_Axis) = 11.5 * mm, "the flow scale applies from the logical E set by G92");
+   end Test_E_Multiplier_Changes_Keep_Logical_E;
+
    procedure Test_E_Rebasing (T : in out Trendy_Test.Operation'Class) is
       Device   : constant Module := (My_Modules.Module with null record);
       Status   : constant Status_Manager.Status_Data_Collection :=
@@ -321,6 +438,9 @@ package body Prunt.Default_Modules.Motion.Test is
       procedure Run (Line : String);
 
       function Rejected (Line : String) return Boolean;
+
+      procedure Tiny_Arc (X, Y, J : Dimensionless);
+      --  Queue a clockwise arc to X and Y about the centre J from the start, extruding 1000 m.
 
       function Near (Left, Right : Length) return Boolean
       is (abs (Left - Right) <= 1.0E-6 * mm);
@@ -344,6 +464,23 @@ package body Prunt.Default_Modules.Motion.Test is
          when Gcode_Bad_Inputs_Error =>
             return True;
       end Rejected;
+
+      procedure Tiny_Arc (X, Y, J : Dimensionless) is
+      begin
+         --  Queued without parsing so that X can be given to the last bit.
+         Module_Instance (Instance.Get.Element.all).Execute_Arc_Move
+           (Planner,
+            (True, X),
+            (True, Y),
+            (Present => False),
+            (True, 1_000_000.0),
+            (True, 600.0),
+            Clockwise   => True,
+            Offset_Form => True,
+            I           => (Present => False),
+            J           => (True, J),
+            R           => 0.0);
+      end Tiny_Arc;
    begin
       T.Register;
 
@@ -405,8 +542,27 @@ package body Prunt.Default_Modules.Motion.Test is
       T.Assert (Near (Data.Pos (X_Axis), 10.0 * mm) and then Near (Data.Pos (Y_Axis), 0.0 * mm));
       T.Assert (Near (Data.Pos (E_Axis), 400_000.0 * mm));
 
-      --  The longest split move makes room for a snapshot before every piece as well as for its feedrate change and
-      --  final state. An empty pending state queue holds all of them, even while none of the move's corners have
+      --  Each piece of a split arc is classified again from its endpoints, so a piece end must not round onto or past
+      --  either end of the piece, or the planner sweeps nearly a whole revolution for that piece. Rotating the start
+      --  about the centre keeps a sweep this tiny in order.
+      Start ([Y_Axis => 1.0 * mm, others => 0.0 * mm], Starts_From_Stop => False);
+      Run ("M83");
+      Tiny_Arc (X => 1.0E-18, Y => 1.0, J => -1.0);
+      T.Assert (Data.Helices = 2 and then Data.Resets = 1, "a tiny arc changing E a lot is split into two arcs");
+      T.Assert (Data.Swept < 1.0E-15, "the pieces of a tiny arc sweep only the arc");
+      T.Assert (Data.Pos (X_Axis) = 1.0E-18 * mm and then Data.Pos (Y_Axis) = 1.0 * mm);
+
+      --  Here the end of the first piece rounds onto the start, as half of one unit in the last place of X ties to it.
+      --  The arc is split as its chord instead of as a full circle followed by the arc.
+      Start ([X_Axis => 100.0 * mm, Y_Axis => 101.0 * mm, others => 0.0 * mm], Starts_From_Stop => False);
+      Run ("M83");
+      Tiny_Arc (X => 100.0 + 2.0**(-46), Y => 101.0, J => -1.0);
+      T.Assert (Data.Count = 2 and then Data.Helices = 0, "an arc whose pieces collapse is split as its chord");
+      T.Assert (Data.Pos (X_Axis) = (100.0 + 2.0**(-46)) * mm and then Data.Pos (Y_Axis) = 101.0 * mm);
+      T.Assert (Near (Data.Pos (E_Axis), 500_000.0 * mm));
+
+      --  The longest split move makes room for a snapshot before every piece, and for its feedrate change in the
+      --  pending feedrate queue. Empty pending queues hold all of them, even while none of the move's corners have
       --  executed, so the move is never rejected forever.
       Start ([E_Axis => 1.0 * mm, others => 0.0 * mm], Starts_From_Stop => False);
       Data.Executed := 0;
@@ -784,6 +940,186 @@ package body Prunt.Default_Modules.Motion.Test is
       end loop;
    end Test_Excessive_Extrusion_Recovery_And_Pause;
 
+   procedure Test_Feedrate_Changes_Queue_Apart (T : in out Trendy_Test.Operation'Class) is
+      Device   : constant Module := (My_Modules.Module with null record);
+      Status   : constant Status_Manager.Status_Data_Collection :=
+        Status_Manager.Build_Collection (["Motion" => Device.Status_Schema]);
+      Settings : User_Config;
+      Data     : aliased Mock_Planner_Data;
+      Planner  : constant Mock_Planner := (Data => Data'Unchecked_Access);
+      Instance : My_Modules.Module_Instance_Shared_Pointers.Ref :=
+        Create_Instance (Settings, Status.Get_Emitter ("Motion"));
+      Moves    : constant Positive := Positive (Pending_Feedrate_Queue_Length);
+      Rejected : Boolean := False;
+
+      function Image (Value : Integer) return String
+      is (Ada.Strings.Fixed.Trim (Value'Image, Ada.Strings.Both));
+
+      procedure Run (Line : String);
+
+      function Committed (Name : Virtual_String) return Dimensionless;
+      --  Return the committed value of a Feedrate status field.
+
+      procedure Run (Line : String) is
+      begin
+         Dispatch_Command (Instance, Planner, +Line);
+      end Run;
+
+      function Committed (Name : Virtual_String) return Dimensionless is
+         Feedrate : constant Prunt.JSON.JSON_Value :=
+           Prunt.JSON.Read (Status.JSON_Data).Get ("Motion").Get ("Feedrate");
+      begin
+         return Feedrate.Get (Name).Get;
+      end Committed;
+   begin
+      T.Register;
+
+      --  Nothing executes, so every change stays pending. Moves that each change the feedrate do not use the pending
+      --  state queue, so more of them than it holds are accepted. The first is committed at once, as no corner is
+      --  queued before it.
+      T.Assert (Moves > Pending_State_Queue_Capacity + 1);
+      Data.Executed := 0;
+      for Move in 1 .. Moves loop
+         Run ("G1 X" & Image (Move) & " F" & Image (600 + 60 * Move));
+      end loop;
+      T.Assert (Data.Count = Planner_Corner_ID (Moves), "feedrate changes never fill the pending state queue");
+      T.Assert (Data.Feedrate = Dimensionless (10 + Moves) * mm / s, "the last move uses the last feedrate");
+
+      --  Feedrate changes at the same corner share an entry, so any number of them fit.
+      for Line in 1 .. 3 * Moves loop
+         Run ("G1 F" & Image (6000 + Line));
+      end loop;
+
+      --  A change at the last queued corner fits in the full queue, but a change at a later corner waits until the
+      --  planner executes the corners of older changes.
+      Run ("G1 X" & Image (Moves + 1) & " F9000");
+      begin
+         Run ("G1 X" & Image (Moves + 2) & " F9060");
+      exception
+         when Gcode_Temporarily_Rejected_Error =>
+            Rejected := True;
+      end;
+      T.Assert
+        (Rejected and then Data.Count = Planner_Corner_ID (Moves + 1),
+         "a feedrate change is rejected while the pending feedrate queue is full");
+      Data.Executed := Planner_Corner_ID (Moves / 2);
+      Run ("G1 X" & Image (Moves + 2) & " F9060");
+      T.Assert
+        (Data.Count = Planner_Corner_ID (Moves + 2) and then Data.Feedrate = 151.0 * mm / s,
+         "executing corners makes room for later feedrate changes");
+
+      --  A state snapshot and a feedrate change at the same corner both apply when it executes, and a cancellation
+      --  restores the feedrate of the corner the machine stopped at.
+      Data := (Executed => 0, others => <>);
+      Instance := Create_Instance (Settings, Status.Get_Emitter ("Motion"));
+      Run ("G1 X1 F600");
+      Run ("G1 X2 F1200");
+      Run ("M220 S50");
+      Run ("G1 X3 F1800");
+      Run ("G1 X4 F2400");
+      Module_Instance (Instance.Get.Element.all).Catch_Up_Planner_State (1);
+      T.Assert (Committed ("Stored feedrate") = 20.0 and then Committed ("Feedrate scale") = 1.0);
+      Module_Instance (Instance.Get.Element.all).Catch_Up_Planner_State (2);
+      T.Assert
+        (Committed ("Stored feedrate") = 30.0 and then Committed ("Feedrate scale") = 0.5,
+         "committing a state snapshot keeps the feedrate changed at its corner");
+      Module_Instance (Instance.Get.Element.all).Handle_Cancel (2, 4, Data.Pos);
+      Run ("G1 X5");
+      T.Assert (Data.Feedrate = 15.0 * mm / s, "a cancellation restores the committed feedrate and scale");
+   end Test_Feedrate_Changes_Queue_Apart;
+
+   procedure Test_G92_Offset_Keeps_Omitted_Axes (T : in out Trendy_Test.Operation'Class) is
+      Device   : constant Module := (My_Modules.Module with null record);
+      Status   : constant Status_Manager.Status_Data_Collection :=
+        Status_Manager.Build_Collection (["Motion" => Device.Status_Schema]);
+      Settings : User_Config;
+      Data     : aliased Mock_Planner_Data;
+      Planner  : constant Mock_Planner := (Data => Data'Unchecked_Access);
+      Instance : My_Modules.Module_Instance_Shared_Pointers.Ref;
+      --  From 0.1 mm, G92 0.4 gives an offset G for which (0.1 + G) - G is not 0.1 in Long_Float.
+      Start    : constant Position := [E_Axis => 0.0 * mm, others => 0.1 * mm];
+
+      procedure Reset (G92 : Virtual_String := "G92 X0.4 Y0.4 Z0.4");
+      --  Starts each check from Start, since a check that moves to (P + G) - G can leave the axis at a value that
+      --  rounds back to itself.
+
+      function Rejected (Line : Virtual_String) return Boolean;
+
+      procedure Reset (G92 : Virtual_String := "G92 X0.4 Y0.4 Z0.4") is
+      begin
+         Data := (Pos => Start, others => <>);
+         Instance := Create_Instance (Settings, Status.Get_Emitter ("Motion"));
+         Dispatch_Command (Instance, Planner, G92);
+      end Reset;
+
+      function Rejected (Line : Virtual_String) return Boolean is
+      begin
+         Dispatch_Command (Instance, Planner, Line);
+         return False;
+      exception
+         when Gcode_Bad_Inputs_Error =>
+            return True;
+      end Rejected;
+   begin
+      T.Register;
+      Settings.Excessive_Extrusion_Prevention :=
+        (Extrusion_Only        => (Kind => Enabled, Maximum_Length => 5.0 * mm),
+         Extrusion_To_XY_Ratio => (Kind => Enabled, Maximum_Ratio => 0.25));
+      Reset;
+      T.Assert (not Rejected ("G1 E2"), "an E-only move is not checked against the XY ratio");
+      T.Assert (Data.Pos = [Start with delta E_Axis => 2.0 * mm], "an E-only move does not move XYZ");
+
+      Settings.Excessive_Extrusion_Prevention.Extrusion_To_XY_Ratio := (Kind => Disabled);
+      Reset;
+      T.Assert (Rejected ("G1 E6"), "a G92 XYZ offset cannot bypass the extrusion-only limit");
+
+      Reset;
+      T.Assert (not Rejected ("G1 F1000"));
+      T.Assert (Data.Count = 0, "a feedrate-only move queues no corner");
+
+      Reset;
+      Data.Homed (Y_Axis) := False;
+      Data.Homed (Z_Axis) := False;
+      T.Assert (not Rejected ("G1 X1"), "omitted axes do not need homing");
+      T.Assert (Data.Pos (Y_Axis) = Start (Y_Axis) and then Data.Pos (Z_Axis) = Start (Z_Axis));
+
+      Reset;
+      T.Assert (not Rejected ("G91"));
+      T.Assert (not Rejected ("G1 X0 Y0 Z0"));
+      T.Assert (Data.Count = 0, "zero relative moves queue no corner");
+      T.Assert (not Rejected ("G1 Y1 Z2"));
+      T.Assert
+        (Data.Pos (Y_Axis) = Start (Y_Axis) + 1.0 * mm and then Data.Pos (Z_Axis) = Start (Z_Axis) + 2.0 * mm,
+         "relative moves offset the physical position");
+
+      --  Only an X offset, so that the arc's finish is exactly on the start's Y and a moved finish is a zero sweep.
+      Reset ("G92 X0.4");
+      T.Assert (not Rejected ("G2 I10 E5"));
+      T.Assert (Data.Helices = 1, "an arc without X or Y is a full circle");
+      T.Assert (Data.Pos = [Start with delta E_Axis => 5.0 * mm]);
+
+      Reset;
+      T.Assert (not Rejected ("G91"));
+      T.Assert (not Rejected ("G2 X0 Y0 Z2 I10"));
+      T.Assert (Data.Helices = 1, "a relative arc back to its start is a full circle");
+      T.Assert
+        (Data.Pos = [Start with delta Z_Axis => Start (Z_Axis) + 2.0 * mm],
+         "relative arcs offset the physical position");
+
+      for Arc in Boolean loop
+         Reset;
+         T.Assert (not Rejected ("M207 S1 F600 Z1"));
+         T.Assert (not Rejected ("G10"));
+         T.Assert (not Rejected (if Arc then Virtual_String'("G2 Z5 I10") else Virtual_String'("G1 Z5")));
+         T.Assert (Data.Helices = (if Arc then 1 else 0));
+         T.Assert
+           (Data.Pos (X_Axis) = Start (X_Axis)
+              and then Data.Pos (Y_Axis) = Start (Y_Axis)
+              and then Data.Pos (Z_Axis) = (5.0 * mm - (0.4 * mm - Start (Z_Axis))) + 1.0 * mm,
+            "an absolute Z during a hop goes through the G92 offset and keeps the hop");
+      end loop;
+   end Test_G92_Offset_Keeps_Omitted_Axes;
+
    procedure Test_Near_Tolerance_Arc_Bounds (T : in out Trendy_Test.Operation'Class) is
       Device   : constant Module := (My_Modules.Module with null record);
       Status   : constant Status_Manager.Status_Data_Collection :=
@@ -944,6 +1280,27 @@ package body Prunt.Default_Modules.Motion.Test is
       end;
    end Test_Park_Position_Keeps_Unhomed_Axes;
 
+   procedure Test_Park_Return_Extrusion_Wait (T : in out Trendy_Test.Operation'Class) is
+      Data    : aliased Mock_Block_End_Data;
+      Context : constant Mock_Block_End_Context := (Data => Data'Unchecked_Access);
+      Wait    : constant Park_Return_Extrusion_Wait_Event := (null record);
+   begin
+      T.Register;
+
+      Wait.Process_After_Block (Context);
+      T.Assert (Data.Checks = 1 and then Data.Logs = 0, "a hot extruder must not wait or log");
+
+      Data := (Denied_Checks => 3, others => <>);
+      Wait.Process_After_Block (Context);
+      T.Assert (Data.Checks = 4, "a cold extruder must be waited for until extrusion is allowed");
+      T.Assert (Data.Logs = 1, "the wait must say what it waits for");
+
+      Data := (Denied_Checks => Natural'Last, Cancelling => True, others => <>);
+      Wait.Process_After_Block (Context);
+      T.Assert (Data.Checks = 1, "cancellation must end the wait");
+      T.Assert (Data.Logs = 2, "and say so");
+   end Test_Park_Return_Extrusion_Wait;
+
    procedure Test_Pause_Park_Moves_Ready_Groups (T : in out Trendy_Test.Operation'Class) is
       Device   : constant Module := (My_Modules.Module with null record);
       Status   : constant Status_Manager.Status_Data_Collection :=
@@ -959,16 +1316,26 @@ package body Prunt.Default_Modules.Motion.Test is
 
       procedure Check (Homed, Motors_On : Axis_Flags; Expected : Position; Message : String);
       --  Pause and resume with the given state, and check the park ends at Expected and the return at the pause
-      --  position.
+      --  position. The return must wait for extrusion to be allowed, before it moves anything, exactly if the park
+      --  moved E.
 
       procedure Check (Homed, Motors_On : Axis_Flags; Expected : Position; Message : String) is
+         Parked_Corners : Planner_Corner_ID;
       begin
          Data := (Homed => Homed, others => <>);
          Context.Motors_Enabled := Motors_On;
          Module_Instance (Instance.Get.Element.all).Handle_Pause (Planner, Context);
          T.Assert (Data.Pos = Expected, Message);
+         Parked_Corners := Data.Count;
          Module_Instance (Instance.Get.Element.all).Handle_Resume (Planner, Context);
          T.Assert (Data.Pos = Context.Pos, Message & ", and the return must undo exactly that");
+         if Expected (E_Axis) = Context.Pos (E_Axis) then
+            T.Assert (Data.Extrusion_Waits = 0, Message & ", and a return that leaves E alone must not wait");
+         else
+            T.Assert
+              (Data.Extrusion_Waits = 1 and then Data.Corners_At_Wait = Parked_Corners,
+               Message & ", and the return must wait for extrusion before it moves");
+         end if;
       end Check;
    begin
       T.Register;
@@ -1006,7 +1373,122 @@ package body Prunt.Default_Modules.Motion.Test is
          [others => 0.0 * mm],
          "with neither group ready, the park must not move");
       T.Assert (Data.Count = 0, "a park that moves nothing must queue no corners");
+
+      --  A hot park retracts. The extruder may cool before the resume, but only the wait can tell whether it is hot
+      --  again, so the return still undoes the retract after it.
+      Data := (others => <>);
+      Context.Motors_Enabled := [others => True];
+      Module_Instance (Instance.Get.Element.all).Handle_Pause (Planner, Context);
+      Context.Extrusion_Allowed := False;
+      Module_Instance (Instance.Get.Element.all).Handle_Resume (Planner, Context);
+      Context.Extrusion_Allowed := True;
+      T.Assert
+        (Data.Pos = Context.Pos and then Data.Extrusion_Waits = 1,
+         "a return after the extruder cooled must wait and then undo the retract");
    end Test_Pause_Park_Moves_Ready_Groups;
+
+   procedure Test_Rejected_Moves_Keep_E_Offset (T : in out Trendy_Test.Operation'Class) is
+      Device   : constant Module := (My_Modules.Module with null record);
+      Status   : constant Status_Manager.Status_Data_Collection :=
+        Status_Manager.Build_Collection (["Motion" => Device.Status_Schema]);
+      Settings : User_Config;
+      Data     : aliased Mock_Planner_Data;
+      Planner  : constant Mock_Planner := (Data => Data'Unchecked_Access);
+      Instance : constant My_Modules.Module_Instance_Shared_Pointers.Ref :=
+        Create_Instance (Settings, Status.Get_Emitter ("Motion"));
+      Queued   : Planner_Corner_ID;
+
+      function Rejected (Line : Virtual_String) return Boolean;
+
+      function Rejected (Line : Virtual_String) return Boolean is
+      begin
+         Dispatch_Command (Instance, Planner, Line);
+         return False;
+      exception
+         when Gcode_Bad_Inputs_Error =>
+            return True;
+      end Rejected;
+   begin
+      T.Register;
+      --  The flow scale makes a move's E offset differ from the one it started with.
+      T.Assert (not Rejected ("M221 S200"));
+      T.Assert (not Rejected ("G60 S0"));
+      T.Assert (not Rejected ("G1 X10 F600"));
+      Data.Homed (X_Axis) := False;
+      Queued := Data.Count;
+
+      --  Add_Corner rejects these, so an E offset set before it would make the next absolute E move extrude what the
+      --  rejected move would have.
+      T.Assert (Rejected ("G1 X20 E10"), "a line needs X homed");
+      T.Assert (Rejected ("G2 X20 I5 E10"), "an arc needs X homed");
+      T.Assert (Data.Count = Queued, "rejected moves queue no motion");
+      T.Assert (not Rejected ("G1 E10"));
+      T.Assert (Data.Pos (E_Axis) = 20.0 * mm, "rejected moves keep the E offset");
+
+      --  G61 restores the saved logical E through the offset and X through a corner.
+      Queued := Data.Count;
+      T.Assert (Rejected ("G61 S0"), "a restore needs X homed");
+      T.Assert (Data.Count = Queued, "a rejected restore queues no motion");
+      T.Assert (not Rejected ("G1 E15"));
+      T.Assert (Data.Pos (E_Axis) = 30.0 * mm, "a rejected restore keeps the E offset");
+   end Test_Rejected_Moves_Keep_E_Offset;
+
+   procedure Test_Rejected_Retraction_Settings (T : in out Trendy_Test.Operation'Class) is
+      Device   : constant Module := (My_Modules.Module with null record);
+      Status   : constant Status_Manager.Status_Data_Collection :=
+        Status_Manager.Build_Collection (["Motion" => Device.Status_Schema]);
+      Settings : User_Config;
+      Data     : aliased Mock_Planner_Data;
+      Planner  : constant Mock_Planner := (Data => Data'Unchecked_Access);
+      Instance : constant My_Modules.Module_Instance_Shared_Pointers.Ref :=
+        Create_Instance (Settings, Status.Get_Emitter ("Motion"));
+
+      function Rejected (Line : Virtual_String) return Boolean;
+
+      function Report (Line : Virtual_String) return String;
+
+      function Rejected (Line : Virtual_String) return Boolean is
+      begin
+         Dispatch_Command (Instance, Planner, Line);
+         return False;
+      exception
+         when Gcode_Bad_Inputs_Error =>
+            return True;
+      end Rejected;
+
+      function Report (Line : Virtual_String) return String is
+      begin
+         Dispatch_Command (Instance, Planner, Line);
+         return Conversions.To_UTF_8_String (Data.Report);
+      end Report;
+   begin
+      T.Register;
+      T.Assert (not Rejected ("M207 S1 F600 Z0"));
+      T.Assert (not Rejected ("M208 S0.5 F300"));
+      declare
+         Retraction : constant String := Report ("M207");
+         Recovery   : constant String := Report ("M208");
+      begin
+         --  Each line has a valid argument that is handled before its bad one.
+         for Line of Command_Lines'["M207 F1200 S-1", "M207 F1200 S2 Z-1", "M207 S2 Z-1", "M207 F0 S2 Z1"] loop
+            T.Assert (Rejected (Line), "invalid M207 arguments are rejected");
+            T.Assert (Report ("M207") = Retraction, "a rejected M207 changes no retraction setting");
+         end loop;
+         for Line of Command_Lines'["M208 S2 F0", "M208 F-1 S2"] loop
+            T.Assert (Rejected (Line), "invalid M208 arguments are rejected");
+            T.Assert (Report ("M208") = Recovery, "a rejected M208 changes no recover setting");
+         end loop;
+      end;
+
+      T.Assert (not Rejected ("G10"));
+      T.Assert
+        (Data.Pos = Position'[E_Axis => -1.0 * mm, others => 0.0 * mm] and then Data.Feedrate = 600.0 * mm / min,
+         "a retract after rejected M207 commands uses the accepted settings");
+      T.Assert (not Rejected ("G11"));
+      T.Assert
+        (Data.Pos = Position'[E_Axis => 0.5 * mm, others => 0.0 * mm] and then Data.Feedrate = 300.0 * mm / min,
+         "a recover after rejected M208 commands uses the accepted settings");
+   end Test_Rejected_Retraction_Settings;
 
    procedure Test_Replace_G0_With_G1 (T : in out Trendy_Test.Operation'Class) is
       Device   : constant Module := (My_Modules.Module with null record);
@@ -1175,6 +1657,8 @@ package body Prunt.Default_Modules.Motion.Test is
       Planner  : constant Mock_Planner := (Data => Data'Unchecked_Access);
       Instance : constant My_Modules.Module_Instance_Shared_Pointers.Ref :=
         Create_Instance (Settings, Status.Get_Emitter ("Motion"));
+      Lifted   : Length;
+      --  Lower_Z with the hop added, as G10 rounds it.
    begin
       T.Register;
       Dispatch_Command (Instance, Planner, "G1 X10 Z5 F600");
@@ -1230,7 +1714,199 @@ package body Prunt.Default_Modules.Motion.Test is
       end;
       Dispatch_Command (Instance, Planner, "G11");
       T.Assert (Data.Pos (Z_Axis) = 0.0 * mm, "G11 recovers after the rejected restore");
+
+      --  A Z at Lower_Z with the hop added and taken off again can round below Lower_Z. Here 0.3 + 0.4 rounds to 0.7,
+      --  and 0.7 - 0.4 is 0.29999999999999993. The sums are checked on the queued Z, since static expressions are
+      --  evaluated exactly.
+      Data.Bounds.Lower_Z := 0.3 * mm;
+      Dispatch_Command (Instance, Planner, "M207 S1 F600 Z0.4");
+      Dispatch_Command (Instance, Planner, "G1 Z0.3");
+      Dispatch_Command (Instance, Planner, "G10");
+      Lifted := Data.Pos (Z_Axis);
+      T.Assert (Lifted - 0.4 * mm < 0.3 * mm, "the hop rounds below Lower_Z when taken off");
+      T.Assert
+        (Z_Without_Hop (Lifted, 0.4 * mm, Planner.Get_Last_Kinematic_Parameters) = 0.3 * mm,
+         "taking the hop off a Z lifted from Lower_Z gives Lower_Z");
+      T.Assert
+        (Z_Without_Hop (0.6 * mm, 0.4 * mm, Planner.Get_Last_Kinematic_Parameters) < 0.3 * mm,
+         "a Z which only the hop keeps inside the workspace still lowers below it");
+      Dispatch_Command (Instance, Planner, "G60 S3");
+      Dispatch_Command (Instance, Planner, "G11");
+      T.Assert (Data.Pos (Z_Axis) = 0.3 * mm, "G11 lowers a Z lifted from Lower_Z to Lower_Z");
+      Dispatch_Command (Instance, Planner, "G1 Z1");
+      Dispatch_Command (Instance, Planner, "G61 S3 Z");
+      T.Assert (Data.Pos (Z_Axis) = 0.3 * mm, "a position saved while hopped at Lower_Z restores Lower_Z");
+
+      Dispatch_Command (Instance, Planner, "G60 S4");
+      Dispatch_Command (Instance, Planner, "G1 Z1");
+      Dispatch_Command (Instance, Planner, "G10");
+      Dispatch_Command (Instance, Planner, "G61 S4 Z");
+      T.Assert (Data.Pos (Z_Axis) = Lifted);
+      Dispatch_Command (Instance, Planner, "G11");
+      T.Assert (Data.Pos (Z_Axis) = 0.3 * mm, "G11 lowers a Z restored at Lower_Z to Lower_Z");
+
+      Dispatch_Command (Instance, Planner, "M209 S1");
+      Dispatch_Command (Instance, Planner, "G92 E0");
+      Dispatch_Command (Instance, Planner, "G1 E-1");
+      T.Assert (Data.Pos (Z_Axis) = Lifted);
+      Dispatch_Command (Instance, Planner, "G1 E0");
+      T.Assert (Data.Pos (Z_Axis) = 0.3 * mm, "the automatic recover lowers a Z lifted from Lower_Z to Lower_Z");
+
+      --  While Z has not moved since the hop was added, G60, G11 and the automatic recover use the Z that it was added
+      --  to.
+      Dispatch_Command (Instance, Planner, "M209 S0");
+      Dispatch_Command (Instance, Planner, "G10");
+      T.Assert (Data.Pos (Z_Axis) = Lifted);
+      Dispatch_Command (Instance, Planner, "G60 S3");
+      Dispatch_Command (Instance, Planner, "G1 Z1");
+      Dispatch_Command (Instance, Planner, "G11");
+      Dispatch_Command (Instance, Planner, "G61 S3 Z");
+      T.Assert (Data.Pos (Z_Axis) = 0.3 * mm, "G60 saves the Z that G10 lifted Z from");
+
+      Dispatch_Command (Instance, Planner, "G10");
+      Dispatch_Command (Instance, Planner, "G11");
+      T.Assert (Data.Pos (Z_Axis) = 0.3 * mm, "G11 lowers Z to the Z that G10 lifted it from");
+
+      Dispatch_Command (Instance, Planner, "G1 Z1");
+      Dispatch_Command (Instance, Planner, "G10");
+      Dispatch_Command (Instance, Planner, "G61 S3 Z");
+      T.Assert (Data.Pos (Z_Axis) = 0.7 * mm);
+      Dispatch_Command (Instance, Planner, "G11");
+      T.Assert (Data.Pos (Z_Axis) = 0.3 * mm, "G11 lowers Z to the Z that G61 restored");
+
+      Dispatch_Command (Instance, Planner, "M83");
+      Dispatch_Command (Instance, Planner, "M209 S1");
+      Dispatch_Command (Instance, Planner, "G1 E-1");
+      T.Assert (Data.Pos (Z_Axis) = 0.7 * mm);
+      Dispatch_Command (Instance, Planner, "G1 E1");
+      T.Assert (Data.Pos (Z_Axis) = 0.3 * mm, "an automatic recover lowers Z to the Z it was lifted from");
+
+      --  Once Z moves while hopped, the hop is taken off the new Z, which still lowers to Lower_Z.
+      Dispatch_Command (Instance, Planner, "M209 S0");
+      Dispatch_Command (Instance, Planner, "G1 Z1");
+      Dispatch_Command (Instance, Planner, "G10");
+      Dispatch_Command (Instance, Planner, "G1 Z0.3");
+      T.Assert (Data.Pos (Z_Axis) = Lifted);
+      Dispatch_Command (Instance, Planner, "G11");
+      T.Assert (Data.Pos (Z_Axis) = 0.3 * mm, "G11 lowers a Z moved to Lower_Z while hopped to Lower_Z");
    end Test_Saved_Position_Z_Hop;
+
+   procedure Test_Scaled_Extrusion_Queues_No_State (T : in out Trendy_Test.Operation'Class) is
+      Device     : constant Module := (My_Modules.Module with null record);
+      Status     : constant Status_Manager.Status_Data_Collection :=
+        Status_Manager.Build_Collection (["Motion" => Device.Status_Schema]);
+      Settings   : User_Config;
+      Data       : aliased Mock_Planner_Data;
+      Planner    : constant Mock_Planner := (Data => Data'Unchecked_Access);
+      Instance   : constant My_Modules.Module_Instance_Shared_Pointers.Ref :=
+        Create_Instance (Settings, Status.Get_Emitter ("Motion"));
+      Multiplier : constant Dimensionless := 0.95 / (Ada.Numerics.Pi * 0.875**2);
+      Moves      : constant Positive := 4 * Pending_State_Queue_Capacity;
+      Stop_Move  : constant Positive := Moves / 2;
+      Stop_Pos   : Position := [others => 0.0 * mm];
+
+      function Image (Value : Integer) return String
+      is (Ada.Strings.Fixed.Trim (Value'Image, Ada.Strings.Both));
+   begin
+      T.Register;
+      Dispatch_Command (Instance, Planner, "M221 S95");
+      Dispatch_Command (Instance, Planner, "M200 D1.75");
+
+      --  Nothing executes, so every queued state stays pending. A move scaled by the flow override and volumetric
+      --  extrusion leaves the state unchanged, so far more of them than the pending state queue holds are accepted.
+      Data.Executed := 0;
+      for Move in 1 .. Moves loop
+         Dispatch_Command (Instance, Planner, +("G1 X" & Image (Move) & " E" & Image (Move) & " F600"));
+         if Move = Stop_Move then
+            Stop_Pos := Data.Pos;
+         end if;
+      end loop;
+      T.Assert (Data.Count = Planner_Corner_ID (Moves), "scaled moves never fill the pending state queue");
+      T.Assert
+        (abs (Data.Pos (E_Axis) - Dimensionless (Moves) * Multiplier * mm) < 1.0E-9 * mm,
+         "each scaled move extrudes its logical E displacement times the multiplier");
+
+      --  A cancellation keeps the state of the corner the machine stopped at, whose logical E follows from its
+      --  physical E without a snapshot per move.
+      Dispatch_Command (Instance, Planner, "M221 S90");
+      Data.Pos := Stop_Pos;
+      Module_Instance (Instance.Get.Element.all).Handle_Cancel
+        (Planner_Corner_ID (Stop_Move), Planner_Corner_ID (Moves), Stop_Pos);
+      Dispatch_Command (Instance, Planner, +("G1 E" & Image (Stop_Move + 1)));
+      T.Assert
+        (abs (Data.Pos (E_Axis) - Stop_Pos (E_Axis) - 1.0 * mm * Multiplier) < 1.0E-9 * mm,
+         "a cancellation restores the logical E and flow of the corner the machine stopped at");
+   end Test_Scaled_Extrusion_Queues_No_State;
+
+   procedure Test_Unhomed_Moves_Keep_State (T : in out Trendy_Test.Operation'Class) is
+      Device   : constant Module := (My_Modules.Module with null record);
+      Status   : constant Status_Manager.Status_Data_Collection :=
+        Status_Manager.Build_Collection (["Motion" => Device.Status_Schema]);
+      Settings : User_Config;
+      Data     : aliased Mock_Planner_Data;
+      Planner  : constant Mock_Planner := (Data => Data'Unchecked_Access);
+      Instance : constant My_Modules.Module_Instance_Shared_Pointers.Ref :=
+        Create_Instance (Settings, Status.Get_Emitter ("Motion"));
+      Queued   : Planner_Corner_ID;
+
+      function Rejected (Line : Virtual_String) return Boolean;
+
+      function Rejected (Line : Virtual_String) return Boolean is
+      begin
+         Dispatch_Command (Instance, Planner, Line);
+         return False;
+      exception
+         when Gcode_Bad_Inputs_Error =>
+            return True;
+      end Rejected;
+   begin
+      T.Register;
+      --  Add_Corner and Add_Helix reject these too, but a move changes its feedrate before queuing anything.
+      Data.Homed (X_Axis) := False;
+      T.Assert (Rejected ("G1 X10 F1200"), "a line needs X homed");
+      T.Assert (Rejected ("G2 X10 I5 F1200"), "an arc needs X homed");
+      Data.Homed (X_Axis) := True;
+      Data.Homed (Y_Axis) := False;
+      T.Assert (Rejected ("G2 I5 F1200"), "a full circle needs Y homed");
+      T.Assert (Data.Count = 0 and then Data.Helices = 0, "rejected moves queue no motion");
+      T.Assert (not Rejected ("G1 E1"));
+      T.Assert (Data.Feedrate = Settings.Motion_Gcode.Default_G1_Feedrate, "rejected moves keep the old feedrate");
+
+      --  From E1, a move to beyond E_Rebase_Limit stops the machine to reset E before its corner.
+      T.Assert (Rejected ("G1 Y10 E500001"), "a move with an E reset needs Y homed");
+      T.Assert (Data.Resets = 0, "a rejected move does not stop the machine to reset E");
+
+      T.Assert (not Rejected ("G2 X10 I20"), "an arc queued as a line needs only the axes it moves");
+      T.Assert (Data.Helices = 0 and then Data.Pos (X_Axis) = 10.0 * mm);
+
+      --  These X offsets from the centre differ, but not once divided by the larger Y offset, so the planner executes
+      --  the arc as a line that does not move Y.
+      T.Assert (not Rejected ("G1 X5.1"));
+      T.Assert
+        (not Rejected ("G2 X5.1000000000000005 I-5.1 J-10 E500001"),
+         "an arc split for an E reset needs only the axes that the line the planner executes moves");
+      T.Assert (Data.Resets = 1 and then Data.Helices = 0 and then Data.Pos (X_Axis) > 5.1 * mm);
+      T.Assert (not Rejected ("G1 X5.1"));
+      T.Assert (not Rejected ("G2 X5.1000000000000005 I-5.1 J-10"), "so does one that is not split");
+      T.Assert (Data.Helices = 0 and then Data.Pos (X_Axis) > 5.1 * mm);
+
+      --  This endpoint is twice as far from the centre, so the same line is followed by a radial correction to it.
+      T.Assert (not Rejected ("G1 X5.1"));
+      Queued := Data.Count;
+      T.Assert
+        (Rejected ("G2 X10.200000000000001 Y10 I-5.1 J-10"), "an endpoint correction that moves Y needs Y homed");
+      T.Assert (Data.Count = Queued, "a rejected endpoint correction does not queue the line before it");
+
+      --  G61 also stops the machine to reset a machine E far from zero before its corner.
+      T.Assert (not Rejected ("G60 S1"));
+      T.Assert (not Rejected ("G1 X20"));
+      Data.Homed (X_Axis) := False;
+      Data.Pos (E_Axis) := 1500.0 * mm;
+      Data.Starts_From_Stop := True;
+      Data.Resets := 0;
+      T.Assert (Rejected ("G61 S1 X"), "a restore with an E reset needs X homed");
+      T.Assert (Data.Resets = 0, "a rejected restore does not stop the machine to reset E");
+   end Test_Unhomed_Moves_Keep_State;
 
    procedure Test_Volumetric_Arcs_And_Guards (T : in out Trendy_Test.Operation'Class) is
       Device   : constant Module := (My_Modules.Module with null record);
@@ -1493,8 +2169,9 @@ package body Prunt.Default_Modules.Motion.Test is
         (Settings.Motion_Gcode.Default_Volumetric_Enabled
          and then Settings.Motion_Gcode.Default_Filament_Diameter = 4.0 * mm);
 
-      --  M500 records only the settings it saves: a setting saved from the web interface without a reload keeps its
-      --  stored value, and an override elsewhere in the module does not stop the save.
+      --  M500 records only the settings that G-code has set since it last saved: a setting saved from the web
+      --  interface without a reload keeps its stored value, and an override elsewhere in the module does not stop the
+      --  save.
       declare
          File_Name : constant String := Next_Test_Filename;
          Overrides : constant Config.Config_Override_Vectors.Vector :=
@@ -1515,12 +2192,28 @@ package body Prunt.Default_Modules.Motion.Test is
             File.Apply_Untrusted_Patch
               ("{""Prunt config version"": 1, ""Config"": {""Motion"": {""Version"": 1, ""Config"":"
                & " {""Excessive_Extrusion_Prevention"": {""Extrusion_Only"":"
-               & " {""Kind"": {""Selected"": ""Enabled""}}}}}}}",
+               & " {""Kind"": {""Selected"": ""Enabled""}}},"
+               & " ""Motion_Gcode"": {""Default_Filament_Diameter"": 2.85, ""Firmware_Retract_Z_Lift"": 2.0}}}}}",
                Output,
                Errors);
-            T.Assert (Errors.Is_Empty, "the extrusion limit patch is accepted");
+            T.Assert (Errors.Is_Empty, "the first web patch is accepted");
             Data.Executed := Planner_Corner_ID'Last;
-            Dispatch_Command (Saving, Planner, "M207 S3");
+            Dispatch_Command (Saving, Planner, "M207 S3 Z0");
+            Module_Instance (Saving.Get.Element.all).Prepare_Config_For_Save;
+            Config.Save (Live_Data);
+            Settings := Config_Data_To_User_Config (Live_Data);
+            T.Assert (Settings.Motion_Gcode.Firmware_Retract_Length = 3.0 * mm, "M500 saves the retract length");
+            T.Assert
+              (Settings.Motion_Gcode.Firmware_Retract_Z_Lift = 0.0 * mm,
+               "M500 saves a setting which G-code sets to the value it had before the web change");
+
+            File.Apply_Untrusted_Patch
+              ("{""Prunt config version"": 1, ""Config"": {""Motion"": {""Version"": 1, ""Config"":"
+               & " {""Motion_Gcode"": {""Firmware_Retract_Length"": 5.0}}}}}",
+               Output,
+               Errors);
+            T.Assert (Errors.Is_Empty, "the second web patch is accepted");
+            Dispatch_Command (Saving, Planner, "M208 S1");
             Module_Instance (Saving.Get.Element.all).Prepare_Config_For_Save;
             Config.Save (Live_Data);
          end;
@@ -1531,7 +2224,14 @@ package body Prunt.Default_Modules.Motion.Test is
          begin
             Settings := Config_Data_To_User_Config (File.Get_Data ("Motion"));
          end;
-         T.Assert (Settings.Motion_Gcode.Firmware_Retract_Length = 3.0 * mm, "M500 saves the retract length");
+         T.Assert
+           (Settings.Motion_Gcode.Default_Filament_Diameter = 2.85 * mm,
+            "M500 keeps a motion setting which the web interface changed and G-code did not");
+         T.Assert
+           (Settings.Motion_Gcode.Firmware_Retract_Length = 5.0 * mm,
+            "M500 does not save a setting again until G-code sets it again");
+         T.Assert (Settings.Motion_Gcode.Firmware_Recover_Extra_Length = 1.0 * mm, "M500 saves the recover length");
+         T.Assert (Settings.Motion_Gcode.Firmware_Retract_Z_Lift = 0.0 * mm, "the saved Z lift stays saved");
          T.Assert
            (Settings.Excessive_Extrusion_Prevention.Extrusion_Only.Kind = Enabled,
             "M500 keeps a stored setting which it does not save");
@@ -1638,19 +2338,27 @@ package body Prunt.Default_Modules.Motion.Test is
 
    function All_Tests return Trendy_Test.Test_Group
    is (Trendy_Test.Test_Group'
-         [Test_E_Rebasing'Unrestricted_Access,
+         [Test_E_Multiplier_Changes_Keep_Logical_E'Unrestricted_Access,
+          Test_E_Rebasing'Unrestricted_Access,
           Test_Estimation_State_Round_Trip'Unrestricted_Access,
           Test_Excessive_Extrusion_Defaults_And_Limits'Unrestricted_Access,
           Test_Excessive_Extrusion_Linear_Moves'Unrestricted_Access,
           Test_Excessive_Extrusion_Arcs'Unrestricted_Access,
           Test_Excessive_Extrusion_Recovery_And_Pause'Unrestricted_Access,
+          Test_Feedrate_Changes_Queue_Apart'Unrestricted_Access,
+          Test_G92_Offset_Keeps_Omitted_Axes'Unrestricted_Access,
           Test_Near_Tolerance_Arc_Bounds'Unrestricted_Access,
           Test_Park_Position_Keeps_Unhomed_Axes'Unrestricted_Access,
+          Test_Park_Return_Extrusion_Wait'Unrestricted_Access,
           Test_Pause_Park_Moves_Ready_Groups'Unrestricted_Access,
+          Test_Rejected_Moves_Keep_E_Offset'Unrestricted_Access,
+          Test_Rejected_Retraction_Settings'Unrestricted_Access,
           Test_Replace_G0_With_G1'Unrestricted_Access,
           Test_Retract_Checks_Homing'Unrestricted_Access,
           Test_Saved_Position_Restores_Logical_E'Unrestricted_Access,
           Test_Saved_Position_Z_Hop'Unrestricted_Access,
+          Test_Scaled_Extrusion_Queues_No_State'Unrestricted_Access,
+          Test_Unhomed_Moves_Keep_State'Unrestricted_Access,
           Test_Volumetric_Arcs_And_Guards'Unrestricted_Access,
           Test_Volumetric_Inch_Units_And_Retract'Unrestricted_Access,
           Test_Volumetric_Linear_Moves'Unrestricted_Access,

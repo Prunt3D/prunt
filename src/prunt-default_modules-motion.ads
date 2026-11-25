@@ -33,6 +33,11 @@ generic
    with package Config_Saving_Module is new Default_Modules.Config_Saving;
    with package Kinematics_Module is new Default_Modules.Kinematics (<>);
    Pending_State_Queue_Length : Motion_Planner.Max_Corners_Type;
+   --  The number of pending state snapshots held while their corners have not executed.
+   Pending_Feedrate_Queue_Length : Motion_Planner.Max_Corners_Type;
+   --  The number of pending feedrate changes held while their corners have not executed. Changes at the same corner
+   --  share an entry, so a length of at least the planner's Max_Unexecuted_Corners means a feedrate change never waits
+   --  for one.
 package Prunt.Default_Modules.Motion is
 
    type Module is new My_Modules.Module with null record;
@@ -89,11 +94,14 @@ package Prunt.Default_Modules.Motion is
    --  parameter would, but without changing the modal state, such as the positioning modes, the units and the stored
    --  feedrate. The feedrate override, volumetric extrusion, the flow override and automatic retract detection do not
    --  apply, nor, as the controller runs a jog, do the live feedrate and flow scales, so an E move moves the filament
-   --  by Distance. The G92 offsets do not change, so the logical position moves by Distance too. The checks that G0
-   --  makes still apply: homing, workspace bounds, cold extrusion and excessive extrusion. Self_Ref must designate a
+   --  by Distance. The logical position moves by Distance too: the G92 offsets do not change, except that the E offset
+   --  takes up the difference when volumetric extrusion or the flow override is active. The checks that G0 makes still
+   --  apply: homing, workspace bounds, cold extrusion and excessive extrusion. Self_Ref must designate a
    --  Module_Instance of this package.
 
 private
+
+   use type Motion_Planner.Max_Corners_Type;
 
    type User_Config_Pause_Park_Kind is (No_Park_Move, Relative_Park_Move, Absolute_Park_Move)
    with Annotate => (Prunt_Config, User_Config);
@@ -192,7 +200,8 @@ private
       --
       --  **Safety behaviour:** X, Y, and Z only move if all three are homed and powered on. E only moves if its motor
       --  is powered on and every heater with cold-extrusion prevention is hot enough. Any axis that cannot safely move
-      --  stays where it is.
+      --  stays where it is. If the extruder has cooled below its minimum when resuming from a park that moved E, the
+      --  toolhead stays parked until the extruder is hot enough again.
 
       --  TODO: Add a diagram comparing Relative Park Move vs Absolute Park Move, illustrating Avoid_Lowering_Z and
       --  Clip_To_Bounds inside the workspace.
@@ -401,12 +410,37 @@ private
 
    type Saved_Position_Array is array (Gcode_Arguments.Argument_Integer) of Saved_Position;
 
+   type Saved_Motion_Setting is
+     (Volumetric_Enabled_Setting,
+      Filament_Diameter_Setting,
+      Retract_Length_Setting,
+      Retract_Feedrate_Setting,
+      Retract_Z_Lift_Setting,
+      Recover_Extra_Length_Setting,
+      Recover_Feedrate_Setting);
+   --  The settings in Motion_State that G-code can set and M500 saves.
+
+   type Setting_Change_Number is range 0 .. 2**63 - 1;
+   --  Numbers the G-code changes to saved settings in the order they are made, from 1. Zero means no change.
+
+   type Setting_Change_Numbers is array (Saved_Motion_Setting) of Setting_Change_Number;
+
    type Motion_State is record
       Feedrate              : Velocity := 0.1 * mm / s;
       Units                 : Linear_Units_Mode := Millimeter_Units_Mode;
       Positioning           : Positioning_Mode := Absolute_Positioning_Mode;
       E_Positioning         : E_Positioning_Mode := Follow_XYZ_Positioning_Mode;
       G92_Offset            : Position_Offset := [others => 0.0 * mm];
+      --  The logical position minus the physical position for X, Y and Z. For E it is the logical E position at the
+      --  physical E E_Reference, as Logical_Position_From_Physical divides the physical E displacement from
+      --  E_Reference by E_Multiplier. A move scales its logical E displacement by E_Multiplier, so it leaves both
+      --  unchanged and queues no state, and changing E_Multiplier moves the reference point to where the last queued
+      --  move ends to keep the logical E position. The status reports the logical E position at physical E zero as
+      --  the E offset.
+      E_Reference           : Length := 0.0 * mm;
+      --  The physical E position whose logical E position is G92_Offset (E_Axis). Set_Logical_E sets both together,
+      --  so a logical E set there is kept exactly however large or small E_Multiplier is, rather than being added to
+      --  the physical E divided by E_Multiplier and rounded away when that is far larger.
       Feedrate_Scale        : Dimensionless := 1.0;
       Backup_Feedrate_Scale : Dimensionless := 1.0;
       Flow_Scale            : Dimensionless := 1.0;
@@ -417,9 +451,15 @@ private
       Retract_Z_Lift        : Length := 0.0 * mm;
       Recover_Extra_Length  : Length := 0.0 * mm;
       Recover_Feedrate      : Velocity := 1.0 * mm / s;
+      Setting_Changes       : Setting_Change_Numbers := [others => 0];
+      --  The number of the last G-code change to each saved setting, even one that sets the value it already had, so
+      --  that M500 saves only what G-code has set since it last saved. A setting that G-code has not set may be older
+      --  than the stored configuration, which the web interface can change without a reload.
       Auto_Retract_Enabled  : Boolean := False;
       Is_Retracted          : Boolean := False;
       Current_Z_Hop         : Length := 0.0 * mm;
+      Unhopped_Z            : Length := 0.0 * mm;
+      --  The physical Z that Current_Z_Hop was last added to. See Unhopped_Physical_Z.
    end record;
 
    type Stored_Position_Update_Event_Kind is
@@ -473,17 +513,34 @@ private
    --  Add_Corner_If_Moved queues, and leaves a current position outside the workspace, such as an unhomed axis at
    --  its startup coordinate, unchecked when nothing moves. Check every corner of a compound move before queuing any.
 
+   function Z_Without_Hop (Hopped_Z, Z_Hop : Length; Params : Motion_Planner.Kinematic_Parameters) return Length;
+   --  Return the Z that removing the firmware retraction Z_Hop from Hopped_Z lowers to. (Z + Z_Hop) - Z_Hop can round
+   --  below Z, which would put a Z at Lower_Z just below the workspace once the hop is removed. Rounding is monotonic,
+   --  so any Z at or above Lower_Z raises to at least Lower_Z + Z_Hop, and such a Hopped_Z lowers to Lower_Z or above.
+   --  Unhopped_Physical_Z falls back to this once Z has moved since the hop was added, so that G11, the automatic
+   --  recover and G60 agree on the height G11 lowers to.
+
    procedure Validate_Homed_If_Moved
      (Planner : Prunt.Module_Types.Planner_Interface'Class; Current, Target : Position);
    --  Raise Gcode_Bad_Inputs_Error if an axis that Target moves away from Current is not homed. Add_Corner raises the
    --  same error, but only once the corners before it are queued, so check every corner of a compound move before
    --  queuing any, as for Validate_Corner_If_Moved.
 
+   procedure Validate_Homed_For_Helix
+     (Planner : Prunt.Module_Types.Planner_Interface'Class; Current, Target, Center : Position; Clockwise : Boolean);
+   --  Validate_Homed_If_Moved for a helix from Current to Target about Center, which also needs X and Y homed when it
+   --  ends where it started, as Add_Helix does. A helix that the planner executes as a line, as Executed_Helix_Arc
+   --  classifies it, is queued as that line, so it only needs the axes it moves homed.
+
    E_Rebase_Threshold : constant Length := 1_000.0 * mm;
    --  Once the machine's E coordinate is this far from zero, the next motion command that starts from a stop first
    --  resets it to zero. The E G92 offset takes up the removed E, so the logical E position does not change, and the
-   --  machine is already stopped, so the reset adds no stop. Keeping the coordinate small keeps the E arithmetic of
-   --  the planner, the shapers and the step generator precise however much filament the machine has extruded.
+   --  machine is already stopped, so the reset adds no stop. The reset reaches the planner before the move does, so
+   --  everything from the planner on works in the small coordinate, which keeps its E arithmetic precise however
+   --  much filament the machine has extruded. The blend geometry and the feedrate profiles do not use E positions,
+   --  but the planner's extrusion densities are differences of them, and it samples E for the shapers and the step
+   --  generator as a reference position plus a density times a distance. An E origin applied only at the shapers
+   --  would come too late to keep the rounding of a large E out of those samples.
 
    E_Rebase_Limit : constant Length := 500_000.0 * mm;
    --  No queued move takes the E coordinate further than this from zero. A move that would stops first to reset E to
@@ -519,9 +576,9 @@ private
       State     : Motion_State;
    end record;
 
-   Max_Pending_Snapshots_Per_Command : constant := 2 + Max_E_Rebase_Pieces;
-   --  The most snapshots one command makes room for with Ensure_Can_Queue_Planned_State: a move may queue a feedrate
-   --  change, a reset before each of its pieces and its final state.
+   Max_Pending_Snapshots_Per_Command : constant := 1 + Max_E_Rebase_Pieces;
+   --  The most snapshots one command makes room for with Ensure_Can_Queue_Planned_State: a command may queue a reset
+   --  before each piece of its move and its final state. A feedrate change goes to the pending feedrate queue instead.
 
    subtype Pending_Snapshot_Count is Positive range 1 .. Max_Pending_Snapshots_Per_Command;
 
@@ -536,6 +593,46 @@ private
         Storage_Size     => 0,
         Minimum_Capacity => Pending_State_Queue_Capacity);
 
+   type Pending_Feedrate_Change is record
+      Anchor_ID : Planner_Corner_ID := 0;
+      Feedrate  : Velocity := 0.0 * mm / s;
+   end record;
+
+   type Pending_Feedrate_Index is
+     new Motion_Planner.Max_Corners_Type'Base range 0 .. Pending_Feedrate_Queue_Length - 1;
+
+   type Pending_Feedrate_Change_Array is array (Pending_Feedrate_Index) of Pending_Feedrate_Change;
+
+   type Pending_Feedrate_Queue is record
+      First   : Pending_Feedrate_Index := 0;
+      Length  : Motion_Planner.Max_Corners_Type'Base range 0 .. Pending_Feedrate_Queue_Length := 0;
+      Changes : Pending_Feedrate_Change_Array;
+   end record;
+   --  The feedrate changes whose corners have not executed, oldest first, in a ring of Pending_Feedrate_Queue_Length
+   --  entries. Slicers set F on many moves, so a feedrate change is much more common than any other state change, and
+   --  an anchored feedrate is much smaller than a whole state. This queue can therefore be sized to hold a change for
+   --  every corner that the planner can hold unexecuted.
+
+   function Is_Empty (Queue : Pending_Feedrate_Queue) return Boolean;
+
+   function Can_Add (Queue : Pending_Feedrate_Queue; Anchor_ID : Planner_Corner_ID) return Boolean;
+   --  Return True if Add can add a change anchored at Anchor_ID: the queue has a free entry, or its newest change is
+   --  anchored at Anchor_ID.
+
+   procedure Add (Queue : in out Pending_Feedrate_Queue; Change : Pending_Feedrate_Change)
+   with Pre => Can_Add (Queue, Change.Anchor_ID);
+   --  Add Change, replacing the newest change if it is anchored at the same corner. Both would take effect together,
+   --  and the newer one wins, so the newest change at each corner is the only one kept.
+
+   function Peek (Queue : Pending_Feedrate_Queue) return Pending_Feedrate_Change
+   with Pre => not Is_Empty (Queue);
+   --  Return the oldest change.
+
+   procedure Remove_Oldest (Queue : in out Pending_Feedrate_Queue)
+   with Pre => not Is_Empty (Queue);
+
+   procedure Clear (Queue : in out Pending_Feedrate_Queue);
+
    function Linear_Piece_End (Start, Target : Position; Piece, Pieces : Positive) return Position
    with Pre => Piece <= Pieces;
    --  Return the end of piece Piece when the line from Start to Target is split into Pieces equal pieces. The last
@@ -547,6 +644,15 @@ private
    --  Return the end of piece Piece when Arc, the arc the planner executes for the helix from Start to Target about
    --  Center, is split into Pieces pieces of equal sweep, with Z and E changing equally in each. The last piece ends
    --  exactly at Target.
+
+   function Helix_Split_Keeps_Sweep
+     (Start, Target, Center : Position; Clockwise : Boolean; Arc : Motion_Planner.Helix_Arc; Pieces : Positive)
+      return Boolean
+   with Pre => Arc.Is_Arc;
+   --  Return whether the planner, classifying each piece from Helix_Piece_End again as it classifies a helix, sweeps
+   --  Arc in total. Rounding can put the end of a piece that sweeps only a few units in the last place on or behind
+   --  its start, and the planner then sweeps a full circle or the long way round for that piece. The arc and its chord
+   --  are then the same to within rounding, so split such an arc as its chord instead.
 
    function Linear_XY_Distance (Start_Pos, Finish_Pos : Position) return Length;
    --  Return the XY travel distance of a linear move, ignoring Z and E.
@@ -571,6 +677,22 @@ private
 
    function Volumetric_Multiplier (State : Motion_State) return Dimensionless;
    --  Convert the numeric value of a logical E displacement to filament length in millimeters.
+
+   function E_Multiplier (State : Motion_State) return Dimensionless;
+   --  Return the physical E a move extrudes per logical E: Volumetric_Multiplier times the flow scale. The filament
+   --  diameter and flow scale limits keep it positive and finite.
+
+   procedure Set_Logical_E (State : in out Motion_State; Logical_E, Physical_E : Length);
+   --  Make Logical_E the logical E position at the physical E Physical_E. If State does not already convert
+   --  Physical_E to Logical_E, move its E reference point there, which keeps Logical_E exactly. Otherwise State is
+   --  left unchanged, so it queues no state.
+
+   function Logical_E_From_Physical (Physical_E : Length; State : Motion_State) return Length;
+   --  Convert a planner-space physical E position to logical g-code space, using State's E reference point and
+   --  E_Multiplier.
+
+   function E_G92_Offset (State : Motion_State) return Length;
+   --  Return the logical E position at physical E zero, which the status reports as the E G92 offset.
 
    function To_Current_Units_Feedrate (Value : Dimensionless; Units : Linear_Units_Mode) return Velocity;
    --  Convert a g-code feedrate argument in Units per minute to an internal velocity.
@@ -613,9 +735,17 @@ private
      (Setters : Motion_Status_Setters; Status_Emitter : Status_Manager.Status_Emitter; State : Motion_State);
    --  Publish committed motion state, using direct setters for high-frequency fields.
 
-   function Logical_Position_From_Physical
-     (Physical_Position : Position; G92_Offset : Position_Offset; Current_Z_Hop : Length) return Position;
-   --  Convert a planner-space physical position to logical g-code space.
+   function Logical_Position_From_Physical (Physical_Position : Position; State : Motion_State) return Position;
+   --  Convert a planner-space physical position to logical g-code space, using State's G92 offsets, E_Multiplier and
+   --  Z hop.
+
+   function Unhopped_Physical_Z
+     (Physical_Z : Length; State : Motion_State; Params : Motion_Planner.Kinematic_Parameters) return Length;
+   --  Return Physical_Z without State's Z hop. Subtracting the hop can round away from the Z it was added to, as
+   --  (0.3 + 0.4) - 0.4 is 0.29999999999999993, which is outside a workspace whose Lower_Z is 0.3. So while adding the
+   --  hop to State.Unhopped_Z still gives Physical_Z, which holds until Z moves, State.Unhopped_Z is returned instead.
+   --  Once Z has moved, the hop is removed with Z_Without_Hop, which keeps a Z hopped from Lower_Z inside the
+   --  workspace.
 
    function Bounds_Checked_Position
      (Target             : Position;
@@ -680,6 +810,21 @@ private
    overriding
    function Describe_Block_End (This : Motion_Wait_Event with Unreferenced) return Block_End_Description
    is ((Reason => "Waiting for moves to finish", others => <>));
+
+   type Park_Return_Extrusion_Wait_Event is new Extra_Block_Resetting_Data with null record;
+
+   Park_Return_Extrusion_Wait_Period : constant Duration := 0.1;
+
+   overriding
+   procedure Process_After_Block (This : Park_Return_Extrusion_Wait_Event; Context : Block_End_Context'Class);
+   --  Wait until cold extrusion prevention allows E to move, polling every Park_Return_Extrusion_Wait_Period, so that
+   --  the return from a pause park that moved E can move it back. The extruder may have cooled during the pause, and
+   --  resuming only reheats it if its heater's pause action changed its target, so the wait can last until the user
+   --  heats it. Return early once G-code is cancelled.
+
+   overriding
+   function Describe_Block_End (This : Park_Return_Extrusion_Wait_Event with Unreferenced) return Block_End_Description
+   is ((Reason => "Waiting for the extruder to be hot enough", Unknown_Duration => True, others => <>));
 
    procedure Rapid_Linear_Move
      (This     : Module_Instance;
@@ -1138,8 +1283,9 @@ private
       )
    with Annotate => (Prunt_Config, Gcode_Command, "M220");
    --  Scale the feedrate of upcoming `G0`, `G1`, `G2` and `G3` moves, and of `G61` moves without `F`, by a percentage
-   --  (for example, `M220 S80` to slow down to 80%). A `G0` without `F` still moves at the maximum speed, and firmware
-   --  retraction (`G10`, `G11` and automatic retraction) keeps its own feedrates.
+   --  (for example, `M220 S80` to slow down to 80%). A `G0` without `F` still moves at the maximum speed unless
+   --  `Replace G0 With G1` is enabled, in which case it uses the stored feedrate scaled like `G1`. Firmware retraction
+   --  (`G10`, `G11` and automatic retraction) keeps its own feedrates.
    --
    --  Machine kinematic limits are still respected. Not saved by `M500`.
 
@@ -1278,7 +1424,7 @@ private
 
       procedure Rebase_E_At_Stop (Planner : Planner_Interface'Class; Rebased : out Boolean);
       --  If E rebasing is allowed, the next move starts from a stop and the E coordinate is at least
-      --  E_Rebase_Threshold from zero, reset the coordinate to zero, move the removed E into the E G92 offset and set
+      --  E_Rebase_Threshold from zero, reset the coordinate to zero, keeping its logical E position, and set
       --  Rebased. Motion commands call this once they have checked their arguments, before they change any state or
       --  queue anything, so a rejected command leaves E alone and the reset happens while the machine is stopped. A
       --  command that this rebases then starts again from the reset position. The reset is skipped when the pending
@@ -1358,10 +1504,17 @@ private
 
       function Flow_Scale_Report return Virtual_String;
    private
+      procedure Keep_Logical_E (Planner : Planner_Interface'Class; Previous : Motion_State);
+      --  Call after changing E_Multiplier (Planned_State) from E_Multiplier (Previous), where Previous is
+      --  Planned_State as it was before the change. Move Planned_State's E reference point to where the last queued
+      --  move ends, with the logical E that Previous gives there, so that the logical E position there does not
+      --  change. The reference point is left alone if E_Multiplier did not change, or if the move ends at it.
+
       procedure Rebase_E (Planner : Planner_Interface'Class; Current : in out Position);
-      --  Queue a reset of Current's E coordinate to zero, which stops the machine there, move the removed E into
-      --  Planned_State's E G92 offset and queue Planned_State, so the offset changes at the reset and the logical E
-      --  position does not change. Reserve a pending state for it first.
+      --  Queue a reset of Current's E coordinate to zero, which stops the machine there, move Planned_State's E
+      --  reference point to the reset, with the logical E of Current at physical E zero, and queue Planned_State, so
+      --  the reference point changes at the reset and the logical E position does not change. Reserve a pending
+      --  state for it first.
 
       procedure Add_E_Limited_Corner
         (Planner : Planner_Interface'Class; Current : in out Position; Target : Position; Feedrate : Velocity);
@@ -1378,26 +1531,36 @@ private
          Clockwise : Boolean;
          Feedrate  : Velocity);
       --  Add_E_Limited_Corner for a helix about Center. A split helix is queued as pieces of the arc the planner
-      --  would execute, from Helix_Piece_End, or as pieces of a line if the planner would execute the helix as a
-      --  line. Validate each piece before changing state for the move.
+      --  would execute, from Helix_Piece_End, or as pieces of its chord if Helix_Split_Keeps_Sweep rejects the pieces
+      --  of the arc. A helix that the planner would execute as a line is queued as that line with
+      --  Add_E_Limited_Corner, split or not, as Validate_Homed_For_Helix expects. Validate each piece before changing
+      --  state for the move.
 
       procedure Ensure_Can_Queue_Planned_State
         (Planner : Planner_Interface'Class; Pending_Snapshots : Pending_Snapshot_Count := 1);
       --  Use before touching planner state or module state other than Planned_State when the command may later queue
-      --  Planned_State. If the pending state queue is full, this restores Planned_State to Last_Queued_State before
-      --  raising Gcode_Temporarily_Rejected_Error. An empty queue always has room for Pending_Snapshots snapshots, so
-      --  the command fits once the planner executes the corners that the queued snapshots wait for.
+      --  Planned_State. Pending_Snapshots counts the snapshots of state other than the feedrate, and one feedrate
+      --  change is always allowed for. If either pending queue is full, this restores Planned_State to
+      --  Last_Queued_State before raising Gcode_Temporarily_Rejected_Error. Empty queues always have room for the
+      --  command, so it fits once the planner executes the corners that the queued changes wait for.
 
       procedure Maybe_Queue_Planned_State (Planner : Planner_Interface'Class);
-      --  Queue Planned_State if it differs from Last_Queued_State. If the pending state queue is full, this restores
-      --  Planned_State to Last_Queued_State before raising Gcode_Temporarily_Rejected_Error. Callers relying on this
-      --  rollback must only have changed Planned_State since the last successfully queued state.
+      --  Queue the changes from Last_Queued_State to Planned_State: a new feedrate in Pending_Feedrates and any other
+      --  change as a snapshot in Pending_States. If a queue that a change needs is full, this restores Planned_State
+      --  to Last_Queued_State before raising Gcode_Temporarily_Rejected_Error, having queued neither. Callers relying
+      --  on this rollback must only have changed Planned_State since the last successfully queued state.
 
       procedure Queue_Stored_Position_Update
         (Planner : Planner_Interface'Class; Update : Stored_Position_Update_Event);
       --  Apply Update to Planned_Stored_Positions and queue it for the committed array. If the pending update queue is
       --  full, Planned_Stored_Positions is left unchanged and Gcode_Temporarily_Rejected_Error is raised.
 
+      procedure Number_Setting_Change (Setting : Saved_Motion_Setting);
+      --  Give a G-code change to Setting in Planned_State the next change number.
+
+      Last_Setting_Change             : Setting_Change_Number := 0;
+      Saved_Setting_Changes           : Setting_Change_Numbers := [others => 0];
+      --  Committed_State.Setting_Changes when M500 last saved each setting.
       Planned_State                   : Motion_State;
       Last_Queued_State               : Motion_State;
       Committed_State                 : Motion_State;
@@ -1405,6 +1568,9 @@ private
       Committed_Stored_Positions      : Saved_Position_Array := [others => <>];
       Committed_Corner_ID             : Planner_Corner_ID := 0;
       Pending_States                  : Pending_State_Queues.Queue;
+      --  Committing a snapshot keeps the committed feedrate, which only Pending_Feedrates changes, so the two queues
+      --  can be caught up separately.
+      Pending_Feedrates               : Pending_Feedrate_Queue;
       Pending_Stored_Position_Updates : Pending_Stored_Position_Update_Queues.Queue;
       Config                          : User_Config;
       Config_Data                     : Prunt.Config.Config_Data;

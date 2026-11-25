@@ -804,6 +804,13 @@ package body Prunt.Controller is
    end Cancellation_Is_Active;
 
    overriding
+   function Extrusion_Is_Allowed (This : Planner_Block_End_Context) return Boolean is
+      pragma Unreferenced (This);
+   begin
+      return My_Default_Modules_Children.Heaters.Extrusion_Is_Allowed;
+   end Extrusion_Is_Allowed;
+
+   overriding
    procedure Mark_Axis_Unhomed (This : Planner_Wrapper; Axis : Axis_Name) is
       Generation : Homing_Update_Generation;
    begin

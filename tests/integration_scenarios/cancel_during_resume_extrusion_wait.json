@@ -1,0 +1,89 @@
+{
+  "description": "As motion_pause_resume_waits_for_extrusion_temperature: the hotend cools below its cold extrusion minimum during a pause whose park retracted, and the heater pause action keeps the target, so resuming does not reheat it and the resume waits at the park position before its return. Cancel during that wait. Cancellation ends the wait, and the rest of the resume plan must not start before the reset that follows it, as its unretract would stop the machine. The machine stays parked and retracted, and moves normally after the cancellation.",
+  "config": {
+    "Thermistors": {
+      "Thermistors": {
+        "DUMMY_THERMISTOR": {
+          "Sensor_Model": {
+            "Kind": { "Selected": "Generic_3950" }
+          }
+        }
+      }
+    },
+    "Heaters": {
+      "Heaters": {
+        "DUMMY_HEATER": {
+          "Kind": {
+            "Selected": "Enabled",
+            "Children": {
+              "Enabled": {
+                "Thermistor": "DUMMY_THERMISTOR",
+                "Cold_Extrusion_Prevention": {
+                  "Kind": {
+                    "Selected": "Enabled",
+                    "Children": {
+                      "Enabled": { "Minimum_Temperature": 100.0 }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "Motion": {
+      "Pause_Park": {
+        "Kind": {
+          "Selected": "Relative_Park_Move",
+          "Children": {
+            "Relative_Park_Move": {
+              "Relative_Park_Move": {
+                "Out_Of_Bounds_Behavior": "ERROR_IF_OUT_OF_BOUNDS",
+                "X_Offset": 20.0,
+                "Y_Offset": 0.0,
+                "Z_Offset": 1.0,
+                "E_Offset": -0.5,
+                "Feedrate": 40.0,
+                "Return_Feedrate": 40.0
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "actions": [
+    { "kind": "set_thermistor_temperature", "temperature_c": 123.0 },
+    { "kind": "submit_gcode", "command": "G28" },
+    { "kind": "submit_gcode", "command": "M17 E" },
+    { "kind": "submit_gcode", "command": "G1 X10 Y20 F600" },
+    { "kind": "wait_idle", "timeout_s": 5.0 },
+    { "kind": "real_time_delay", "duration_s": 0.3 },
+    { "kind": "pause", "timeout_s": 8.0 },
+    { "kind": "advance_by_s", "duration_s": 4.0 },
+    { "kind": "check_position", "position": { "X": 30.0, "Y": 20.0, "Z": 1.0, "E": -0.5 }, "tolerance": 0.05 },
+    { "kind": "set_thermistor_temperature", "temperature_c": 40.0 },
+    { "kind": "real_time_delay", "duration_s": 0.3 },
+    { "kind": "resume", "wait_until_resumed": false },
+    { "kind": "advance_by_s", "duration_s": 2.0 },
+    { "kind": "check_position", "position": { "X": 30.0, "Y": 20.0, "Z": 1.0, "E": -0.5 }, "tolerance": 0.05 },
+    { "kind": "cancel_at_s", "time_s": 0.0 },
+    { "kind": "wait_idle", "timeout_s": 10.0 },
+    { "kind": "check_position", "position": { "X": 30.0, "Y": 20.0, "Z": 1.0, "E": -0.5 }, "tolerance": 0.05 },
+    { "kind": "submit_gcode", "command": "G1 X10 Y20 F600" },
+    { "kind": "wait_idle", "timeout_s": 10.0 }
+  ],
+  "expect": {
+    "final_position": { "X": 10.0, "Y": 20.0, "Z": 1.0, "E": -0.5 },
+    "position_tolerance": 0.05,
+    "max_position_offset": { "X": 0.001, "Y": 0.001, "Z": 0.001, "E": 0.001 },
+    "event_order": [
+      { "kind": "pause", "label": "pause_requested" },
+      { "kind": "pause", "label": "resume_requested" },
+      { "kind": "cancel", "label": "cancel_requested" },
+      { "kind": "cancel", "label": "cancel_completed" },
+      { "kind": "gcode", "label": "submit_gcode", "value": "G1 X10 Y20 F600" }
+    ]
+  }
+}

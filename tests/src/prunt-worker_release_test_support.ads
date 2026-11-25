@@ -179,5 +179,8 @@ package Prunt.Worker_Release_Test_Support is
    overriding
    function Cancellation_Is_Active (This : Idle_Block_End) return Boolean
    is (False);
+   overriding
+   function Extrusion_Is_Allowed (This : Idle_Block_End) return Boolean
+   is (True);
 
 end Prunt.Worker_Release_Test_Support;

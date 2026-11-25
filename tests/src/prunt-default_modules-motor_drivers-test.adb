@@ -171,6 +171,9 @@ package body Prunt.Default_Modules.Motor_Drivers.Test is
    overriding
    function Cancellation_Is_Active (This : Mock_Context) return Boolean
    is (Cancelling);
+   overriding
+   function Extrusion_Is_Allowed (This : Mock_Context) return Boolean
+   is (True);
 
    overriding
    procedure Wait_For_Idle (This : Mock_Context) is

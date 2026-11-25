@@ -340,6 +340,20 @@ package Prunt.Motion_Planner is
 
    type Max_Corners_Type is range 2 .. 2**63 - 1;
 
+   Planner_Block_Capacity : constant := 5;
+   --  The number of blocks in each Planner's ring: the planned blocks that wait for execution or are executing.
+
+   Default_Planner_Input_Queue_Length : constant := 1_000;
+   --  The length of a Planner's input queue unless it is instantiated with another.
+
+   function Max_Unexecuted_Corners
+     (Max_Corners : Max_Corners_Type; Input_Queue_Length : Max_Corners_Type'Base := Default_Planner_Input_Queue_Length)
+      return Max_Corners_Type
+   is (Planner_Block_Capacity * (Max_Corners + 1) + Input_Queue_Length);
+   --  Return the most corner IDs that a Planner with these limits can assign beyond its last executed corner. Every
+   --  command in its input queue is assigned at most one, and every block in its ring at most one per corner and one
+   --  for the flush that closes it. Its consumers publish a block's corners as they execute them, before releasing it.
+
    type Max_Corners_Extra_Data_Type is range 2 .. 2**63 - 1;
 
 private

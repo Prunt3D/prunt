@@ -254,6 +254,10 @@ package Prunt.Module_Types is
    --  effect until Process_After_Block returns, so any handler that may wait indefinitely must poll this and return
    --  early once it is True.
 
+   function Extrusion_Is_Allowed (This : Block_End_Context) return Boolean is abstract;
+   --  Return whether every heater with cold extrusion prevention measures at least its minimum temperature now. The
+   --  step generator stops the machine if E moves while one does not.
+
    procedure Process_After_Block (This : Extra_Block_Resetting_Data; Context : Block_End_Context'Class) is null;
    --  Process resetting data after motion has stopped at the end of a planner block.
 
@@ -304,8 +308,10 @@ package Prunt.Module_Types is
 
    function Extrusion_Is_Allowed (This : Pause_Context) return Boolean is abstract;
    --  Return whether every heater with cold extrusion prevention measured at least its minimum temperature when pause
-   --  or resume handling began. The step generator stops the machine if E moves while one does not, so a plan should
-   --  only move E if this is True.
+   --  or resume handling began. The step generator stops the machine if E moves while one does not, so a pause plan
+   --  should only move E if this is True. A resume plan runs after the resume work of other modules, which may reheat
+   --  the extruder, and may have to move E back, so it should instead wait at a block end until
+   --  Block_End_Context.Extrusion_Is_Allowed before moving E.
 
    type Pause_Handler is synchronized interface;
 

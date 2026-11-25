@@ -69,6 +69,9 @@ package body Prunt.Default_Modules.Machine_Idle_Timeout.Test is
    overriding
    function Cancellation_Is_Active (This : Mock_Context) return Boolean
    is (False);
+   overriding
+   function Extrusion_Is_Allowed (This : Mock_Context) return Boolean
+   is (True);
 
    overriding
    procedure Log (This : Mock_Context; Message : Virtual_String) is

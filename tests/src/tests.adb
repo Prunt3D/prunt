@@ -288,9 +288,10 @@ procedure Tests is
    package Kinematics_Test is new Excessive_Extrusion_Kinematics.Test;
    package Excessive_Extrusion_Motion is new
      Machine_Idle_Timeout_Test_Default_Modules.Motion
-       (Config_Saving_Module       => Machine_Idle_Timeout_Test_Config_Saving,
-        Kinematics_Module          => Excessive_Extrusion_Kinematics,
-        Pending_State_Queue_Length => 10);
+       (Config_Saving_Module          => Machine_Idle_Timeout_Test_Config_Saving,
+        Kinematics_Module             => Excessive_Extrusion_Kinematics,
+        Pending_State_Queue_Length    => 10,
+        Pending_Feedrate_Queue_Length => 20);
    package Excessive_Extrusion_Test is new Excessive_Extrusion_Motion.Test;
    package Input_Shapers_Module is new
      Machine_Idle_Timeout_Test_Default_Modules.Input_Shapers

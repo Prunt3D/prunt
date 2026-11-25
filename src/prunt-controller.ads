@@ -473,9 +473,10 @@ private
            Interpolation_Time   => Interpolation_Time);
       package Motion is new
         My_Default_Modules.Motion
-          (Config_Saving_Module       => Config_Saving,
-           Kinematics_Module          => Kinematics,
-           Pending_State_Queue_Length => Max_Planner_Block_Corners);
+          (Config_Saving_Module          => Config_Saving,
+           Kinematics_Module             => Kinematics,
+           Pending_State_Queue_Length    => Max_Planner_Block_Corners,
+           Pending_Feedrate_Queue_Length => Motion_Planner.Max_Unexecuted_Corners (Max_Planner_Block_Corners));
       package Thermistors is new My_Default_Modules.Thermistors (Thermistor_Hardware => Hardware.Thermistor_Hardware);
       package Heaters is new
         My_Default_Modules.Heaters
@@ -1432,6 +1433,10 @@ private
    overriding
    function Cancellation_Is_Active (This : Planner_Block_End_Context) return Boolean;
    --  Report whether the G-code cancellation barrier is active, which covers both cancellation and shutdown.
+
+   overriding
+   function Extrusion_Is_Allowed (This : Planner_Block_End_Context) return Boolean;
+   --  Return the measured permission that the step generator checks before it moves E.
 
    overriding
    procedure Validate_Extrusion (This : Planner_Wrapper; E_Delta : Length);
