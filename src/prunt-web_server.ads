@@ -36,6 +36,7 @@ with GNAT.Sockets.Connection_State_Machine.HTTP_Server; use GNAT.Sockets.Connect
 with GNAT.Sockets.Server;                               use GNAT.Sockets.Server;
 with Prunt.Config;
 with Prunt.Exception_Occurrence_Holders;
+with Prunt.Gcode_Queues;
 with Prunt.Logger;
 with Prunt.Machine_Control;
 with Prunt.Update_Checker;
@@ -54,7 +55,7 @@ generic
    with
      procedure Submit_Gcode_Command
        (Command : Virtual_String; Succeeded : out Boolean; Command_ID : out Gcode_Command_ID);
-   with procedure Submit_Gcode_File (Path : Virtual_String; Succeeded : out Boolean);
+   with procedure Submit_Gcode_File (Path : Virtual_String; Result : out Gcode_Queues.File_Submission_Result);
    with function Parse_Machine_Control (Action : String; Request_Body : String) return Machine_Control.Parse_Result;
    with
      procedure Submit_Machine_Control
@@ -62,7 +63,7 @@ generic
         Result     : out Machine_Control.Submission_Result;
         Command_ID : out Gcode_Command_ID;
         Message    : out Virtual_String);
-   with procedure Submit_Print_Time_Estimate (Path : Virtual_String; Succeeded : out Boolean);
+   with procedure Submit_Print_Time_Estimate (Path : Virtual_String; Result : out Gcode_Queues.File_Submission_Result);
    with procedure Forget_Replaced_File (Path : Virtual_String);
    --  Called once an upload has been moved to Path, replacing any file there.
    with procedure Pause_Stepgen;
@@ -310,7 +311,6 @@ private
            Input_Size => Input_Size,
            Output_Size => Output_Size)
    with record
-      Request_Start_Time      : Ada.Real_Time.Time;
       Content                 : Extra_Client_Content;
       WebSocket_Speed_Divisor : WebSocket_Message_Index_Type := 20;
       WebSocket_Send_Failed   : Boolean := False;
@@ -523,7 +523,9 @@ private
       Wizard_Response : Ada.Strings.Unbounded.Unbounded_String;
       --  The HTTP status and UTF-8 response that Handle_Wizard_Request returned, for a wizard cancellation.
       Error           : Ada.Strings.Unbounded.Unbounded_String;
-      --  The information of the exception that the call raised, or empty when it returned.
+      --  The information of the exception that the call raised, as UTF-8 with each ill-formed sequence replaced by
+      --  U+FFFD, or empty when it returned. Canceller puts a fixed message here instead when recording the
+      --  information fails.
    end record;
 
    type Cancellation_State is (No_Cancellation, Cancellation_Waiting, Cancellation_Running, Cancellation_Finished);
@@ -664,10 +666,6 @@ private
    procedure Do_Body (Client : in out Prunt_Client);
    --  Select and initialize the body destination for POST buffering or a validated upload PUT. An upload PUT only
    --  receives its body if it can take a slot from Upload_Finishes, and is otherwise refused.
-
-   overriding
-   procedure Initialize (Client : in out Prunt_Client);
-   --  Initialize the base HTTP client and record the start time used by long-poll request timeouts.
 
    overriding
    procedure Finalize (Client : in out Prunt_Client);

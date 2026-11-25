@@ -33,6 +33,7 @@ with GNAT.OS_Lib;
 with Prunt.Config;
 with Prunt.Controller;
 with Prunt.Controller_Generic_Types;
+with Prunt.Gcode_Queues;
 with Prunt.Integration_Config_Overlays;
 with Prunt.Integration_Test_Catalog;
 with Prunt.JSON;            use Prunt.JSON;
@@ -245,7 +246,7 @@ package body Prunt.Integration_Test_Harness is
      (Action      : JSON_Value;
       Submit      :
         access procedure (Command : Virtual_String; Succeeded : out Boolean; Command_ID : out Gcode_Command_ID);
-      Submit_File : access procedure (Path : Virtual_String; Succeeded : out Boolean);
+      Submit_File : access procedure (Path : Virtual_String; Result : out Prunt.Gcode_Queues.File_Submission_Result);
       Cancel      : access procedure (Succeeded : out Boolean));
    procedure Run_Cancel_At (At_Time : Time; Cancel : access procedure (Succeeded : out Boolean));
    procedure Run_Expectations (Expect : JSON_Value);
@@ -1445,7 +1446,7 @@ package body Prunt.Integration_Test_Harness is
      (Action      : JSON_Value;
       Submit      :
         access procedure (Command : Virtual_String; Succeeded : out Boolean; Command_ID : out Gcode_Command_ID);
-      Submit_File : access procedure (Path : Virtual_String; Succeeded : out Boolean);
+      Submit_File : access procedure (Path : Virtual_String; Result : out Prunt.Gcode_Queues.File_Submission_Result);
       Cancel      : access procedure (Succeeded : out Boolean))
    is
       Kind : constant String := VSS.Strings.Conversions.To_UTF_8_String (Virtual_String'(Action.Get ("kind").Get));
@@ -1564,8 +1565,10 @@ package body Prunt.Integration_Test_Harness is
          end;
       elsif Kind = "submit_gcode_file" then
          declare
-            Path    : Virtual_String := Prunt.Next_Test_Filename;
-            Success : Boolean := False;
+            use all type Prunt.Gcode_Queues.File_Submission_Result;
+
+            Path       : Virtual_String := Prunt.Next_Test_Filename;
+            Submission : Prunt.Gcode_Queues.File_Submission_Result;
          begin
             if Action.Has_Field ("path") then
                Path := Action.Get ("path").Get;
@@ -1577,22 +1580,30 @@ package body Prunt.Integration_Test_Harness is
             if Action.Has_Field ("expect_rejected") and then Boolean'(Action.Get ("expect_rejected").Get) then
                --  Check once, without advancing the simulated machine, that the controller refuses the file, as it
                --  does while another file is queued or running.
-               Submit_File (Path, Success);
-               Assert (not Success, "The controller accepted a G-code file while another was queued or running.");
+               Submit_File (Path, Submission);
+               Assert
+                 (Submission = Queue_Busy,
+                  "The controller did not refuse a G-code file as busy while another was queued or running: "
+                  & Submission'Image);
                return;
             end if;
             Samples_At_File_Submit := Machine.Sample_Count;
             declare
                Deadline : constant Ada.Calendar.Time := Ada.Calendar."+" (Ada.Calendar.Clock, Submit_Timeout_S);
             begin
-               while not Success loop
-                  Submit_File (Path, Success);
-                  exit when Success;
+               loop
+                  Submit_File (Path, Submission);
+                  exit when Submission /= Queue_Busy;
                   Advance_By (0.002 * s, Submit_Empty_Wait_Limit);
                   Assert (Ada.Calendar.Clock < Deadline, "Timed out submitting G-code file.");
                end loop;
             end;
-            Assert (Success, "Controller rejected G-code file: " & VSS.Strings.Conversions.To_UTF_8_String (Path));
+            Assert
+              (Submission = File_Queued,
+               "Controller rejected G-code file: "
+               & VSS.Strings.Conversions.To_UTF_8_String (Path)
+               & ": "
+               & Submission'Image);
          end;
       elsif Kind = "estimate_gcode_file" then
          --  Write "commands" to a new file, or use "path", and ask the controller to estimate it without running it.
@@ -1602,23 +1613,29 @@ package body Prunt.Integration_Test_Harness is
          --  its "path".
          declare
             use all type Prunt.Print_Time_Estimates.Estimate_Phase;
+            use all type Prunt.Gcode_Queues.File_Submission_Result;
 
-            Path     : Virtual_String := Prunt.Next_Test_Filename;
-            Success  : Boolean;
-            Deadline : constant Ada.Calendar.Time := Ada.Calendar."+" (Ada.Calendar.Clock, Duration (60.0));
-            Estimate : Controller_Instance.Print_Time_Estimate;
+            Path       : Virtual_String := Prunt.Next_Test_Filename;
+            Submission : Prunt.Gcode_Queues.File_Submission_Result;
+            Deadline   : constant Ada.Calendar.Time := Ada.Calendar."+" (Ada.Calendar.Clock, Duration (60.0));
+            Estimate   : Controller_Instance.Print_Time_Estimate;
          begin
             if Action.Has_Field ("path") then
                Path := Action.Get ("path").Get;
             end if;
             Write_Gcode_File (Action, Path);
             Log_Event ("estimate", "estimate_gcode_file", Value => VSS.Strings.Conversions.To_UTF_8_String (Path));
-            Controller_Instance.Submit_Print_Time_Estimate (Path, Success);
+            Controller_Instance.Submit_Print_Time_Estimate (Path, Submission);
 
             if Action.Has_Field ("expect_rejected") and then Boolean'(Action.Get ("expect_rejected").Get) then
-               Assert (not Success, "The controller accepted an estimate while G-code was queued or running.");
+               Assert
+                 (Submission = Queue_Busy,
+                  "The controller did not refuse an estimate as busy while G-code was queued or running: "
+                  & Submission'Image);
             else
-               Assert (Success, "The controller refused to estimate an idle file.");
+               Assert
+                 (Submission = File_Queued,
+                  "The controller refused to estimate an idle file: " & Submission'Image);
                loop
                   Estimate := Controller_Instance.Get_Print_Time_Estimate;
                   exit when Estimate.File_Name = Path and then Estimate.Phase in Estimated | Estimate_Cancelled;

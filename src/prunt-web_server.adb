@@ -224,13 +224,6 @@ package body Prunt.Web_Server is
    end Get;
 
    overriding
-   procedure Initialize (Client : in out Prunt_Client) is
-   begin
-      Initialize (HTTP_Client (Client));
-      Client.Request_Start_Time := Clock;
-   end Initialize;
-
-   overriding
    procedure Connected (Client : in out Prunt_Client) is
    begin
       GNAT.Sockets.Set_Socket_Option (Client.Get_Socket, IP_Protocol_For_TCP_Level, (Keep_Alive_Idle, 30));
@@ -436,7 +429,7 @@ package body Prunt.Web_Server is
    exception
       when E : others =>
          My_Logger.Log
-           (Conversions.To_Virtual_String
+           (Exception_Occurrence_Holders.UTF_8_Text
               ("Failed to delete incomplete upload " & Temporary_Path & ": " & Exception_Information (E)));
    end Delete_Incomplete_Upload;
 
@@ -731,7 +724,7 @@ package body Prunt.Web_Server is
             when E : others =>
                Upload_Finishes.End_Wake;
                My_Logger.Log
-                 (Conversions.To_Virtual_String
+                 (Exception_Occurrence_Holders.UTF_8_Text
                     ("Unhandled exception in Web_Server.Upload_Finisher: " & Exception_Information (E)));
          end;
       end loop;
@@ -815,11 +808,15 @@ package body Prunt.Web_Server is
    begin
       loop
          declare
-            Job    : Cancellation_Job;
-            Result : Cancellation_Result;
-            Wake   : Prunt_Client_Access;
+            Job     : Cancellation_Job;
+            Result  : Cancellation_Result;
+            Wake    : Prunt_Client_Access;
+            Running : Boolean := False;
+            --  Whether Complete has yet to record the end of the call that Next returned. Until it does, the client of
+            --  the call waits for a reply that never comes and Submit refuses every later cancellation.
          begin
             Cancellations.Next (Job);
+            Running := True;
             begin
                case Job.Kind is
                   when Gcode_Cancellation  =>
@@ -840,12 +837,14 @@ package body Prunt.Web_Server is
                end case;
             exception
                when E : others =>
+                  --  The message can hold any bytes, such as hardware text or a multibyte character that the runtime
+                  --  cut at 200 bytes, so ill-formed UTF-8 is replaced here rather than left to fail a conversion.
                   Result.Succeeded := False;
-                  Result.Error := Ada.Strings.Unbounded.To_Unbounded_String (Exception_Information (E));
-                  My_Logger.Log
-                    (Conversions.To_Virtual_String
-                       ("Unhandled exception in Web_Server.Canceller: " & Exception_Information (E)));
+                  Result.Error :=
+                    Ada.Strings.Unbounded.To_Unbounded_String
+                      (Conversions.To_UTF_8_String (Exception_Occurrence_Holders.Exception_Information_Text (E)));
             end;
+            Running := False;
             Cancellations.Complete (Result, Wake);
 
             if Wake /= null then
@@ -854,11 +853,30 @@ package body Prunt.Web_Server is
             end if;
 
             Cancellations.End_Wake;
+
+            --  Logged only once the result is published, so that nothing that goes wrong with the log message can
+            --  leave the cancellation running.
+            if Ada.Strings.Unbounded.Length (Result.Error) /= 0 then
+               My_Logger.Log
+                 (Exception_Occurrence_Holders.UTF_8_Text
+                    ("Unhandled exception in Web_Server.Canceller: "
+                     & Ada.Strings.Unbounded.To_String (Result.Error)));
+            end if;
          exception
             when E : others =>
+               if Running then
+                  --  The failure came before the result was published. The waiting client is not woken here, so it
+                  --  gets this when the socket server next polls it.
+                  Cancellations.Complete
+                    ((Error  =>
+                        Ada.Strings.Unbounded.To_Unbounded_String
+                          ("The cancellation failed. The log holds the details."),
+                      others => <>),
+                     Wake);
+               end if;
                Cancellations.End_Wake;
                My_Logger.Log
-                 (Conversions.To_Virtual_String
+                 (Exception_Occurrence_Holders.UTF_8_Text
                     ("Unhandled exception in Web_Server.Canceller: " & Exception_Information (E)));
          end;
       end loop;
@@ -887,7 +905,7 @@ package body Prunt.Web_Server is
       when E : others =>
          --  Finalize calls this, and must still release the rest of the client.
          My_Logger.Log
-           (Conversions.To_Virtual_String
+           (Exception_Occurrence_Holders.UTF_8_Text
               ("Unhandled exception in Release_Extra_HTTP_Content: " & Exception_Information (E)));
    end Release_Extra_Content;
 
@@ -968,27 +986,33 @@ package body Prunt.Web_Server is
             Reply_JSON (Client, 200, "OK", Get_Wizard_State, Get);
          elsif Status.File = "update-check" then
             declare
-               Update_Available : Boolean;
-               Update_URL       : Virtual_String;
+               Result : constant My_Update_Checker.Check_Result := My_Update_Checker.Latest_Result;
             begin
-               select
-                  My_Update_Checker.Checker.Get_Update_URL (Update_Available, Update_URL);
-                  Reply_JSON
-                    (Client,
-                     200,
-                     "OK",
-                     Virtual_String'
-                       (+("{""Available"":" & (if Update_Available then "true" else "false") & ",""URL"":")
-                        & JSON.Escape_String (Update_URL)
-                        & "}"),
-                     Get);
-               else
-                  if Client.Request_Start_Time + Seconds (30) < Clock then
-                     Reply_Text (Client, 500, "Internal Server Error", "Update check timed out.", Get);
-                  else
-                     raise Content_Not_Ready;
-                  end if;
-               end select;
+               --  The checker may be fetching or waiting to retry, so this replies with what it last published
+               --  instead of waiting for it.
+               case Result.State is
+                  when My_Update_Checker.Pending =>
+                     Reply_Text (Client, 503, "Service Unavailable", "Update check has not finished.", Get);
+
+                  when My_Update_Checker.Checked =>
+                     Reply_JSON
+                       (Client,
+                        200,
+                        "OK",
+                        Virtual_String'
+                          (+("{""Available"":" & (if Result.Update_Available then "true" else "false") & ",""URL"":")
+                           & JSON.Escape_String (Result.Update_URL)
+                           & "}"),
+                        Get);
+
+                  when My_Update_Checker.Failed  =>
+                     Reply_Text
+                       (Client,
+                        500,
+                        "Internal Server Error",
+                        "Update check failed: " & Conversions.To_UTF_8_String (Result.Failure),
+                        Get);
+               end case;
             end;
          elsif Web_Server_Resources.Get_Content ((if Status.File = "" then "index.html" else Status.File)) /= null then
             Send_Status_Line (Client, 200, "OK");
@@ -1183,7 +1207,7 @@ package body Prunt.Web_Server is
          Release_Extra_Content (Client);
          Reply_Text (Client, 500, "Internal Server Error", Exception_Information (E), Get);
          My_Logger.Log
-           (Conversions.To_Virtual_String
+           (Exception_Occurrence_Holders.UTF_8_Text
               ("Unhandled exception in Web_Server.Do_Get_Head: " & Exception_Information (E)));
          Save_Occurrence (Client, E);
    end Do_Get_Head;
@@ -1348,24 +1372,32 @@ package body Prunt.Web_Server is
                     Compose
                       (Containing_Directory => "uploads",
                        Name                 => Post_Bodies.To_String (Client.Content.Post_Content.Content));
-                  Succeeded : Boolean;
+                  Result    : Gcode_Queues.File_Submission_Result;
                begin
-                  if Exists (File_Path) and then Kind (File_Path) /= Ordinary_File then
+                  if not Exists (File_Path) then
+                     Reply_Text (Client, 404, "Not Found", "No such file in the uploads directory.", True);
+                  elsif Kind (File_Path) /= Ordinary_File then
                      Reply_Text (Client, 500, "Internal Server Error", "File exists but is not a regular file.", True);
                   else
-                     Submit_Gcode_File (+File_Path, Succeeded);
-                     if Succeeded then
-                        Reply_Text (Client, 204, "No Content", "", True);
-                     elsif not Get_Busy_Reason.Is_Empty then
-                        Reply_Text (Client, 409, "Conflict", Conversions.To_UTF_8_String (Get_Busy_Reason), True);
-                     else
-                        Reply_Text
-                          (Client,
-                           500,
-                           "Internal Server Error",
-                           "Can not run file while another file is running.",
-                           True);
-                     end if;
+                     Submit_Gcode_File (+File_Path, Result);
+                     case Result is
+                        when Gcode_Queues.File_Queued      =>
+                           Reply_Text (Client, 204, "No Content", "", True);
+
+                        when Gcode_Queues.Queue_Busy       =>
+                           if not Get_Busy_Reason.Is_Empty then
+                              Reply_Text
+                                (Client, 409, "Conflict", Conversions.To_UTF_8_String (Get_Busy_Reason), True);
+                           else
+                              Reply_Text
+                                (Client, 409, "Conflict", "Can not run file while another file is running.", True);
+                           end if;
+
+                        when Gcode_Queues.File_Open_Failed =>
+                           --  Such as a file without read permission, or one deleted since the check above.
+                           Reply_Text
+                             (Client, 500, "Internal Server Error", "The file can not be opened for reading.", True);
+                     end case;
                   end if;
                end;
             end if;
@@ -1383,24 +1415,34 @@ package body Prunt.Web_Server is
                     Compose
                       (Containing_Directory => "uploads",
                        Name                 => Post_Bodies.To_String (Client.Content.Post_Content.Content));
-                  Succeeded : Boolean;
+                  Result    : Gcode_Queues.File_Submission_Result;
                begin
                   if not Exists (File_Path) or else Kind (File_Path) /= Ordinary_File then
                      Reply_Text (Client, 404, "Not Found", "No such file in the uploads directory.", True);
                   else
-                     Submit_Print_Time_Estimate (+File_Path, Succeeded);
-                     if Succeeded then
-                        Reply_Text (Client, 204, "No Content", "", True);
-                     elsif not Get_Busy_Reason.Is_Empty then
-                        Reply_Text (Client, 409, "Conflict", Conversions.To_UTF_8_String (Get_Busy_Reason), True);
-                     else
-                        Reply_Text
-                          (Client,
-                           409,
-                           "Conflict",
-                           "Can not estimate a file while G-code is queued or running.",
-                           True);
-                     end if;
+                     Submit_Print_Time_Estimate (+File_Path, Result);
+                     case Result is
+                        when Gcode_Queues.File_Queued      =>
+                           Reply_Text (Client, 204, "No Content", "", True);
+
+                        when Gcode_Queues.Queue_Busy       =>
+                           if not Get_Busy_Reason.Is_Empty then
+                              Reply_Text
+                                (Client, 409, "Conflict", Conversions.To_UTF_8_String (Get_Busy_Reason), True);
+                           else
+                              Reply_Text
+                                (Client,
+                                 409,
+                                 "Conflict",
+                                 "Can not estimate a file while G-code is queued or running.",
+                                 True);
+                           end if;
+
+                        when Gcode_Queues.File_Open_Failed =>
+                           --  Such as a file without read permission, or one deleted since the check above.
+                           Reply_Text
+                             (Client, 500, "Internal Server Error", "The file can not be opened for reading.", True);
+                     end case;
                   end if;
                end;
             end if;
@@ -1583,7 +1625,8 @@ package body Prunt.Web_Server is
       when E : others =>
          Reply_Text (Client, 500, "Internal Server Error", Exception_Information (E), True);
          My_Logger.Log
-           (Conversions.To_Virtual_String ("Unhandled exception in Web_Server.Do_Post: " & Exception_Information (E)));
+           (Exception_Occurrence_Holders.UTF_8_Text
+              ("Unhandled exception in Web_Server.Do_Post: " & Exception_Information (E)));
          Save_Occurrence (Client, E);
    end Do_Post;
 
@@ -1718,7 +1761,8 @@ package body Prunt.Web_Server is
       when E : others =>
          Reply_Text (Client, 500, "Internal Server Error", Exception_Information (E), True);
          My_Logger.Log
-           (Conversions.To_Virtual_String ("Unhandled exception in Web_Server.Do_Put: " & Exception_Information (E)));
+           (Exception_Occurrence_Holders.UTF_8_Text
+              ("Unhandled exception in Web_Server.Do_Put: " & Exception_Information (E)));
          Save_Occurrence (Client, E);
    end Do_Put;
 
@@ -2157,7 +2201,7 @@ package body Prunt.Web_Server is
                --  The HTTP server raises End_Error once the peer has closed the connection or the WebSocket is
                --  closing, which happens whenever a browser tab is closed, so only other failures are logged.
                My_Logger.Log
-                 (Conversions.To_Virtual_String
+                 (Exception_Occurrence_Holders.UTF_8_Text
                     ("Closing a WebSocket connection after a failed send: "
                      & Exception_Name (E)
                      & ": "

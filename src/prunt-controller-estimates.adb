@@ -1226,7 +1226,7 @@ package body Estimates is
          Store.Report_Problem
            (Line_Of_Corner (Executed + 1),
             "Planning failed, which would stop the machine: "
-            & Conversions.To_Virtual_String (Ada.Exceptions.Exception_Message (E)));
+            & Exception_Occurrence_Holders.UTF_8_Text (Ada.Exceptions.Exception_Message (E)));
          Pass_Failed := True;
          Requests.Release_Producer;
          My_Estimating_Motion_Planner.Release (Block);
@@ -1247,7 +1247,7 @@ package body Estimates is
                Store.Report_Problem
                  (Reading_Line,
                   "Internal error while timing the estimate: "
-                  & Conversions.To_Virtual_String (Ada.Exceptions.Exception_Information (E)));
+                  & Exception_Occurrence_Holders.Exception_Information_Text (E));
                Pass_Failed := True;
                Requests.Release_Producer;
          end;
@@ -1328,7 +1328,7 @@ package body Estimates is
                Store.Report_Problem
                  (Line,
                   "This line would be rejected, which ends the file: "
-                  & Conversions.To_Virtual_String (Ada.Exceptions.Exception_Message (E)));
+                  & Exception_Occurrence_Holders.UTF_8_Text (Ada.Exceptions.Exception_Message (E)));
                Problem := True;
                return;
 
@@ -1339,7 +1339,7 @@ package body Estimates is
                   Store.Report_Problem
                     (Line,
                      "This line would stop the machine with an error: "
-                     & Conversions.To_Virtual_String
+                     & Exception_Occurrence_Holders.UTF_8_Text
                          (Ada.Exceptions.Exception_Name (E) & ": " & Ada.Exceptions.Exception_Message (E)));
                end if;
                Problem := True;
@@ -1475,7 +1475,7 @@ package body Estimates is
                   Store.Report_Problem
                     (Failed_Line,
                      "This line could not be read, which ends the file: "
-                     & Conversions.To_Virtual_String (Ada.Exceptions.Exception_Message (E)));
+                     & Exception_Occurrence_Holders.UTF_8_Text (Ada.Exceptions.Exception_Message (E)));
                   Problem := True;
                   exit Read_Lines;
             end;
@@ -1508,8 +1508,7 @@ package body Estimates is
          Problem := True;
          Store.Report_Problem
            (Reading_Line,
-            "Internal error while estimating: "
-            & Conversions.To_Virtual_String (Ada.Exceptions.Exception_Information (E)));
+            "Internal error while estimating: " & Exception_Occurrence_Holders.Exception_Information_Text (E));
          Pass_Failed := True;
          Requests.Release_Producer;
          begin
@@ -1518,7 +1517,7 @@ package body Estimates is
             when Cleanup_Error : others =>
                My_Logger.Log
                  ("Error while stopping a print-time estimate: "
-                  & Conversions.To_Virtual_String (Ada.Exceptions.Exception_Information (Cleanup_Error)));
+                  & Exception_Occurrence_Holders.Exception_Information_Text (Cleanup_Error));
          end;
          Store.Finish (Item.Generation, (if Refinement and then not Stop_Requested then Stopped_Early else Cancelled));
    end Run_Pass;
@@ -1590,8 +1589,7 @@ package body Estimates is
          exception
             when E : others =>
                My_Logger.Log
-                 ("Print-time estimate failed: "
-                  & Conversions.To_Virtual_String (Ada.Exceptions.Exception_Information (E)));
+                 ("Print-time estimate failed: " & Exception_Occurrence_Holders.Exception_Information_Text (E));
          end;
       end loop;
    end Producer;
@@ -1666,8 +1664,7 @@ package body Estimates is
          Requests.Replace (Item);
          Store.Forget (Generation);
          My_Logger.Log
-           ("Could not start a print-time estimate: "
-            & Conversions.To_Virtual_String (Ada.Exceptions.Exception_Information (E)));
+           ("Could not start a print-time estimate: " & Exception_Occurrence_Holders.Exception_Information_Text (E));
    end Submit;
 
    procedure Start_For_File

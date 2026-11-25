@@ -22,6 +22,7 @@ pragma Extensions_Allowed (On);
 with Ada.Exceptions;
 with Ada.Strings;
 with Ada.Strings.Fixed;
+with Prunt.Exception_Occurrence_Holders;
 with Prunt.JSON;
 
 package body Prunt.Machine_Control is
@@ -152,7 +153,7 @@ package body Prunt.Machine_Control is
       end Axis_Value;
 
       function Invalid (Message : String) return Parse_Result
-      is ((Outcome => Invalid_Request, Message => +Message));
+      is ((Outcome => Invalid_Request, Message => Exception_Occurrence_Holders.UTF_8_Text (Message)));
    begin
       if Action
         not in "jog" | "home" | "motors-off" | "motors-on" | "heater-target" | "feedrate-scale" | "flow-scale"

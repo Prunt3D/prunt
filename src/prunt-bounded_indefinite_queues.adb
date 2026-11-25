@@ -156,6 +156,33 @@ package body Prunt.Bounded_Indefinite_Queues is
       end;
    end Can_Enqueue;
 
+   function Free_Storage (This : Queue) return Storage_Count is
+   begin
+      if This.Subpool = null then
+         return Rounded_Storage_Size;
+      end if;
+
+      declare
+         Subpool   : Queue_Elements_Subpool renames This.Subpool.all;
+         Next_Free : constant System.Address := Aligned_Address (Subpool.Current_Free, Capacity_Alignment);
+         --  Every allocation is aligned to a divisor of Capacity_Alignment, so allocations rounded up to it fit from
+         --  here on.
+         After_Newest : constant Storage_Offset := Storage_Offset'Max (0, (Subpool.End_Address + 1) - Next_Free);
+      begin
+         if Subpool.Head_Address = System.Null_Address then
+            --  Allocation runs from Current_Free, which is the start of the storage, to its end.
+            return After_Newest;
+         elsif Subpool.Current_Free <= Subpool.Head_Address then
+            --  Enqueues have wrapped round and fill the run up to the head.
+            return Storage_Offset'Max (0, Subpool.Head_Address - Next_Free);
+         else
+            --  Enqueues fill the run after the newest item until an allocation does not fit there, then wrap round to
+            --  the run before the head, which starts aligned to Capacity_Alignment.
+            return Storage_Offset'Max (After_Newest, Subpool.Head_Address - Subpool.Start_Address);
+         end if;
+      end;
+   end Free_Storage;
+
    procedure Dequeue (This : in out Queue; Item : out Element_Type) is
       Old_Head : Node_Access := This.Head;
    begin

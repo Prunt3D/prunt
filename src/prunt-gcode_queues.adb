@@ -20,6 +20,7 @@
 with Ada.Exceptions;
 with Ada.IO_Exceptions;
 with Ada.Strings.Unbounded;
+with Prunt.Exception_Occurrence_Holders;
 with Prunt.Mockable.Text_IO.Unbounded_IO;
 with VSS.Strings.Conversions;
 
@@ -157,7 +158,8 @@ package body Prunt.Gcode_Queues is
    end Move;
 
    protected body Queue is
-      procedure Try_Claim (Reason : Virtual_String; Succeeded : out Boolean) is
+      procedure Try_Claim
+        (Reason : Virtual_String; Machine_Busy : not null access function return Boolean; Succeeded : out Boolean) is
       begin
          Succeeded :=
            not Claimed
@@ -166,7 +168,8 @@ package body Prunt.Gcode_Queues is
            and then not File_Starting
            and then not Command_Pending
            and then not Control_Pending
-           and then not Is_Open (Pending_Estimate);
+           and then not Is_Open (Pending_Estimate)
+           and then not Machine_Busy.all;
          if Succeeded then
             Claimed := True;
             Current_Claim := Reason;
@@ -185,23 +188,24 @@ package body Prunt.Gcode_Queues is
       end Claim_Reason;
 
       procedure Try_Set_File
-        (File_Name : Virtual_String; File_Running : not null access function return Boolean; Succeeded : out Boolean)
-      is
+        (File_Name    : Virtual_String;
+         File_Running : not null access function return Boolean;
+         Result       : out File_Submission_Result) is
       begin
          if Claimed or else Is_Open (Current_File) or else File_Starting or else File_Running.all then
-            Succeeded := False;
+            Result := Queue_Busy;
          else
             begin
                Open (Current_File, File_Name);
                Current_File_Name := File_Name;
-               Succeeded := True;
+               Result := File_Queued;
             exception
                --  Expected filesystem failures are ordinary failed opens. Let unexpected exceptions propagate.
                when Ada.IO_Exceptions.Name_Error | Ada.IO_Exceptions.Use_Error | Ada.IO_Exceptions.Device_Error =>
-                  Succeeded := False;
+                  Result := File_Open_Failed;
             end;
 
-            if Succeeded then
+            if Result = File_Queued then
                Close (Estimate_Reader);
                begin
                   --  From the open file rather than by name, as an upload can replace the file at any time.
@@ -216,10 +220,11 @@ package body Prunt.Gcode_Queues is
       end Try_Set_File;
 
       procedure Try_Set_Estimate
-        (File_Name : Virtual_String; Gcode_Running : not null access function return Boolean; Succeeded : out Boolean)
-      is
+        (File_Name     : Virtual_String;
+         Gcode_Running : not null access function return Boolean;
+         Result        : out File_Submission_Result) is
       begin
-         Succeeded := False;
+         Result := Queue_Busy;
          if Claimed
            or else Is_Open (Current_File)
            or else File_Starting
@@ -235,11 +240,12 @@ package body Prunt.Gcode_Queues is
             Open (Pending_Estimate, File_Name);
          exception
             when Ada.IO_Exceptions.Name_Error | Ada.IO_Exceptions.Use_Error | Ada.IO_Exceptions.Device_Error =>
+               Result := File_Open_Failed;
                return;
          end;
          Estimate_Name := File_Name;
          Estimate_Announced := False;
-         Succeeded := True;
+         Result := File_Queued;
       end Try_Set_Estimate;
 
       procedure Drop_Estimate (File_Name : Virtual_String) is
@@ -432,7 +438,7 @@ package body Prunt.Gcode_Queues is
                      --  line is rejected, rather than having the exception stop the controller.
                      Line := "";
                      End_Of_Item := True;
-                     Read_Failure := Conversions.To_Virtual_String (Ada.Exceptions.Exception_Message (E));
+                     Read_Failure := Exception_Occurrence_Holders.UTF_8_Text (Ada.Exceptions.Exception_Message (E));
                end;
 
                Source :=

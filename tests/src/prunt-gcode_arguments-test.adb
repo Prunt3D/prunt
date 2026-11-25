@@ -18,6 +18,7 @@
 --------------------------------------------------
 
 with Ada.Characters.Latin_1;
+with Ada.Strings.UTF_Encoding.Wide_Wide_Strings;
 with Trendy_Test; use Trendy_Test;
 with VSS.Strings.Conversions;
 
@@ -663,6 +664,18 @@ package body Prunt.Gcode_Arguments.Test is
       end loop;
    end Test_Parse_Arguments_CRLF_Blank;
 
+   procedure Test_Parse_Arguments_CRLF_Comment (T : in out Trendy_Test.Operation'Class) is
+   begin
+      T.Register;
+
+      Args : Arguments :=
+        Parse_Arguments (VSS.Strings.Conversions.To_Virtual_String ("G1 X10 ; comment" & Ada.Characters.Latin_1.CR));
+
+      T.Assert (Consume_Integer (Args, 'G') = 1);
+      T.Assert (Consume_Integer (Args, 'X') = 10);
+      Validate_All_Consumed (Args);
+   end Test_Parse_Arguments_CRLF_Comment;
+
    procedure Test_Parse_Arguments_CRLF_No_Value (T : in out Trendy_Test.Operation'Class) is
    begin
       T.Register;
@@ -729,6 +742,9 @@ package body Prunt.Gcode_Arguments.Test is
    procedure Test_Parse_Arguments_Error_Line_Break (T : in out Trendy_Test.Operation'Class) is
       package L1 renames Ada.Characters.Latin_1;
 
+      function UTF_8 (Code : Natural) return String
+      is (Ada.Strings.UTF_Encoding.Wide_Wide_Strings.Encode ((1 => Wide_Wide_Character'Val (Code))));
+
       procedure Check (Line : String; Name : String) is
       begin
          Args : Arguments := Parse_Arguments (VSS.Strings.Conversions.To_Virtual_String (Line))
@@ -747,6 +763,20 @@ package body Prunt.Gcode_Arguments.Test is
       Check ("G1 X10" & L1.CR & L1.LF & "; comment", "CRLF before the end");
       Check ("G1 X10" & L1.CR & "; comment" & L1.CR & "G1 X20", "CR before the end");
       Check ("G1 X10" & L1.VT & "Y20", "VT");
+      Check ("G1 X10" & UTF_8 (16#2028#) & "G1 X20", "LS");
+
+      --  Nor may a line break after a comment or inside a string drop the rest of the command with the comment or take
+      --  it into the string.
+      Check ("G1" & L1.HT & "X10 ; comment" & L1.LF & "G1 X20", "LF after a comment");
+      Check ("G1 X10 ; comment" & L1.CR & L1.LF & "G1 X20", "CRLF after a comment");
+      Check ("G1 X10 ; comment" & L1.CR & "G1 X20", "CR after a comment");
+      Check ("G1 X10 ;" & L1.LF, "LF ending a comment");
+      Check ("G1 X10 ; a" & L1.VT & "b", "VT after a comment");
+      Check ("G1 X10 ; a" & L1.FF & "b", "FF after a comment");
+      Check ("G1 X10 ; a" & UTF_8 (16#85#) & "b", "NEL after a comment");
+      Check ("G1 X10 ; a" & UTF_8 (16#2028#) & "b", "LS after a comment");
+      Check ("G1 X10 ; a" & UTF_8 (16#2029#) & "b", "PS after a comment");
+      Check ("M117 S""a" & L1.LF & "G1 X20""", "LF in a string");
    end Test_Parse_Arguments_Error_Line_Break;
 
    procedure Test_Parse_Arguments_Error_Unterminated_String (T : in out Trendy_Test.Operation'Class) is
@@ -1108,6 +1138,7 @@ package body Prunt.Gcode_Arguments.Test is
          Test_Parse_Arguments_Comment'Access,
          Test_Parse_Arguments_CRLF'Access,
          Test_Parse_Arguments_CRLF_Blank'Access,
+         Test_Parse_Arguments_CRLF_Comment'Access,
          Test_Parse_Arguments_CRLF_No_Value'Access,
          Test_Parse_Arguments_Empty'Access,
          Test_Parse_Arguments_Error_Bad_Chars'Access,

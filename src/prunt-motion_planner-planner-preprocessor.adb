@@ -89,7 +89,11 @@ package body Prunt.Motion_Planner.Planner.Preprocessor is
             then Next_Write - Next_Read
             else Elements.all'Length - (Next_Read - Next_Write));
       begin
-         return Homing_State = No_Homing_Boundary and then Elements.all'Length - Used >= Input_Queue_Wait_Threshold;
+         return
+           Homing_State = No_Homing_Boundary
+           and then Elements.all'Length - Used >= Input_Queue_Wait_Threshold
+           and then Extra_Data_Storage.all.Free_Storage >= Extra_Data_Storage_Wait_Threshold;
+         --  The extra data store empties along with the queue, so an empty queue always has this much storage free.
       end Has_Input_Space;
 
       entry Wait_For_Input_Space when Discarding_Input or else not Setup_Done or else Has_Input_Space is

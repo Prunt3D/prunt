@@ -60,6 +60,13 @@ package Prunt.Bounded_Indefinite_Queues is
    --  Return True if Count calls to Enqueue with New_Item would currently succeed without changing queue contents.
    --  Program_Error is propagated if New_Item can never fit in the backing storage.
 
+   function Free_Storage (This : Queue) return System.Storage_Elements.Storage_Count;
+   --  Return the free backing storage, in storage elements, that enqueues fill in order until the next dequeue: the
+   --  longer of the free runs after the newest item and before the oldest, or the run between them once enqueues have
+   --  wrapped round to the start of the storage. Enqueues with no dequeue between them succeed while their nodes and
+   --  elements, each rounded up to a multiple of the larger of Standard'Maximum_Alignment and Element_Type'Alignment,
+   --  total at most this. An empty queue has at least Storage_Size.
+
    procedure Dequeue (This : in out Queue; Item : out Element_Type)
    with Pre => not This.Is_Empty;
    --  Sets Item to the head element and removes it.

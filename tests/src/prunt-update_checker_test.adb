@@ -77,6 +77,8 @@ package body Prunt.Update_Checker_Test is
       Answered         : Boolean := False;
       Update_Available : Boolean := False;
       Update_URL       : Virtual_String;
+      Failed           : Boolean := False;
+      Failure          : Virtual_String;
       Logged           : Boolean := False;
       Log_Message      : Virtual_String;
       Still_Callable   : Boolean := False;
@@ -86,8 +88,8 @@ package body Prunt.Update_Checker_Test is
    is (Ada.Strings.Fixed.Index (Conversions.To_UTF_8_String (Message), Pattern) > 0);
 
    function Run_Checker (Response_Body : String; Expected_Tag : String) return Checker_Outcome is
-      --  Start a GitHub update checker whose request gets Response_Body, wait until it answers Get_Update_URL or logs
-      --  a message, then stop it.
+      --  Start a GitHub update checker whose request gets Response_Body, wait until it publishes a result, or a
+      --  failure and logs a message, then stop it.
       Response_Path : constant String := Next_Test_Filename;
       Outcome       : Checker_Outcome;
 
@@ -130,15 +132,29 @@ package body Prunt.Update_Checker_Test is
             Deadline : constant Ada.Real_Time.Time := Ada.Real_Time.Clock + Ada.Real_Time.Seconds (30);
          begin
             loop
-               --  This raises Tasking_Error once the checker has ended, as the call for the update-check request does.
-               select
-                  Checker.Checker.Get_Update_URL (Outcome.Update_Available, Outcome.Update_URL);
-                  Outcome.Answered := True;
-               else
-                  null;
-               end select;
+               declare
+                  Result : constant Checker.Check_Result := Checker.Latest_Result;
+               begin
+                  case Result.State is
+                     when Checker.Pending =>
+                        null;
 
-               exit when Outcome.Answered or else Log_Record.Has_Message or else Ada.Real_Time.Clock > Deadline;
+                     when Checker.Checked =>
+                        Outcome.Answered := True;
+                        Outcome.Update_Available := Result.Update_Available;
+                        Outcome.Update_URL := Result.Update_URL;
+
+                     when Checker.Failed  =>
+                        --  The checker is waiting to retry once this is published.
+                        Outcome.Failed := True;
+                        Outcome.Failure := Result.Failure;
+                  end case;
+               end;
+
+               exit when
+                 Outcome.Answered
+                 or else (Outcome.Failed and then Log_Record.Has_Message)
+                 or else Ada.Real_Time.Clock > Deadline;
                delay 0.01;
             end loop;
 
@@ -194,6 +210,38 @@ package body Prunt.Update_Checker_Test is
       T.Assert (Outcome.Update_URL = "https://github.com/Prunt3D/prunt/releases/tag/v2.0.0");
    end Test_Newer_Release_Is_Reported;
 
+   procedure Test_No_Check_Reports_No_Update (T : in out Trendy_Test.Operation'Class) is
+      package Test_Logger is new Prunt.Logger;
+      package Test_Logger_Control is new Test_Logger.Test_Control;
+
+      function No_Check return Update_Check_Details is
+      begin
+         --  This is returned by a call because GNAT 16.2 crashes on the GitHub component selections in the instance
+         --  when the actual is the static aggregate, as the controller's formal never is.
+         return (Method => None);
+      end No_Check;
+   begin
+      T.Register;
+
+      declare
+         package Checker is new Prunt.Update_Checker (My_Logger => Test_Logger, Details => No_Check);
+
+         use type Checker.Check_State;
+
+         Result : constant Checker.Check_Result := Checker.Latest_Result;
+      begin
+         T.Assert (Result.State = Checker.Checked, "State = " & Result.State'Image);
+         T.Assert (not Result.Update_Available);
+         T.Assert (Result.Update_URL = "");
+      end;
+
+      Test_Logger_Control.Stop;
+   exception
+      when others =>
+         Test_Logger_Control.Stop;
+         raise;
+   end Test_No_Check_Reports_No_Update;
+
    procedure Test_Non_UTF_8_Parse_Error_Is_Logged (T : in out Trendy_Test.Operation'Class) is
    begin
       T.Register (Parallelize => False);
@@ -204,6 +252,9 @@ package body Prunt.Update_Checker_Test is
         Run_Checker (Byte_EF & Byte_BB & Byte_BF & "<html>Blocked</html>", Expected_Tag => "v1.0.0");
 
       T.Assert (not Outcome.Answered);
+      T.Assert (Outcome.Failed, "Checker published no failure");
+      T.Assert
+        (Contains (Outcome.Failure, "unexpected character '\xEF'"), Conversions.To_UTF_8_String (Outcome.Failure));
       T.Assert (Outcome.Logged, "Checker logged nothing");
       T.Assert
         (Contains (Outcome.Log_Message, "Exception in update checker, retrying in 60 minutes:"),
@@ -224,6 +275,8 @@ package body Prunt.Update_Checker_Test is
           ("{""tag_name"":""v2.0.0"",""html_url"":""https://github.com/" & Byte_FF & """}", Expected_Tag => "v1.0.0");
 
       T.Assert (not Outcome.Answered);
+      T.Assert (Outcome.Failed, "Checker published no failure");
+      T.Assert (Contains (Outcome.Failure, "CONSTRAINT_ERROR"), Conversions.To_UTF_8_String (Outcome.Failure));
       T.Assert (Outcome.Logged, "Checker logged nothing");
       T.Assert
         (Contains (Outcome.Log_Message, "CONSTRAINT_ERROR"),
@@ -236,6 +289,7 @@ package body Prunt.Update_Checker_Test is
       return
         [Test_Current_Release_Is_Not_An_Update'Access,
          Test_Newer_Release_Is_Reported'Access,
+         Test_No_Check_Reports_No_Update'Access,
          Test_Non_UTF_8_Parse_Error_Is_Logged'Access,
          Test_Non_UTF_8_Release_URL_Is_Logged'Access];
    end All_Tests;

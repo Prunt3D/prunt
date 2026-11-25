@@ -39,6 +39,38 @@ package body Prunt.Update_Checker is
    --  Ask GitHub for the latest release of Details.Repository. Update_Available is True when its tag is not
    --  Details.Expected_Tag, and Update_URL is the address of its page.
 
+   protected Latest is
+      procedure Set_Result (Update_Available : Boolean; Update_URL : Virtual_String);
+      procedure Set_Failure (Failure : Virtual_String);
+      --  Keep the result of an earlier successful check if there is one.
+      function Get return Check_Result;
+   private
+      Result : Check_Result :=
+        (case Details.Method is
+           when None   => (State => Checked, Update_Available => False, Update_URL => ""),
+           when Github => (State => Pending));
+   end Latest;
+
+   protected body Latest is
+      procedure Set_Result (Update_Available : Boolean; Update_URL : Virtual_String) is
+      begin
+         Result := (State => Checked, Update_Available => Update_Available, Update_URL => Update_URL);
+      end Set_Result;
+
+      procedure Set_Failure (Failure : Virtual_String) is
+      begin
+         if Result.State /= Checked then
+            Result := (State => Failed, Failure => Failure);
+         end if;
+      end Set_Failure;
+
+      function Get return Check_Result
+      is (Result);
+   end Latest;
+
+   function Latest_Result return Check_Result
+   is (Latest.Get);
+
    function To_Log_Text (Item : String) return Virtual_String is
    begin
       return Conversions.To_Virtual_String (Item);
@@ -84,25 +116,21 @@ package body Prunt.Update_Checker is
          Update_Available :=
            Conversions.To_UTF_8_String (Details.Expected_Tag) /= String'(Get (Response_JSON, "tag_name"));
          --  The JSON reader does not check that strings are UTF-8, so this conversion can raise. It is done here so
-         --  that it raises in the retry handler of Checker and not in a caller of Get_Update_URL.
+         --  that it raises in the retry handler of Checker and not in a caller of Latest_Result.
          Update_URL := Conversions.To_Virtual_String (String'(Get (Response_JSON, "html_url")));
       end;
    end Fetch_Latest_Release;
 
    task body Checker is
    begin
-      Curl.Initializer.Wait_For_Initialization;
-
       case Details.Method is
          when None   =>
-            loop
-               accept Get_Update_URL (Update_Available : out Boolean; Update_URL : out Virtual_String) do
-                  Update_Available := False;
-                  Update_URL := "";
-               end Get_Update_URL;
-            end loop;
+            --  Latest starts with the result for this method.
+            null;
 
          when Github =>
+            Curl.Initializer.Wait_For_Initialization;
+
             loop
                declare
                   Next_Check_Time : constant Ada.Real_Time.Time := Clock + Minutes (24 * 60);
@@ -113,17 +141,9 @@ package body Prunt.Update_Checker is
                   --  does not cover the declarative part of its block and creating a client raises when
                   --  curl_easy_init fails.
                   Fetch_Latest_Release (Latest_Is_New, Latest_URL);
+                  Latest.Set_Result (Latest_Is_New, Latest_URL);
 
-                  while Clock < Next_Check_Time loop
-                     select
-                        accept Get_Update_URL (Update_Available : out Boolean; Update_URL : out Virtual_String) do
-                           Update_Available := Latest_Is_New;
-                           Update_URL := Latest_URL;
-                        end Get_Update_URL;
-                     or
-                        delay until Next_Check_Time;
-                     end select;
-                  end loop;
+                  delay until Next_Check_Time;
                exception
                   when E : others =>
                      --  A raise in here would end the task, and the controller treats that as fatal.
@@ -133,6 +153,8 @@ package body Prunt.Update_Checker is
                            & Ada.Characters.Latin_1.CR
                            & Ada.Characters.Latin_1.LF
                            & Ada.Exceptions.Exception_Information (E)));
+                     Latest.Set_Failure
+                       (To_Log_Text (Ada.Exceptions.Exception_Name (E) & ": " & Ada.Exceptions.Exception_Message (E)));
                      delay 3600.0;
                end;
             end loop;

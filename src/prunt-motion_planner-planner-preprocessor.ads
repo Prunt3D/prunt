@@ -53,10 +53,14 @@ package Prunt.Motion_Planner.Planner.Preprocessor is
    --  Return the caps that a move accepted now would carry.
 
    procedure Wait_For_Input_Space
-   with Pre => Input_Queue_Wait_Threshold <= Input_Queue_Length;
-   --  Block until Input_Queue_Wait_Threshold commands can be enqueued without waiting for queue space or for a pending
-   --  homing boundary, or until input is discarded or reset. The space stays available only while the caller is the
-   --  only task enqueueing. Extra-data storage is not counted.
+   with
+     Pre =>
+       Input_Queue_Wait_Threshold <= Input_Queue_Length
+       and then Extra_Data_Storage_Wait_Threshold <= Max_Corners_Extra_Data_Storage;
+   --  Block until Input_Queue_Wait_Threshold commands, with extra data taking at most
+   --  Extra_Data_Storage_Wait_Threshold of Extra_Data_Storage, can be enqueued without waiting for queue space or for
+   --  a pending homing boundary, or until input is discarded or reset. The space stays available only while the caller
+   --  is the only task enqueueing.
 
    procedure Discard_Input;
    --  Until the next Reset, make Enqueue return without queueing its command, including calls already waiting for
@@ -99,8 +103,6 @@ package Prunt.Motion_Planner.Planner.Preprocessor is
    --  updates enqueue-time position tracking and reopens the command queue.
 
 private
-
-   use type System.Storage_Elements.Storage_Offset;
 
    type Command_Queue_Array_Type is array (1 .. Input_Queue_Length) of Command;
 

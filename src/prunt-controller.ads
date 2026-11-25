@@ -26,6 +26,7 @@ with Prunt.Command_Line_Arguments;
 with Prunt.Config;
 with Prunt.Controller_Generic_Types;
 with Prunt.Exception_Occurrence_Holders;
+with Prunt.Gcode_Queues;
 with Prunt.Machine_Control;
 with Prunt.Motion_Planner;
 with Prunt.Print_Time_Estimates;
@@ -60,7 +61,6 @@ private with Prunt.Default_Modules.TMC2240_Drivers;
 private with Prunt.Default_Modules.Tachometers;
 private with Prunt.Default_Modules.Thermistors;
 private with Prunt.Executed_Position_Rings;
-private with Prunt.Gcode_Queues;
 private with Prunt.Indefinite_Ordered_Maps_With_Insertion_Order;
 private with Prunt.Kinematic_Transforms;
 private with Prunt.Live_Scale_Slews;
@@ -75,6 +75,7 @@ private with Prunt.Update_Checker;
 private with Prunt.Web_Server;
 private with Prunt.Wizards;
 private with System.Atomic_Operations.Modular_Arithmetic;
+private with System.Storage_Elements;
 
 generic
    with package Generic_Types is new Controller_Generic_Types (<>);
@@ -254,10 +255,11 @@ package Prunt.Controller is
      (Command : Virtual_String; Succeeded : out Boolean; Command_ID : out Gcode_Command_ID);
    --  Queue a single G-code command for execution.
 
-   procedure Submit_Gcode_File (Path : Virtual_String; Succeeded : out Boolean);
-   --  Queue a G-code file for execution. Succeeded is set to False while another file is queued or running, which
-   --  lasts until the hardware has executed all of its motion, as the Print status that the web interface shows says,
-   --  or if the file can not be opened.
+   procedure Submit_Gcode_File (Path : Virtual_String; Result : out Gcode_Queues.File_Submission_Result);
+   --  Queue a G-code file for execution. Result is Queue_Busy while another file is queued or running, which lasts
+   --  until the hardware has executed all of its motion, as the Print status that the web interface shows says, and
+   --  while the controller is cancelling G-code or shutting down. Otherwise it is File_Open_Failed if the file can not
+   --  be opened for reading.
 
    function Parse_Machine_Control is new Machine_Control.Parse_Request (Heater_Name);
    --  Parse a machine control request from the web interface, naming this controller's heaters.
@@ -277,11 +279,12 @@ package Prunt.Controller is
    --  returns, with Result Applied, or is refused with Result Rejected and the reason in Message. Command_ID is 0
    --  unless Result is Accepted, and Message is empty unless Result is Rejected.
 
-   procedure Submit_Print_Time_Estimate (Path : Virtual_String; Succeeded : out Boolean);
+   procedure Submit_Print_Time_Estimate (Path : Virtual_String; Result : out Gcode_Queues.File_Submission_Result);
    --  Estimate the print time of a G-code file as if it started once the G-code queued before it has been
-   --  dispatched, without running it. Succeeded is set to False while G-code is queued or running or a file's moves
-   --  are still running, or if the file can not be opened. An estimate of another file that is still in progress is
-   --  cancelled, as only one estimate runs at a time. See Get_Print_Time_Estimate.
+   --  dispatched, without running it. Result is Queue_Busy while G-code is queued or running or a file's moves are
+   --  still running, and while the controller is cancelling G-code or shutting down. Otherwise it is
+   --  File_Open_Failed if the file can not be opened for reading. An estimate of another file that is still in
+   --  progress is cancelled, as only one estimate runs at a time. See Get_Print_Time_Estimate.
 
    procedure Forget_Replaced_File (Path : Virtual_String);
    --  Drop every print-time estimate of the file at Path, done, in progress or queued, other than that of a file that
@@ -843,8 +846,13 @@ private
    --  Free primary planner input entries to wait for before each line. A line that enqueues more than this may
    --  still wait for space from inside a module's lock, which deadlocks if the step generator needs that lock for a
    --  pause handler or a block-end handler such as M500's before it can release its block. Motion lines enqueue a few
-   --  entries at most. Corner data also needs room in the planner's corner data store, which this does not reserve,
-   --  and the lines of the default modules enqueue a few small items of it at most.
+   --  entries at most.
+
+   Gcode_Line_Planner_Corner_Data_Reserve : constant System.Storage_Elements.Storage_Count := 250_000;
+   --  Free storage in the primary planner's corner data store to wait for before each line, for the same reason as
+   --  Gcode_Line_Planner_Input_Reserve. This is a quarter of the store's default 1 MB. The lines of the default
+   --  modules enqueue a few items of under 200 bytes each, bookkeeping included, so even a full input queue of such
+   --  items holds a fifth of the store at most and this wait never holds them up.
 
    package My_Motion_Planner is new
      Motion_Planner.Planner
@@ -861,7 +869,8 @@ private
         Runner_CPU                        => Motion_Planner_CPU,
         Max_Corners                       => Max_Planner_Block_Corners,
         Allow_Blended_Entry               => Primary_Block_Allows_Blended_Entry,
-        Input_Queue_Wait_Threshold        => Gcode_Line_Planner_Input_Reserve);
+        Input_Queue_Wait_Threshold        => Gcode_Line_Planner_Input_Reserve,
+        Extra_Data_Storage_Wait_Threshold => Gcode_Line_Planner_Corner_Data_Reserve);
 
    package My_Pause_Motion_Planner is new
      Motion_Planner.Planner
@@ -898,6 +907,7 @@ private
         Max_Corners                       => Max_Planner_Block_Corners,
         Allow_Blended_Entry               => Primary_Block_Allows_Blended_Entry,
         Input_Queue_Wait_Threshold        => Gcode_Line_Planner_Input_Reserve,
+        Extra_Data_Storage_Wait_Threshold => Gcode_Line_Planner_Corner_Data_Reserve,
         Estimation_Mode                   => True,
         Prepare_Planner_Task              => Idle_Scheduling.Use_Idle_Scheduling);
    --  Plans print-time estimates with the primary planner's limits, so that its blocks end where the machine's do. Its
@@ -1238,8 +1248,9 @@ private
 
    Wizard_Run_State : Wizards.Run_State;
    --  The active or last setup wizard run. A run owns the primary planner from Handle_Wizard_Request starting it until
-   --  the wizard task ends it: the G-code queue is claimed for it, so no G-code is processed meanwhile. Its session is
-   --  open while the wizard task of a started controller run can take a run.
+   --  the wizard task ends it: the G-code queue is claimed for it, so no G-code is processed meanwhile. A run only
+   --  starts once earlier G-code has run on the hardware and while the machine is not paused. Its session is open
+   --  while the wizard task of a started controller run can take a run.
 
    protected Gcode_Cancellation_Barrier is
       entry Start_Cancellation;

@@ -27,12 +27,13 @@ package body Prunt.Gcode_Queues.Test is
 
    function Not_Running return Boolean
    is (False);
-   --  For Try_Set_File and Try_Set_Estimate: no G-code that the queue no longer knows about is still running.
+   --  For Try_Set_File, Try_Set_Estimate, Try_Set_Control and Try_Claim: no G-code that the queue no longer knows
+   --  about is still running.
 
    function Still_Running return Boolean
    is (True);
-   --  For Try_Set_File and Try_Set_Estimate: G-code that the queue has handed out, such as a file whose lines have
-   --  all been read or a dispatched command, is still running.
+   --  For Try_Set_File, Try_Set_Estimate, Try_Set_Control and Try_Claim: G-code that the queue has handed out, such as
+   --  a file whose lines have all been read or a dispatched command, is still running.
 
    procedure Test_Barrier_False (T : in out Trendy_Test.Operation'Class) is
    begin
@@ -56,17 +57,18 @@ package body Prunt.Gcode_Queues.Test is
    begin
       T.Register;
 
-      Succeeded : Boolean;
-      Filename  : constant String := Prunt.Next_Test_Filename;
-      File      : Mockable.Text_IO.File_Type;
-      Q         : Queue;
+      Succeeded  : Boolean;
+      Submission : File_Submission_Result;
+      Filename   : constant String := Prunt.Next_Test_Filename;
+      File       : Mockable.Text_IO.File_Type;
+      Q          : Queue;
 
       Mockable.Text_IO.Create (File, Mockable.Text_IO.Out_File, Filename);
       File.Put_Line ("G1 X1");
       File.Close;
 
-      Q.Try_Set_File (+Filename, Not_Running'Access, Succeeded);
-      T.Assert (Succeeded, "Failed to queue file");
+      Q.Try_Set_File (+Filename, Not_Running'Access, Submission);
+      T.Assert (Submission = File_Queued, "Failed to queue file");
 
       Q.Cancel_All;
       T.Assert (Q.Get_Current_File = "", "File not cancelled");
@@ -83,6 +85,7 @@ package body Prunt.Gcode_Queues.Test is
       T.Register;
 
       Succeeded      : Boolean;
+      Submission     : File_Submission_Result;
       Filename       : constant String := Prunt.Next_Test_Filename;
       File           : Mockable.Text_IO.File_Type;
       Line           : Virtual_String;
@@ -104,8 +107,8 @@ package body Prunt.Gcode_Queues.Test is
       T.Assert (Line = "G28", "Wrong command line");
       T.Assert (not Q.Line_Is_Stale (Command_Source), "Command should be current until Cancel_All");
 
-      Q.Try_Set_File (+Filename, Not_Running'Access, Succeeded);
-      T.Assert (Succeeded, "Failed to queue file");
+      Q.Try_Set_File (+Filename, Not_Running'Access, Submission);
+      T.Assert (Submission = File_Queued, "Failed to queue file");
       Q.Get_Next_Line (Line, File_Source, End_Of_Item, Stopped);
       T.Assert (Line = "G1 X1", "Wrong file line");
       T.Assert (not Q.Line_Is_Stale (File_Source), "File line should be current until Cancel_All");
@@ -147,17 +150,17 @@ package body Prunt.Gcode_Queues.Test is
    begin
       T.Register;
 
-      Succeeded : Boolean;
-      Filename  : constant String := Prunt.Next_Test_Filename;
-      File      : Mockable.Text_IO.File_Type;
-      Q         : Queue;
+      Submission : File_Submission_Result;
+      Filename   : constant String := Prunt.Next_Test_Filename;
+      File       : Mockable.Text_IO.File_Type;
+      Q          : Queue;
 
       Mockable.Text_IO.Create (File, Mockable.Text_IO.Out_File, Filename);
       File.Put_Line ("M112");
       File.Close;
 
-      Q.Try_Set_File (+Filename, Not_Running'Access, Succeeded);
-      T.Assert (Succeeded, "Failed to queue file");
+      Q.Try_Set_File (+Filename, Not_Running'Access, Submission);
+      T.Assert (Submission = File_Queued, "Failed to queue file");
 
       Q.Cancel_File;
       T.Assert (Q.Get_Current_File = "", "File not cancelled");
@@ -203,6 +206,7 @@ package body Prunt.Gcode_Queues.Test is
       T.Register;
 
       Succeeded   : Boolean;
+      Submission  : File_Submission_Result;
       Line        : Virtual_String;
       Source      : Queue_Item_Source;
       End_Of_Item : Boolean;
@@ -225,9 +229,9 @@ package body Prunt.Gcode_Queues.Test is
       T.Assert (not Succeeded, "A queued empty command should block another command");
       Q.Try_Set_Control (Feedrate, 7, Not_Running'Access, Result);
       T.Assert (Result = Machine_Control.Control_Busy, "A queued empty command should block control requests");
-      Q.Try_Set_Estimate (+Filename, Not_Running'Access, Succeeded);
-      T.Assert (not Succeeded, "A queued empty command should block estimates");
-      Q.Try_Claim ("Calibrating", Succeeded);
+      Q.Try_Set_Estimate (+Filename, Not_Running'Access, Submission);
+      T.Assert (Submission = Queue_Busy, "A queued empty command should block estimates");
+      Q.Try_Claim ("Calibrating", Not_Running'Access, Succeeded);
       T.Assert (not Succeeded, "A queue with an empty command waiting cannot be claimed");
 
       select
@@ -271,34 +275,37 @@ package body Prunt.Gcode_Queues.Test is
    begin
       T.Register;
 
-      Succeeded : Boolean;
-      Filename  : constant String := Prunt.Next_Test_Filename;
-      File      : Mockable.Text_IO.File_Type;
-      Feedrate  : constant Machine_Control.Request := (Kind => Machine_Control.Feedrate_Scale_Request, Scale => 1.5);
-      Result    : Machine_Control.Submission_Result;
-      Q         : Queue;
-      Line      : Virtual_String;
-      Source    : Queue_Item_Source;
-      Item_End  : Boolean;
-      Stopped   : Boolean;
+      Succeeded  : Boolean;
+      Submission : File_Submission_Result;
+      Filename   : constant String := Prunt.Next_Test_Filename;
+      File       : Mockable.Text_IO.File_Type;
+      Feedrate   : constant Machine_Control.Request := (Kind => Machine_Control.Feedrate_Scale_Request, Scale => 1.5);
+      Result     : Machine_Control.Submission_Result;
+      Q          : Queue;
+      Line       : Virtual_String;
+      Source     : Queue_Item_Source;
+      Item_End   : Boolean;
+      Stopped    : Boolean;
 
       Mockable.Text_IO.Create (File, Mockable.Text_IO.Out_File, Filename);
       File.Put_Line ("G1");
       File.Close;
 
-      Q.Try_Claim ("Calibrating", Succeeded);
+      Q.Try_Claim ("Calibrating", Not_Running'Access, Succeeded);
       T.Assert (Succeeded, "An idle queue can be claimed");
       T.Assert (Q.Claim_Reason = "Calibrating", "The claim keeps its reason");
 
-      Q.Try_Claim ("Another", Succeeded);
+      Q.Try_Claim ("Another", Not_Running'Access, Succeeded);
       T.Assert (not Succeeded and then Q.Claim_Reason = "Calibrating", "A claimed queue cannot be claimed again");
 
-      Q.Try_Set_File (+Filename, Not_Running'Access, Succeeded);
-      T.Assert (not Succeeded, "A claimed queue rejects files");
+      Q.Try_Set_File (+Filename, Not_Running'Access, Submission);
+      T.Assert (Submission = Queue_Busy, "A claimed queue rejects files");
+      Q.Try_Set_File ("no_such_file_while_claimed", Not_Running'Access, Submission);
+      T.Assert (Submission = Queue_Busy, "A claimed queue does not try to open a file");
       Q.Try_Set_Command ("G28", 1, Succeeded);
       T.Assert (not Succeeded, "A claimed queue rejects commands");
-      Q.Try_Set_Estimate (+Filename, Not_Running'Access, Succeeded);
-      T.Assert (not Succeeded, "A claimed queue rejects estimates");
+      Q.Try_Set_Estimate (+Filename, Not_Running'Access, Submission);
+      T.Assert (Submission = Queue_Busy, "A claimed queue rejects estimates");
       Q.Try_Set_Control (Feedrate, 1, Not_Running'Access, Result);
       T.Assert (Result = Machine_Control.Queue_Claimed, "A claimed queue rejects even live control requests");
 
@@ -310,19 +317,19 @@ package body Prunt.Gcode_Queues.Test is
       Q.Try_Set_Command ("G28", 2, Succeeded);
       T.Assert (Succeeded, "A released queue accepts commands again");
 
-      Q.Try_Claim ("Calibrating", Succeeded);
+      Q.Try_Claim ("Calibrating", Not_Running'Access, Succeeded);
       T.Assert (not Succeeded, "A queue with a command waiting cannot be claimed");
       Q.Cancel_Command;
 
-      Q.Try_Set_File (+Filename, Not_Running'Access, Succeeded);
-      T.Assert (Succeeded, "A released queue accepts files again");
-      Q.Try_Claim ("Calibrating", Succeeded);
+      Q.Try_Set_File (+Filename, Not_Running'Access, Submission);
+      T.Assert (Submission = File_Queued, "A released queue accepts files again");
+      Q.Try_Claim ("Calibrating", Not_Running'Access, Succeeded);
       T.Assert (not Succeeded, "A queue with a file running cannot be claimed");
       Q.Cancel_File;
 
       Q.Try_Set_Control (Feedrate, 3, Not_Running'Access, Result);
       T.Assert (Result = Machine_Control.Accepted, "A released queue accepts control requests again");
-      Q.Try_Claim ("Calibrating", Succeeded);
+      Q.Try_Claim ("Calibrating", Not_Running'Access, Succeeded);
       T.Assert (not Succeeded, "A queue with a control request waiting cannot be claimed");
       Q.Cancel_All;
 
@@ -331,20 +338,24 @@ package body Prunt.Gcode_Queues.Test is
       Q.Try_Set_Command ("G28", 4, Succeeded);
       Q.Get_Next_Line (Line, Source, Item_End, Stopped);
       T.Assert (Q.Get_Current_Command = "" and then not Stopped, "The command has been taken");
-      Q.Try_Claim ("Calibrating", Succeeded);
+      Q.Try_Claim ("Calibrating", Not_Running'Access, Succeeded);
       T.Assert (not Succeeded, "A queue whose consumer has not finished its last item cannot be claimed");
       Q.Cancel_All;
-      Q.Try_Claim ("Calibrating", Succeeded);
+      Q.Try_Claim ("Calibrating", Not_Running'Access, Succeeded);
       T.Assert (not Succeeded, "Cancelling does not finish the consumer's item");
       Q.Finish_Item;
-      Q.Try_Claim ("Calibrating", Succeeded);
-      T.Assert (Succeeded, "A queue can be claimed once its consumer has finished the item");
+      --  The consumer has only queued the command's motion, which may still run, as may a heater wait.
+      Q.Try_Claim ("Calibrating", Still_Running'Access, Succeeded);
+      T.Assert
+        (not Succeeded and then Q.Claim_Reason = "", "A queue is not claimed while the G-code it handed out runs");
+      Q.Try_Claim ("Calibrating", Not_Running'Access, Succeeded);
+      T.Assert (Succeeded, "A queue can be claimed once its consumer has finished the item and it has run");
       Q.Release_Claim;
 
       Q.Try_Set_Command ("G28", 5, Succeeded);
       Q.Get_Next_Line (Line, Source, Item_End, Stopped);
       Q.Reset_Stop_Request;
-      Q.Try_Claim ("Calibrating", Succeeded);
+      Q.Try_Claim ("Calibrating", Not_Running'Access, Succeeded);
       T.Assert (Succeeded, "An item that a stopped consumer left unfinished is forgotten between runs");
       Q.Release_Claim;
    end Test_Claim;
@@ -353,20 +364,21 @@ package body Prunt.Gcode_Queues.Test is
    begin
       T.Register;
 
-      Succeeded : Boolean;
-      Filename  : constant String := Prunt.Next_Test_Filename;
-      File      : Mockable.Text_IO.File_Type;
-      Q         : Queue;
+      Succeeded  : Boolean;
+      Submission : File_Submission_Result;
+      Filename   : constant String := Prunt.Next_Test_Filename;
+      File       : Mockable.Text_IO.File_Type;
+      Q          : Queue;
 
       Mockable.Text_IO.Create (File, Mockable.Text_IO.Out_File, Filename);
       File.Put_Line ("G1");
       File.Close;
 
-      Q.Try_Set_File (+Filename, Not_Running'Access, Succeeded);
-      T.Assert (Succeeded, "Setup failed");
+      Q.Try_Set_File (+Filename, Not_Running'Access, Submission);
+      T.Assert (Submission = File_Queued, "Setup failed");
 
-      Q.Try_Set_File ("other.gcode", Not_Running'Access, Succeeded);
-      T.Assert (not Succeeded, "Should fail to set file when file active");
+      Q.Try_Set_File ("other.gcode", Not_Running'Access, Submission);
+      T.Assert (Submission = Queue_Busy, "Should fail to set file when file active");
 
       Q.Try_Set_Command ("G28", 1, Succeeded);
       T.Assert (not Succeeded, "Should fail to set command when file active");
@@ -385,7 +397,7 @@ package body Prunt.Gcode_Queues.Test is
    begin
       T.Register;
 
-      Succeeded   : Boolean;
+      Submission  : File_Submission_Result;
       Filename    : constant String := Prunt.Next_Test_Filename;
       File        : Mockable.Text_IO.File_Type;
       Line        : Virtual_String;
@@ -398,8 +410,8 @@ package body Prunt.Gcode_Queues.Test is
       Mockable.Text_IO.Create (File, Mockable.Text_IO.Out_File, Filename);
       File.Close;
 
-      Q.Try_Set_File (+Filename, Not_Running'Access, Succeeded);
-      T.Assert (Succeeded, "Failed to queue empty file");
+      Q.Try_Set_File (+Filename, Not_Running'Access, Submission);
+      T.Assert (Submission = File_Queued, "Failed to queue empty file");
 
       select
          Q.Get_Next_Line (Line, Source, End_Of_Item, Stopped);
@@ -426,8 +438,8 @@ package body Prunt.Gcode_Queues.Test is
          null;
       end select;
 
-      Q.Try_Set_File (+Filename, Not_Running'Access, Succeeded);
-      T.Assert (Succeeded, "A file may be queued after an empty file ends");
+      Q.Try_Set_File (+Filename, Not_Running'Access, Submission);
+      T.Assert (Submission = File_Queued, "A file may be queued after an empty file ends");
       Q.Cancel_File;
    end Test_Empty_File_Ends;
 
@@ -435,11 +447,11 @@ package body Prunt.Gcode_Queues.Test is
    begin
       T.Register;
 
-      Succeeded : Boolean;
-      Q         : Queue;
+      Submission : File_Submission_Result;
+      Q          : Queue;
 
-      Q.Try_Set_File ("/tmp/prunt_tests/nonexistent_file_e2wrqkjlofdsa8u9erqfwij", Not_Running'Access, Succeeded);
-      T.Assert (not Succeeded, "Should return False when file open fails");
+      Q.Try_Set_File ("/tmp/prunt_tests/nonexistent_file_e2wrqkjlofdsa8u9erqfwij", Not_Running'Access, Submission);
+      T.Assert (Submission = File_Open_Failed, "A file that can not be opened is told apart from a busy queue");
       T.Assert (Q.Get_Current_File = "", "A file that failed to open should not be reported as running");
    end Test_Exception_In_Try_Set_File;
 
@@ -449,6 +461,7 @@ package body Prunt.Gcode_Queues.Test is
 
       Q           : Queue;
       Succeeded   : Boolean;
+      Submission  : File_Submission_Result;
       Filename    : constant String := Prunt.Next_Test_Filename;
       File        : Mockable.Text_IO.File_Type;
       Line        : Virtual_String;
@@ -461,8 +474,8 @@ package body Prunt.Gcode_Queues.Test is
       File.Put_Line ("FILE_LINE_2");
       File.Close;
 
-      Q.Try_Set_File (+Filename, Not_Running'Access, Succeeded);
-      T.Assert (Succeeded, "Failed to queue file");
+      Q.Try_Set_File (+Filename, Not_Running'Access, Submission);
+      T.Assert (Submission = File_Queued, "Failed to queue file");
 
       Q.Try_Set_Command ("CMD_FAIL", 1, Succeeded);
       T.Assert (not Succeeded, "Should not be able to queue command while file is active");
@@ -472,8 +485,8 @@ package body Prunt.Gcode_Queues.Test is
       Q.Try_Set_Command ("CMD_1", 2, Succeeded);
       T.Assert (Succeeded, "Failed to queue command");
 
-      Q.Try_Set_File (+Filename, Not_Running'Access, Succeeded);
-      T.Assert (Succeeded, "Failed to queue file over command");
+      Q.Try_Set_File (+Filename, Not_Running'Access, Submission);
+      T.Assert (Submission = File_Queued, "Failed to queue file over command");
 
       Q.Get_Next_Line (Line, Source, End_Of_Item, Stopped);
       T.Assert (Line = "FILE_LINE_1");
@@ -513,14 +526,14 @@ package body Prunt.Gcode_Queues.Test is
       File.Put_Line ("G1 Y10");
       File.Close;
 
-      Succeeded   : Boolean;
+      Submission  : File_Submission_Result;
       Line        : Virtual_String;
       Source      : Queue_Item_Source;
       End_Of_Item : Boolean;
       Stopped     : Boolean;
 
-      Q.Try_Set_File (+Filename, Not_Running'Access, Succeeded);
-      T.Assert (Succeeded, "Failed to queue file");
+      Q.Try_Set_File (+Filename, Not_Running'Access, Submission);
+      T.Assert (Submission = File_Queued, "Failed to queue file");
       T.Assert (Q.Get_Current_File = +Filename, "Current file not set");
 
       Q.Get_Next_Line (Line, Source, End_Of_Item, Stopped);
@@ -548,7 +561,7 @@ package body Prunt.Gcode_Queues.Test is
       Q           : Queue;
       Filename    : constant String := Prunt.Next_Test_Filename;
       File        : Mockable.Text_IO.File_Type;
-      Succeeded   : Boolean;
+      Submission  : File_Submission_Result;
       Line        : Virtual_String;
       Source      : Queue_Item_Source;
       End_Of_Item : Boolean;
@@ -560,8 +573,8 @@ package body Prunt.Gcode_Queues.Test is
       File.Put_Line ("");
       File.Close;
 
-      Q.Try_Set_File (+Filename, Not_Running'Access, Succeeded);
-      T.Assert (Succeeded, "Failed to queue file");
+      Q.Try_Set_File (+Filename, Not_Running'Access, Submission);
+      T.Assert (Submission = File_Queued, "Failed to queue file");
 
       Q.Get_Next_Line (Line, Source, End_Of_Item, Stopped);
       T.Assert (Line = "G1 X10", "Wrong motion line");
@@ -706,7 +719,7 @@ package body Prunt.Gcode_Queues.Test is
       First_Name  : constant String := Prunt.Next_Test_Filename;
       Bad_Line    : constant String := "; " & Character'Val (16#E9#);
       File        : Mockable.Text_IO.File_Type;
-      Succeeded   : Boolean;
+      Submission  : File_Submission_Result;
       Line        : Virtual_String;
       Source      : Queue_Item_Source;
       End_Of_Item : Boolean;
@@ -726,8 +739,8 @@ package body Prunt.Gcode_Queues.Test is
       File.Close;
 
       --  A line that can not be read ends the file there, with the reason, instead of raising out of the queue.
-      Q.Try_Set_File (+Later_Name, Not_Running'Access, Succeeded);
-      T.Assert (Succeeded, "Failed to queue file");
+      Q.Try_Set_File (+Later_Name, Not_Running'Access, Submission);
+      T.Assert (Submission = File_Queued, "Failed to queue file");
       Q.Get_Next_Line (Line, Source, End_Of_Item, Stopped);
       T.Assert
         (Source.Kind = File_Item and then Line = "G1 X1" and then Source.Read_Failure.Is_Empty and then not End_Of_Item,
@@ -752,8 +765,8 @@ package body Prunt.Gcode_Queues.Test is
 
       --  The consumer starts tracking a file at its first line, so a failure there still hands over the estimate
       --  reader.
-      Q.Try_Set_File (+First_Name, Not_Running'Access, Succeeded);
-      T.Assert (Succeeded, "A file may be queued after one that could not be read");
+      Q.Try_Set_File (+First_Name, Not_Running'Access, Submission);
+      T.Assert (Submission = File_Queued, "A file may be queued after one that could not be read");
       Q.Get_Next_Line (Line, Source, End_Of_Item, Stopped);
       T.Assert
         (Source.Kind = File_Item
@@ -773,7 +786,7 @@ package body Prunt.Gcode_Queues.Test is
       Q           : Queue;
       Filename    : constant String := Prunt.Next_Test_Filename;
       File        : Mockable.Text_IO.File_Type;
-      Succeeded   : Boolean;
+      Submission  : File_Submission_Result;
       Line        : Virtual_String;
       Source      : Queue_Item_Source;
       End_Of_Item : Boolean;
@@ -787,8 +800,8 @@ package body Prunt.Gcode_Queues.Test is
       File.Put_Line ("G1 Z10");
       File.Close;
 
-      Q.Try_Set_File (+Filename, Not_Running'Access, Succeeded);
-      T.Assert (Succeeded, "Failed to queue file");
+      Q.Try_Set_File (+Filename, Not_Running'Access, Submission);
+      T.Assert (Submission = File_Queued, "Failed to queue file");
       Q.Take_Estimate_Reader (Reader);
       T.Assert (not Is_Open (Reader), "The estimate reader is only handed over with the first line");
       Q.Get_Next_Line (Line, Source, End_Of_Item, Stopped);
@@ -811,14 +824,14 @@ package body Prunt.Gcode_Queues.Test is
       T.Assert (not Is_Open (Reader), "Closing releases the reader");
 
       Q.Cancel_File;
-      Q.Try_Set_File (+Filename, Not_Running'Access, Succeeded);
-      T.Assert (Succeeded, "Failed to queue file again");
+      Q.Try_Set_File (+Filename, Not_Running'Access, Submission);
+      T.Assert (Submission = File_Queued, "Failed to queue file again");
       Q.Cancel_File;
       Q.Take_Estimate_Reader (Reader);
       T.Assert (not Is_Open (Reader), "Cancelling a file closes an estimate reader that was not handed over");
 
-      Q.Try_Set_File (+Filename, Not_Running'Access, Succeeded);
-      T.Assert (Succeeded, "Failed to queue file a third time");
+      Q.Try_Set_File (+Filename, Not_Running'Access, Submission);
+      T.Assert (Submission = File_Queued, "Failed to queue file a third time");
       Q.Get_Next_Line (Line, Source, End_Of_Item, Stopped);
       Q.Cancel_All;
       Q.Take_Estimate_Reader (Reader);
@@ -849,7 +862,7 @@ package body Prunt.Gcode_Queues.Test is
 
       Filename    : constant String := Prunt.Next_Test_Filename;
       Q           : Queue;
-      Succeeded   : Boolean;
+      Submission  : File_Submission_Result;
       Line        : Virtual_String;
       Source      : Queue_Item_Source;
       End_Of_Item : Boolean;
@@ -874,8 +887,8 @@ package body Prunt.Gcode_Queues.Test is
       Close (Second);
 
       Write_Replaceable_File (Filename, Replacement => False);
-      Q.Try_Set_File (+Filename, Not_Running'Access, Succeeded);
-      T.Assert (Succeeded, "Failed to queue file");
+      Q.Try_Set_File (+Filename, Not_Running'Access, Submission);
+      T.Assert (Submission = File_Queued, "Failed to queue file");
       Write_Replaceable_File (Filename, Replacement => True);
       Q.Get_Next_Line (Line, Source, End_Of_Item, Stopped);
       T.Assert (Line = "G1 X10" and then not End_Of_Item, "The queue reads the file it opened");
@@ -896,6 +909,7 @@ package body Prunt.Gcode_Queues.Test is
       File        : Mockable.Text_IO.File_Type;
       Q           : Queue;
       Succeeded   : Boolean;
+      Submission  : File_Submission_Result;
       Result      : Machine_Control.Submission_Result;
       Line        : Virtual_String;
       Source      : Queue_Item_Source;
@@ -910,33 +924,42 @@ package body Prunt.Gcode_Queues.Test is
       File.Put_Line ("G1 X10");
       File.Close;
 
-      Q.Try_Set_File (+First_Name, Not_Running'Access, Succeeded);
-      T.Assert (Succeeded, "Failed to queue the first file");
+      Q.Try_Set_File (+First_Name, Not_Running'Access, Submission);
+      T.Assert (Submission = File_Queued, "Failed to queue the first file");
       Q.Get_Next_Line (Line, Source, End_Of_Item, Stopped);
       T.Assert (End_Of_Item and then Q.Get_Current_File = "", "The only line of the first file closes it");
 
       --  The consumer has not tracked the first file yet, so nothing outside the queue knows that it runs.
-      Q.Try_Set_File (+Second_Name, Not_Running'Access, Succeeded);
-      T.Assert (not Succeeded, "No file is queued while the last one is starting");
+      Q.Try_Set_File (+Second_Name, Not_Running'Access, Submission);
+      T.Assert (Submission = Queue_Busy, "No file is queued while the last one is starting");
       Q.Try_Set_Control ((Kind => Machine_Control.Motors_Off_Request), 1, Not_Running'Access, Result);
       T.Assert (Result = Machine_Control.Gcode_Busy, "No control request is queued while a file is starting");
-      Q.Try_Set_Estimate (+Second_Name, Not_Running'Access, Succeeded);
-      T.Assert (not Succeeded, "No estimate is queued while a file is starting");
-      Q.Try_Claim ("Calibrating", Succeeded);
+      Q.Try_Set_Estimate (+Second_Name, Not_Running'Access, Submission);
+      T.Assert (Submission = Queue_Busy, "No estimate is queued while a file is starting");
+      Q.Try_Claim ("Calibrating", Not_Running'Access, Succeeded);
       T.Assert (not Succeeded, "The queue is not claimed while a file is starting");
 
       --  Once the consumer tracks the file, it says that the file runs until its motion has.
       Q.Take_Estimate_Reader (Reader);
       Close (Reader);
-      Q.Try_Set_File (+Second_Name, Still_Running'Access, Succeeded);
-      T.Assert (not Succeeded, "No file is queued while the last one still runs");
-      Q.Try_Set_File (+Second_Name, Not_Running'Access, Succeeded);
-      T.Assert (Succeeded, "A file is queued once the last one has run");
+      Q.Try_Set_File (+Second_Name, Still_Running'Access, Submission);
+      T.Assert (Submission = Queue_Busy, "No file is queued while the last one still runs");
+
+      --  The consumer finishes the last line once it has queued its motion, well before that motion has run.
+      Q.Finish_Item;
+      Q.Try_Claim ("Calibrating", Still_Running'Access, Succeeded);
+      T.Assert (not Succeeded and then Q.Claim_Reason = "", "The queue is not claimed while the last file still runs");
+      Q.Try_Claim ("Calibrating", Not_Running'Access, Succeeded);
+      T.Assert (Succeeded, "The queue is claimed once the last file has run");
+      Q.Release_Claim;
+
+      Q.Try_Set_File (+Second_Name, Not_Running'Access, Submission);
+      T.Assert (Submission = File_Queued, "A file is queued once the last one has run");
 
       Q.Get_Next_Line (Line, Source, End_Of_Item, Stopped);
       Q.Cancel_All;
-      Q.Try_Set_File (+First_Name, Not_Running'Access, Succeeded);
-      T.Assert (Succeeded, "Cancelling ends the start of a file");
+      Q.Try_Set_File (+First_Name, Not_Running'Access, Submission);
+      T.Assert (Submission = File_Queued, "Cancelling ends the start of a file");
       Q.Cancel_All;
    end Test_File_Refused_While_Previous_Runs;
 
@@ -948,7 +971,7 @@ package body Prunt.Gcode_Queues.Test is
       Short_Name  : constant String := Prunt.Next_Test_Filename;
       Long_Name   : constant String := Prunt.Next_Test_Filename;
       File        : Mockable.Text_IO.File_Type;
-      Succeeded   : Boolean;
+      Submission  : File_Submission_Result;
       Line        : Virtual_String;
       Source      : Queue_Item_Source;
       End_Of_Item : Boolean;
@@ -963,20 +986,20 @@ package body Prunt.Gcode_Queues.Test is
       File.Put_Line ("G1 Z10");
       File.Close;
 
-      Q.Try_Set_File (+Short_Name, Not_Running'Access, Succeeded);
-      T.Assert (Succeeded, "Failed to queue the one-line file");
+      Q.Try_Set_File (+Short_Name, Not_Running'Access, Submission);
+      T.Assert (Submission = File_Queued, "Failed to queue the one-line file");
       Q.Get_Next_Line (Line, Source, End_Of_Item, Stopped);
       T.Assert (Line = "G1 X10" and then End_Of_Item, "The only line ends the file");
 
       --  The file has ended, but it is starting until the consumer takes its reader.
-      Q.Try_Set_File (+Long_Name, Not_Running'Access, Succeeded);
-      T.Assert (not Succeeded, "No file is queued while a file that ended with its first line is starting");
+      Q.Try_Set_File (+Long_Name, Not_Running'Access, Submission);
+      T.Assert (Submission = Queue_Busy, "No file is queued while a file that ended with its first line is starting");
       Q.Take_Estimate_Reader (Reader);
       T.Assert (Is_Open (Reader), "The reader of a file that ended with its first line is kept");
       Read_Line (Reader, Line);
       T.Assert (Line = "G1 X10", "The kept reader is that of the file whose line was returned");
-      Q.Try_Set_File (+Long_Name, Not_Running'Access, Succeeded);
-      T.Assert (Succeeded, "A file may be queued once the one-line file has ended and started");
+      Q.Try_Set_File (+Long_Name, Not_Running'Access, Submission);
+      T.Assert (Submission = File_Queued, "A file may be queued once the one-line file has ended and started");
       Q.Take_Estimate_Reader (Reader);
       T.Assert (not Is_Open (Reader), "The next file's reader waits for its first line, and taking closes the last");
 
@@ -997,6 +1020,7 @@ package body Prunt.Gcode_Queues.Test is
       Filename    : constant String := Prunt.Next_Test_Filename;
       File        : Mockable.Text_IO.File_Type;
       Succeeded   : Boolean;
+      Submission  : File_Submission_Result;
       Line        : Virtual_String;
       Source      : Queue_Item_Source;
       End_Of_Item : Boolean;
@@ -1007,13 +1031,15 @@ package body Prunt.Gcode_Queues.Test is
       File.Put_Line ("G1 X10");
       File.Close;
 
-      Q.Try_Set_Estimate (+"no_such_file_for_an_estimate", Not_Running'Access, Succeeded);
-      T.Assert (not Succeeded, "A file that can not be opened is not estimated");
+      Q.Try_Set_Estimate (+"no_such_file_for_an_estimate", Not_Running'Access, Submission);
+      T.Assert (Submission = File_Open_Failed, "A file that can not be opened is told apart from a busy queue");
 
-      Q.Try_Set_Estimate (+Filename, Not_Running'Access, Succeeded);
-      T.Assert (Succeeded, "An idle queue accepts an estimate");
-      Q.Try_Set_Estimate (+Filename, Not_Running'Access, Succeeded);
-      T.Assert (not Succeeded, "Only one estimate is queued at a time");
+      Q.Try_Set_Estimate (+Filename, Not_Running'Access, Submission);
+      T.Assert (Submission = File_Queued, "An idle queue accepts an estimate");
+      Q.Try_Set_Estimate (+Filename, Not_Running'Access, Submission);
+      T.Assert (Submission = Queue_Busy, "Only one estimate is queued at a time");
+      Q.Try_Set_Estimate (+"no_such_file_for_an_estimate", Not_Running'Access, Submission);
+      T.Assert (Submission = Queue_Busy, "A busy queue does not try to open the file");
       Q.Take_Pending_Estimate (Reader);
       T.Assert (not Is_Open (Reader), "The reader is only handed over once Get_Next_Line has returned the estimate");
 
@@ -1042,8 +1068,8 @@ package body Prunt.Gcode_Queues.Test is
       Q.Get_Next_Line (Line, Source, End_Of_Item, Stopped);
       T.Assert (Source.Kind = Command_Item and then Line = "G4 S60", "The dwell is handed out");
       Q.Finish_Item;
-      Q.Try_Set_Estimate (+Filename, Still_Running'Access, Succeeded);
-      T.Assert (not Succeeded, "An estimate is refused while G-code that was handed out still runs");
+      Q.Try_Set_Estimate (+Filename, Still_Running'Access, Submission);
+      T.Assert (Submission = Queue_Busy, "An estimate is refused while G-code that was handed out still runs");
       select
          Q.Get_Next_Line (Line, Source, End_Of_Item, Stopped);
          T.Fail ("A refused estimate is not queued");
@@ -1051,20 +1077,20 @@ package body Prunt.Gcode_Queues.Test is
          null;
       end select;
 
-      Q.Try_Set_File (+Filename, Not_Running'Access, Succeeded);
-      T.Assert (Succeeded, "Failed to queue file");
-      Q.Try_Set_Estimate (+Filename, Not_Running'Access, Succeeded);
-      T.Assert (not Succeeded, "An estimate is refused while a file is queued");
+      Q.Try_Set_File (+Filename, Not_Running'Access, Submission);
+      T.Assert (Submission = File_Queued, "Failed to queue file");
+      Q.Try_Set_Estimate (+Filename, Not_Running'Access, Submission);
+      T.Assert (Submission = Queue_Busy, "An estimate is refused while a file is queued");
       Q.Cancel_All;
 
-      Q.Try_Set_Estimate (+Filename, Not_Running'Access, Succeeded);
-      T.Assert (Succeeded, "An idle queue accepts an estimate again");
+      Q.Try_Set_Estimate (+Filename, Not_Running'Access, Submission);
+      T.Assert (Submission = File_Queued, "An idle queue accepts an estimate again");
       Q.Get_Next_Line (Line, Source, End_Of_Item, Stopped);
       Q.Cancel_All;
       Q.Take_Pending_Estimate (Reader);
       T.Assert (not Is_Open (Reader), "Cancelling closes an estimate that was not taken");
-      Q.Try_Set_Estimate (+Filename, Not_Running'Access, Succeeded);
-      T.Assert (Succeeded, "A cancelled estimate does not block the next");
+      Q.Try_Set_Estimate (+Filename, Not_Running'Access, Submission);
+      T.Assert (Submission = File_Queued, "A cancelled estimate does not block the next");
       Q.Cancel_All;
    end Test_Estimate_Item;
 
@@ -1081,6 +1107,7 @@ package body Prunt.Gcode_Queues.Test is
       File        : Mockable.Text_IO.File_Type;
       Result      : Machine_Control.Submission_Result;
       Succeeded   : Boolean;
+      Submission  : File_Submission_Result;
       Line        : Virtual_String;
       Source      : Queue_Item_Source;
       Stale       : Queue_Item_Source;
@@ -1099,8 +1126,8 @@ package body Prunt.Gcode_Queues.Test is
       T.Assert (Result = Machine_Control.Accepted, "An idle queue accepts a jog");
       Q.Try_Set_Control (Motors_Off, 8, Not_Running'Access, Result);
       T.Assert (Result = Machine_Control.Control_Busy, "A second request waits for the first to start");
-      Q.Try_Set_Estimate (+Filename, Not_Running'Access, Succeeded);
-      T.Assert (not Succeeded, "An estimate is refused while a request is queued");
+      Q.Try_Set_Estimate (+Filename, Not_Running'Access, Submission);
+      T.Assert (Submission = Queue_Busy, "An estimate is refused while a request is queued");
       Q.Get_Next_Line (Line, Source, End_Of_Item, Stopped);
       T.Assert (not Stopped and then Source.Kind = Control_Item, "The request is handed out");
       T.Assert (Source.Request_ID = 7 and then Source.Request.Kind = Machine_Control.Jog_Request, "Wrong request");
@@ -1134,8 +1161,8 @@ package body Prunt.Gcode_Queues.Test is
       end select;
 
       --  While a file is open, no request is accepted.
-      Q.Try_Set_File (+Filename, Not_Running'Access, Succeeded);
-      T.Assert (Succeeded, "Failed to queue file");
+      Q.Try_Set_File (+Filename, Not_Running'Access, Submission);
+      T.Assert (Submission = File_Queued, "Failed to queue file");
       Q.Try_Set_Control (Jog, 9, Not_Running'Access, Result);
       T.Assert (Result = Machine_Control.Gcode_Busy, "A jog is refused while a file is queued");
       Q.Get_Next_Line (Line, Source, End_Of_Item, Stopped);
@@ -1150,8 +1177,8 @@ package body Prunt.Gcode_Queues.Test is
       --  A file set while an accepted request waits comes after it, and the request says so.
       Q.Try_Set_Control (Jog, 11, Not_Running'Access, Result);
       T.Assert (Result = Machine_Control.Accepted, "A jog is accepted once the file has been read");
-      Q.Try_Set_File (+Filename, Not_Running'Access, Succeeded);
-      T.Assert (Succeeded, "Failed to queue the file again");
+      Q.Try_Set_File (+Filename, Not_Running'Access, Submission);
+      T.Assert (Submission = File_Queued, "Failed to queue the file again");
       Q.Get_Next_Line (Line, Stale, End_Of_Item, Stopped);
       T.Assert
         (Stale.Kind = Control_Item and then Stale.Request_ID = 11 and then Stale.Beside_File,

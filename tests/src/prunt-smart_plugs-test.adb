@@ -34,6 +34,8 @@ package body Prunt.Smart_Plugs.Test is
    Device_On              : Boolean := False;
    Indexed                : Boolean := False;
    Fail_Command           : Virtual_String;
+   Fail_Ill_Formed        : Boolean := False;
+   --  Whether Fail_Command fails with ill-formed UTF-8 in its message, as a JSON error quoting a reply byte would.
    Bad_Boot               : Boolean := False;
    Bad_Timer              : Boolean := False;
    Fail_After_On          : Boolean := False;
@@ -46,6 +48,7 @@ package body Prunt.Smart_Plugs.Test is
    procedure Test_External_Off_Is_Respected (T : in out Operation'Class);
    procedure Test_Failed_Feed_Disarms (T : in out Operation'Class);
    procedure Test_Failed_Off_Is_Retried (T : in out Operation'Class);
+   procedure Test_Ill_Formed_Error_Text (T : in out Operation'Class);
    procedure Test_Invalid_Or_Disabled_Config (T : in out Operation'Class);
    procedure Test_Lease_Errors_Persist (T : in out Operation'Class);
    procedure Test_Lost_On_Response_Retries_Only_Off (T : in out Operation'Class);
@@ -75,6 +78,7 @@ package body Prunt.Smart_Plugs.Test is
          Test_Expired_Lease_Never_Repowers'Unrestricted_Access,
          Test_External_Off_Is_Respected'Unrestricted_Access,
          Test_Failed_Off_Is_Retried'Unrestricted_Access,
+         Test_Ill_Formed_Error_Text'Unrestricted_Access,
          Test_Transient_Errors_Clear'Unrestricted_Access,
          Test_Lease_Errors_Persist'Unrestricted_Access,
          Test_Timeout_Encoding'Unrestricted_Access,
@@ -92,6 +96,9 @@ package body Prunt.Smart_Plugs.Test is
    begin
       Calls.Append (Command);
       if +Command = Fail_Command then
+         if Fail_Ill_Formed then
+            raise Constraint_Error with "Unexpected character " & Character'Val (16#FF#);
+         end if;
          raise Constraint_Error with "Simulated network timeout";
       end if;
       if Command = "PowerOnState 0" then
@@ -148,6 +155,7 @@ package body Prunt.Smart_Plugs.Test is
       Device_On := False;
       Indexed := False;
       Fail_Command := "";
+      Fail_Ill_Formed := False;
       Bad_Boot := False;
       Bad_Timer := False;
       Fail_After_On := False;
@@ -255,6 +263,24 @@ package body Prunt.Smart_Plugs.Test is
       T.Assert
         (State.Power = Off and then State.Error.Is_Empty, "a requested off which succeeded on retry is not an error");
    end Test_Failed_Off_Is_Retried;
+
+   procedure Test_Ill_Formed_Error_Text (T : in out Operation'Class) is
+      State    : Runtime_State;
+      Expected : constant Virtual_String :=
+        VSS.Strings.Conversions.To_Virtual_String
+          ("Unexpected character " & Character'Val (16#EF#) & Character'Val (16#BF#) & Character'Val (16#BD#));
+      --  U+FFFD in place of the 0xFF byte.
+   begin
+      T.Register (Parallelize => False);
+      Reset;
+      Fail_Command := "PowerOnState 0";
+      Fail_Ill_Formed := True;
+      Poll_Plug (Test_Config, State, Turn_On);
+      T.Assert (not State.Armed and then not Device_On, "a failed switch on must not arm");
+      T.Assert
+        (State.Error = Expected and then State.Lease_Error = Expected,
+         "the failure must be explained with each ill-formed byte replaced");
+   end Test_Ill_Formed_Error_Text;
 
    procedure Test_Invalid_Or_Disabled_Config (T : in out Operation'Class) is
       State : Runtime_State;

@@ -1741,7 +1741,8 @@ package body Prunt.Controller is
             Message : Virtual_String;
          begin
             --  The queue was claimed for this run only once the G-code processor had finished the last item that it
-            --  took, so this task is the only one queuing primary motion until the claim is released.
+            --  took and the hardware had executed its motion, so this task is the only one queuing primary motion
+            --  until the claim is released, and its first motion runs at once unless the user has paused since.
             Hold_Idle_Notifications;
 
             begin
@@ -1754,7 +1755,7 @@ package body Prunt.Controller is
                   Phase := Wizards.Cancelled;
                when E : others =>
                   Phase := Wizards.Failed;
-                  Message := Conversions.To_Virtual_String (Ada.Exceptions.Exception_Message (E));
+                  Message := Exception_Occurrence_Holders.UTF_8_Text (Ada.Exceptions.Exception_Message (E));
                   My_Logger.Log ("Setup wizard failed: " & Message);
             end;
 
@@ -1889,6 +1890,32 @@ package body Prunt.Controller is
          --  Taken before the cancellation check below. A cancellation that starts after the check asks for the run to
          --  be cancelled, which does nothing until Begin_Run has started it, so Begin_Run refuses the run if one has
          --  asked since. Otherwise the run would survive the cancellation and keep G-code locked out.
+
+         function Machine_Paused return Boolean
+         is (My_Step_Generator.Is_Pause_Requested or else My_Step_Generator.Is_Paused);
+         --  Return whether the machine is paused or pausing. An idle step generator only reaches its pause point some
+         --  time after a pause is requested, and would then hold the wizard's first motion until the resume.
+
+         function Machine_Busy return Boolean;
+         --  Return whether the hardware has not executed all of the motion of the file that started last, an
+         --  interactive command or control request is queued or running, the hardware has not executed every command
+         --  queued, which includes those that a rejected command queued, or the machine is paused. The queue only
+         --  refuses a claim until the G-code processor has queued the motion of its last item, while that motion, or
+         --  a heater wait after it, may run for long after. The wizard would then give its instructions while the
+         --  machine still moves, and its first motion would wait behind that motion, or for good behind a pause.
+
+         function Machine_Busy return Boolean is
+            Name    : Virtual_String;
+            Line    : File_Line_Count;
+            Running : Boolean;
+         begin
+            Estimates.Running_File (Name, Line, Running);
+            return
+              Running
+              or else Gcode_Command_Lifecycle.Any_Active
+              or else not Last_Command_Executed.Is_Idle
+              or else Machine_Paused;
+         end Machine_Busy;
       begin
          if Shutdown_In_Progress or else Session = 0 then
             Reply (503, "Setup wizards can only run while Prunt is running.");
@@ -1944,13 +1971,18 @@ package body Prunt.Controller is
                return;
             end if;
 
-            My_Gcode_Queue.Try_Claim (Declaration.Title & " is running.", Claimed);
+            --  The queue checks Machine_Busy as it claims. Checked before, it could miss a command that another caller
+            --  submitted and the processor dispatched in between. Once claimed, nothing more is queued, so the
+            --  machine only becomes less busy, unless the user pauses it.
+            My_Gcode_Queue.Try_Claim (Declaration.Title & " is running.", Machine_Busy'Access, Claimed);
             if not Claimed then
-               Reply
-                 (409,
-                  (if My_Gcode_Queue.Claim_Reason.Is_Empty
-                   then "A setup wizard can not start while G-code is queued or running."
-                   else My_Gcode_Queue.Claim_Reason));
+               if not My_Gcode_Queue.Claim_Reason.Is_Empty then
+                  Reply (409, My_Gcode_Queue.Claim_Reason);
+               elsif Machine_Paused then
+                  Reply (409, "A setup wizard can not start while the machine is paused.");
+               else
+                  Reply (409, "A setup wizard can not start while G-code is queued or running.");
+               end if;
                return;
             end if;
 
@@ -2066,7 +2098,7 @@ package body Prunt.Controller is
       when Constraint_Error =>
          Reply (400, "The request names no valid run or step.");
       when E : Wizards.Wizard_Answer_Error =>
-         Reply (400, Conversions.To_Virtual_String (Ada.Exceptions.Exception_Message (E)));
+         Reply (400, Exception_Occurrence_Holders.UTF_8_Text (Ada.Exceptions.Exception_Message (E)));
    end Handle_Wizard_Request;
 
    procedure Run is
@@ -2700,7 +2732,7 @@ package body Prunt.Controller is
                   when E : Gcode_Bad_Inputs_Error | Gcode_Arguments.Parse_Error =>
                      declare
                         Message : constant Virtual_String :=
-                          Conversions.To_Virtual_String (Ada.Exceptions.Exception_Message (E));
+                          Exception_Occurrence_Holders.UTF_8_Text (Ada.Exceptions.Exception_Message (E));
                         Changed : Boolean;
                      begin
                         if Active_Planner.Source.Kind = Interactive_Source then
@@ -2944,7 +2976,7 @@ package body Prunt.Controller is
                exception
                   when E : others =>
                      My_Logger.Log
-                       (Conversions.To_Virtual_String
+                       (Exception_Occurrence_Holders.UTF_8_Text
                           ("Prunt controller fatal error in setup wizard task: "
                            & Ada.Exceptions.Exception_Information (E)));
                      Exception_Occurrence_Holder.all.Set_Fatal
@@ -2971,7 +3003,7 @@ package body Prunt.Controller is
                   when E : others =>
                      Gcode_Processor_Is_Running := False;
                      My_Logger.Log
-                       (Conversions.To_Virtual_String
+                       (Exception_Occurrence_Holders.UTF_8_Text
                           ("Prunt controller fatal error in G-code processor: "
                            & Ada.Exceptions.Exception_Information (E)));
                      Exception_Occurrence_Holder.all.Set_Fatal
@@ -3004,7 +3036,7 @@ package body Prunt.Controller is
                      null;
                   when E : others =>
                      My_Logger.Log
-                       (Conversions.To_Virtual_String
+                       (Exception_Occurrence_Holders.UTF_8_Text
                           ("Prunt controller fatal error in idle notification worker: "
                            & Ada.Exceptions.Exception_Information (E)));
                      Exception_Occurrence_Holder.all.Set_Fatal
@@ -3021,7 +3053,7 @@ package body Prunt.Controller is
                exception
                   when E : others =>
                      My_Logger.Log
-                       (Conversions.To_Virtual_String
+                       (Exception_Occurrence_Holders.UTF_8_Text
                           ("Prunt controller fatal error in planner-state catch-up: "
                            & Ada.Exceptions.Exception_Information (E)));
                      Exception_Occurrence_Holder.all.Set_Fatal
@@ -3580,7 +3612,8 @@ package body Prunt.Controller is
       procedure Reject (Reason : String) is
       begin
          Result := Machine_Control.Rejected;
-         Message := +Reason;
+         --  Reason can be an exception message, which can hold any bytes.
+         Message := Exception_Occurrence_Holders.UTF_8_Text (Reason);
       end Reject;
 
       procedure Apply_Live_Request is
@@ -3708,7 +3741,7 @@ package body Prunt.Controller is
       end;
    end Submit_Machine_Control;
 
-   procedure Submit_Print_Time_Estimate (Path : Virtual_String; Succeeded : out Boolean) is
+   procedure Submit_Print_Time_Estimate (Path : Virtual_String; Result : out Gcode_Queues.File_Submission_Result) is
       function Gcode_Running return Boolean;
       --  Return whether the hardware has not executed all of the motion of the file that started last, or an
       --  interactive command or control request is queued or running. The queue only refuses a file until its last
@@ -3724,7 +3757,7 @@ package body Prunt.Controller is
          return Running or else Gcode_Command_Lifecycle.Any_Active;
       end Gcode_Running;
    begin
-      Succeeded := False;
+      Result := Gcode_Queues.Queue_Busy;
       if Shutdown_In_Progress then
          return;
       end if;
@@ -3738,7 +3771,7 @@ package body Prunt.Controller is
          --  The queue checks Gcode_Running as it queues the estimate. Checked before, it could miss a command that
          --  another caller submitted and the processor dispatched in between, which would then run, perhaps as a long
          --  dwell, while the queue looked idle.
-         My_Gcode_Queue.Try_Set_Estimate (Path, Gcode_Running'Access, Succeeded);
+         My_Gcode_Queue.Try_Set_Estimate (Path, Gcode_Running'Access, Result);
          Gcode_Cancellation_Barrier.Finish_Submission;
       exception
          when others =>
@@ -3752,7 +3785,7 @@ package body Prunt.Controller is
       Estimates.Forget_File (Path);
    end Forget_Replaced_File;
 
-   procedure Submit_Gcode_File (Path : Virtual_String; Succeeded : out Boolean) is
+   procedure Submit_Gcode_File (Path : Virtual_String; Result : out Gcode_Queues.File_Submission_Result) is
       function File_Running return Boolean;
       --  Return whether the hardware has not executed all of the motion of the file that started last.
 
@@ -3765,14 +3798,13 @@ package body Prunt.Controller is
          return Running;
       end File_Running;
    begin
+      Result := Gcode_Queues.Queue_Busy;
       if Shutdown_In_Progress then
-         Succeeded := False;
          return;
       end if;
       select
          Gcode_Cancellation_Barrier.Start_Submission;
       else
-         Succeeded := False;
          return;
       end select;
 
@@ -3780,7 +3812,7 @@ package body Prunt.Controller is
          --  The queue only knows about a file until its last line has been read, but its moves may run for long
          --  after that, as may a heater wait at its end. Refuse another file until they have, as the status page
          --  shows the first file running until then.
-         My_Gcode_Queue.Try_Set_File (Path, File_Running'Access, Succeeded);
+         My_Gcode_Queue.Try_Set_File (Path, File_Running'Access, Result);
          Gcode_Cancellation_Barrier.Finish_Submission;
       exception
          when others =>

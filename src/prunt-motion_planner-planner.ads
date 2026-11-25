@@ -202,6 +202,13 @@ generic
    Input_Queue_Wait_Threshold : Ada.Containers.Count_Type := 1;
    --  Number of free input queue entries required by Wait_For_Input_Space. Must not exceed Input_Queue_Length.
 
+   Extra_Data_Storage_Wait_Threshold : System.Storage_Elements.Storage_Count := 0;
+   --  Storage, in storage elements, that Wait_For_Input_Space requires to be free for corner extra data in the input
+   --  queue, which keeps the extra data of queued commands in a store of Max_Corners_Extra_Data_Storage. Each item
+   --  also takes a node of three pointers from this store, and each item and node is rounded up to a multiple of
+   --  Standard'Maximum_Alignment or of Corner_Extra_Data_Type'Alignment if larger. Must not exceed
+   --  Max_Corners_Extra_Data_Storage.
+
    Estimation_Mode : Boolean := False;
    --  Set for a planner whose blocks are timed rather than executed, such as a print-time estimator. Leave it False
    --  for a real-time consumer. It changes two things:
@@ -226,6 +233,7 @@ package Prunt.Motion_Planner.Planner is
    --  The instantiating compilation unit must also enable floating-point checking with -gnateF.
 
    use type Ada.Containers.Count_Type;
+   use type System.Storage_Elements.Storage_Offset;
 
    type Corners_Index is new Max_Corners_Type'Base range 1 .. Max_Corners_Type'Max (Max_Corners, 3);
    --  Three indices are needed for the seam workspace even when input blocks are limited to two corners.
@@ -396,11 +404,15 @@ package Prunt.Motion_Planner.Planner is
    --  Reset, or No_Motion_Limits.
 
    procedure Wait_For_Input_Space
-   with Pre => Input_Queue_Wait_Threshold <= Input_Queue_Length;
-   --  Block until Input_Queue_Wait_Threshold commands can be enqueued without waiting for queue space or for a homing
-   --  move to be resolved, or until input is discarded or the planner is reset. The space stays available only while
-   --  the caller is the only task enqueueing. Extra-data storage is not counted. A producer that enqueues while
-   --  holding a lock another task needs can wait here first, without the lock, so that a full queue does not block it.
+   with
+     Pre =>
+       Input_Queue_Wait_Threshold <= Input_Queue_Length
+       and then Extra_Data_Storage_Wait_Threshold <= Max_Corners_Extra_Data_Storage;
+   --  Block until Input_Queue_Wait_Threshold commands, with corner extra data taking at most
+   --  Extra_Data_Storage_Wait_Threshold of the input queue's store, can be enqueued without waiting for queue space or
+   --  for a homing move to be resolved, or until input is discarded or the planner is reset. The space stays available
+   --  only while the caller is the only task enqueueing. A producer that enqueues while holding a lock another task
+   --  needs can wait here first, without the lock, so that a full queue does not block it.
 
    procedure Discard_Input;
    --  Until the next Reset, make every enqueue return without queueing its command, including enqueues already waiting

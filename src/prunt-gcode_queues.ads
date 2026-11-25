@@ -114,14 +114,28 @@ package Prunt.Gcode_Queues is
    end record;
    --  Immutable origin information captured when a line is removed from the queue.
 
+   type File_Submission_Result is (File_Queued, Queue_Busy, File_Open_Failed);
+   --  The result of submitting a file to run or to estimate.
+   --  File_Queued: the file, or its estimate, is queued.
+   --  Queue_Busy: G-code that stands in the way is queued or running, or the queue is claimed, see Queue.Try_Set_File
+   --  and Queue.Try_Set_Estimate, so the file was not opened.
+   --  File_Open_Failed: nothing stood in the way, but the file could not be opened for reading.
+
    protected type Queue is
-      procedure Try_Claim (Reason : Virtual_String; Succeeded : out Boolean);
+      procedure Try_Claim
+        (Reason : Virtual_String; Machine_Busy : not null access function return Boolean; Succeeded : out Boolean);
       --  Reserve the queue for a producer other than the G-code consumer, such as a setup wizard. Succeeded is False
       --  if the queue is already claimed, a file, command, control request or estimate is queued or running, a file
-      --  is starting (see Try_Set_File), or the consumer has not called Finish_Item for the last item that
-      --  Get_Next_Line returned. While the queue is claimed, Try_Set_File, Try_Set_Command and Try_Set_Estimate fail,
-      --  Try_Set_Control returns Machine_Control.Queue_Claimed, and Claim_Reason returns Reason. A successful claim
-      --  therefore leaves the consumer with nothing to process until Release_Claim.
+      --  is starting (see Try_Set_File), the consumer has not called Finish_Item for the last item that Get_Next_Line
+      --  returned, or Machine_Busy returns True. While the queue is claimed, Try_Set_File, Try_Set_Command and
+      --  Try_Set_Estimate fail, Try_Set_Control returns Machine_Control.Queue_Claimed, and Claim_Reason returns
+      --  Reason. A successful claim therefore leaves the consumer with nothing to process until Release_Claim.
+      --
+      --  The consumer finishes an item once it has queued the item's motion, which may run for long after that, as may
+      --  a block end such as a heater wait. A caller that must also refuse while that runs, or while the machine is
+      --  paused, makes Machine_Busy say so. It is called in the same protected action as the checks above, so that
+      --  nothing can be queued and handed out between them, and nothing is queued after it until Release_Claim. It
+      --  must not wait or call this queue.
 
       procedure Release_Claim;
       --  End the claim made by Try_Claim. Cancel_All does not end it.
@@ -130,10 +144,13 @@ package Prunt.Gcode_Queues is
       --  Return the reason given to Try_Claim while the queue is claimed, or an empty string.
 
       procedure Try_Set_File
-        (File_Name : Virtual_String; File_Running : not null access function return Boolean; Succeeded : out Boolean);
-      --  Set the next file to run as soon as possible. Succeeded is set to False if a file is already queued, being
-      --  read or starting, if File_Running returns True, if the queue is claimed, or if opening the file raises
-      --  Name_Error, Use_Error, or Device_Error. Other exceptions propagate.
+        (File_Name    : Virtual_String;
+         File_Running : not null access function return Boolean;
+         Result       : out File_Submission_Result);
+      --  Set the next file to run as soon as possible. Result is Queue_Busy if a file is already queued, being read or
+      --  starting, if File_Running returns True, or if the queue is claimed. Otherwise it is File_Open_Failed if
+      --  opening the file raises Name_Error, Use_Error, or Device_Error, and File_Queued if the file opens. Other
+      --  exceptions propagate.
       --
       --  A file is starting from when Get_Next_Line returns its first line, which closes a file of one line, until the
       --  consumer takes its estimate reader with Take_Estimate_Reader, which it does once it tracks the file. A
@@ -145,11 +162,13 @@ package Prunt.Gcode_Queues is
       --  that second open only means that there is no estimate reader.
 
       procedure Try_Set_Estimate
-        (File_Name : Virtual_String; Gcode_Running : not null access function return Boolean; Succeeded : out Boolean);
-      --  Queue a print-time estimate of File_Name and open a reader of it. Succeeded is set to False if a file is
-      --  queued, being read or starting (see Try_Set_File), if a command, control request or estimate is queued, if
-      --  Gcode_Running returns True, if the queue is claimed, or if opening the file fails as in Try_Set_File.
-      --  Get_Next_Line then returns an Estimate_Item before any file or command queued later.
+        (File_Name     : Virtual_String;
+         Gcode_Running : not null access function return Boolean;
+         Result        : out File_Submission_Result);
+      --  Queue a print-time estimate of File_Name and open a reader of it. Result is Queue_Busy if a file is queued,
+      --  being read or starting (see Try_Set_File), if a command, control request or estimate is queued, if
+      --  Gcode_Running returns True, or if the queue is claimed. Otherwise it is File_Open_Failed or File_Queued as in
+      --  Try_Set_File. Get_Next_Line then returns an Estimate_Item before any file or command queued later.
       --
       --  The queue only holds a command or control request until Get_Next_Line returns it, and a file until its last
       --  line has been read, while each may run for long after that. A caller that must also refuse while one runs

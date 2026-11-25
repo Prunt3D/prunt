@@ -49,7 +49,8 @@ package Prunt.Gcode_Arguments is
    --  Duplicate parameters are not allowed. Parameters may be in any order. Spaces and tabs are ignored, as is a CR at
    --  the end of the line, which a CRLF line ending leaves. Anything after a ; character is also ignored as a comment.
    --
-   --  Raises Parse_Error if the line is malformed.
+   --  Raises Parse_Error if the line is malformed, which includes holding a line break anywhere other than that final
+   --  CR, even inside a comment or a string.
 
    function Kind (Args : Arguments; Index : Arguments_Index) return Argument_Kind;
    --  Returns the kind of the argument for a given Index. The kind is as described in the documentation for the

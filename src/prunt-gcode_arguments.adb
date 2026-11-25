@@ -30,12 +30,20 @@ package body Prunt.Gcode_Arguments is
 
    function Is_Whitespace (Item : Virtual_Character) return Boolean
    is (Item.Get_General_Category = Space_Separator or else Item = Latin.Character_Tabulation);
-   --  Return whether Item is horizontal whitespace. Line breaks are not, so that a direct command holding several
-   --  lines is rejected rather than run as its first line with the rest taken as a comment.
+   --  Return whether Item is horizontal whitespace. Line breaks are not, see Is_Line_Break.
+
+   function Is_Line_Break (Item : Virtual_Character) return Boolean
+   is (Item in Latin.Line_Feed | Latin.Line_Tabulation | Latin.Form_Feed | Latin.Carriage_Return | Latin.Next_Line
+       or else Item.Get_General_Category in Line_Separator | Paragraph_Separator);
+   --  Return whether Item is one of the Unicode line terminators: LF, VT, FF, CR, NEL, LS or PS.
 
    function Parse_Arguments (Line : Virtual_String) return Arguments is
       Args : Arguments_Array := [others => (Kind => Non_Existent_Kind, Consumed => False)];
       Iter : Character_Iterator := Line.Before_First_Character;
+
+      function Is_Final_CR (Position : Character_Iterator) return Boolean
+      is (Position.Element = Latin.Carriage_Return and then Position.Character_Index = Line.Character_Length);
+      --  Return whether Position is at a CR that ends Line, which Get_Line leaves there from a CRLF line ending.
 
       procedure Parse_Number (Index : Arguments_Index);
       --  Parse the numeric value after Index and store it in Args.
@@ -161,11 +169,21 @@ package body Prunt.Gcode_Arguments is
          end if;
       end Parse_Argument;
    begin
+      --  Look for line breaks in the whole line, as the loop below stops at a comment and skips over strings. A direct
+      --  command holding several lines must be rejected rather than run up to its first comment with the lines after
+      --  that comment dropped, or with the lines after an opening quote taken into a string.
+      declare
+         Scan : Character_Iterator := Line.Before_First_Character;
+      begin
+         while Scan.Forward loop
+            if Is_Line_Break (Scan.Element) and then not Is_Final_CR (Scan) then
+               raise Parse_Error with "Line break inside the line. Each line must be sent as its own command.";
+            end if;
+         end loop;
+      end;
+
       while Iter.Forward and then Iter.Element /= ';' loop
-         if Is_Whitespace (Iter.Element) then
-            null;
-         elsif Iter.Element = Latin.Carriage_Return and then Iter.Character_Index = Line.Character_Length then
-            --  Get_Line leaves the CR of a CRLF line ending in the line.
+         if Is_Whitespace (Iter.Element) or else Is_Final_CR (Iter) then
             null;
          elsif Wide_Wide_Character (Iter.Element.Get_Simple_Uppercase_Mapping) in Arguments_Index'Range then
             declare

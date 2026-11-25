@@ -147,7 +147,8 @@ async function refreshFileList() {
                     notify(t('ui.control.runningFile', 'Now running {filename}.', { filename }));
                 } catch (e) {
                     console.error(e);
-                    notify(t('ui.control.runFailed', 'Could not run the file.'), 'error');
+                    const reason = e instanceof Error ? e.message : String(e);
+                    notify(t('ui.control.runFailed', 'Could not run the file: {reason}', { reason }), 'error');
                 }
             });
 
@@ -156,9 +157,12 @@ async function refreshFileList() {
                     await estimateFile(filename);
                 } catch (e) {
                     console.error(e);
-                    notify(e instanceof EstimateBusyError
-                        ? t('ui.control.estimateBusy', 'Cannot estimate a file while G-code is running or queued.')
-                        : t('ui.control.estimateFailed', 'Could not estimate the file.'), 'error');
+                    if (e instanceof EstimateBusyError) {
+                        notify(t('ui.control.estimateBusy', 'Cannot estimate a file while G-code is running or queued.'), 'error');
+                    } else {
+                        const reason = e instanceof Error ? e.message : String(e);
+                        notify(t('ui.control.estimateFailed', 'Could not estimate the file: {reason}', { reason }), 'error');
+                    }
                 }
             });
 

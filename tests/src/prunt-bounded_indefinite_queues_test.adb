@@ -815,6 +815,61 @@ package body Prunt.Bounded_Indefinite_Queues_Test is
       Check_Controlled_7;
    end Test_Minimum_Capacity;
 
+   procedure Test_Free_Storage (T : in out Trendy_Test.Operation'Class) is
+      use System.Storage_Elements;
+
+      Storage : constant := 256;
+
+      package Small_Queues is new Prunt.Bounded_Indefinite_Queues (Element_Type => String, Storage_Size => Storage);
+
+      Alignment : constant Storage_Count := Standard'Maximum_Alignment;
+
+      function Round_Up (Size : Storage_Count) return Storage_Count
+      is ((Size + Alignment - 1) / Alignment * Alignment);
+
+      function Needed (Item : String) return Storage_Count
+      is (Round_Up (3 * Standard'Address_Size / System.Storage_Unit)
+          + Round_Up (Item'Length + 2 * Integer'Size / System.Storage_Unit));
+      --  A node of three pointers and the string with its bounds, each rounded up to the queue's alignment.
+
+      Q      : Small_Queues.Queue;
+      Queued : Natural := 0;
+   begin
+      T.Register;
+
+      T.Assert (Q.Free_Storage >= Storage, "An unused queue has all its storage free");
+      Q.Enqueue ("ABCD");
+      T.Assert (Q.Free_Storage >= Storage - Needed ("ABCD"), "One item takes only its own storage");
+      Q.Dequeue;
+      T.Assert (Q.Free_Storage >= Storage, "An emptied queue has all its storage free");
+
+      --  Runs of enqueues and dequeues of varied sizes wrap round the storage in every state.
+      for Step in 1 .. 600 loop
+         declare
+            Item : constant String (1 .. 1 + Step * 13 mod 40) := [others => 'A'];
+            Free : constant Storage_Count := Q.Free_Storage;
+            Fits : constant Natural := Natural (Free / Needed (Item));
+         begin
+            if Fits > 0 then
+               T.Assert (Q.Can_Enqueue (Item, Fits), "Items fit in the free storage reported");
+            end if;
+
+            if Step mod 9 < 5 and then Q.Can_Enqueue (Item) then
+               Q.Enqueue (Item);
+               Queued := @ + 1;
+               T.Assert (Q.Free_Storage <= Free, "Enqueueing never frees storage");
+            elsif Queued > 0 then
+               Q.Dequeue;
+               Queued := @ - 1;
+               T.Assert (Q.Free_Storage >= Free, "Dequeueing never takes storage");
+               if Queued = 0 then
+                  T.Assert (Q.Free_Storage >= Storage, "An emptied queue has all its storage free");
+               end if;
+            end if;
+         end;
+      end loop;
+   end Test_Free_Storage;
+
    procedure Test_Oversized_Allocation (T : in out Trendy_Test.Operation'Class) is
       package Tiny_Queues is new Prunt.Bounded_Indefinite_Queues (Element_Type => String, Storage_Size => 16);
    begin
@@ -922,6 +977,7 @@ package body Prunt.Bounded_Indefinite_Queues_Test is
          Test_Enqueue_And_Dequeue'Access,
          Test_Enqueue_Rolls_Back_Unexpected_Exception'Access,
          Test_Finalization'Access,
+         Test_Free_Storage'Access,
          Test_Minimum_Capacity'Access,
          Test_Oversized_Allocation'Access,
          Test_Peek_Normal'Access,

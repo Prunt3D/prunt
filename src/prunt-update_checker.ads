@@ -26,8 +26,33 @@ generic
    Details : Update_Check_Details;
 package Prunt.Update_Checker is
 
-   task Checker is
-      entry Get_Update_URL (Update_Available : out Boolean; Update_URL : out VSS.Strings.Virtual_String);
-   end Checker;
+   type Check_State is (Pending, Checked, Failed);
+   --  Pending is before the first check ends, Checked is after a check succeeds, and Failed is after a check fails
+   --  while none has succeeded.
+
+   type Check_Result (State : Check_State := Pending) is record
+      case State is
+         when Pending =>
+            null;
+
+         when Checked =>
+            Update_Available : Boolean;
+            --  True when the latest release is not Details.Expected_Tag.
+            Update_URL       : Virtual_String;
+            --  The address of the latest release's page.
+
+         when Failed =>
+            Failure : Virtual_String;
+            --  The exception that ended the latest check.
+      end case;
+   end record;
+
+   function Latest_Result return Check_Result;
+   --  Return the outcome of the latest check without waiting for Checker. A failed check does not replace the result
+   --  of an earlier successful one, which stays the newest known release while Checker waits to retry. Details.Method
+   --  = None gives Checked with no update.
+
+   task Checker;
+   --  Check for a new release once a day, or an hour after a failed check, and publish each outcome for Latest_Result.
 
 end Prunt.Update_Checker;

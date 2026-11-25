@@ -1243,6 +1243,147 @@ package body Prunt.Motion_Planner.Block_Ring_Test is
       end;
    end Test_Discarded_Input_Releases_Blocked_Enqueue;
 
+   procedure Test_Input_Space_Waits_For_Extra_Data_Storage (T : in out Trendy_Test.Operation'Class) is
+   begin
+      T.Register;
+
+      declare
+         type Motor_Name is (Motor);
+         type Motor_Map is array (Axis_Name, Motor_Name) of Curvature;
+         type Motor_Limits is array (Motor_Name) of Dimensionless;
+         package Planner is new
+           Motion_Planner.Planner
+             (Motor_Name,
+              Motor_Map,
+              Motor_Limits,
+              [others => 1.0],
+              Integer,
+              0,
+              Integer,
+              0.005 * s,
+              1.0 * s,
+              0.001 * s,
+              Max_Corners                       => 4,
+              Max_Corners_Extra_Data_Count      => 2,
+              Max_Corners_Extra_Data_Storage    => 512,
+              Input_Queue_Length                => 64,
+              Allow_Blended_Entry               => Block_Allows_Blended_Entry,
+              Input_Queue_Wait_Threshold        => 4,
+              Extra_Data_Storage_Wait_Threshold => 480);
+
+         Max_Items : constant := 8;
+         --  Each item takes a node of three pointers and an Integer, so a few items leave less than the threshold free
+         --  while the store still has room for more than this many and the input queue is nearly empty.
+
+         Blocks    : array (1 .. Planner.Block_Capacity) of Planner.Block_Handle;
+         Params    : Kinematic_Parameters := (others => <>);
+         Timed_Out : Boolean;
+         Enqueued  : Natural := 0;
+
+         procedure Reset;
+         procedure Setup;
+         procedure Stop_Runner;
+         procedure Take (Block : in out Planner.Block_Handle);
+         function Wait_Returns (Timeout : Duration) return Boolean;
+
+         procedure Reset is
+         begin
+            select
+               delay 5.0;
+               T.Fail ("Reset must wake a planner waiting for a free ring slot or input");
+            then abort
+               Planner.Reset;
+            end select;
+         end Reset;
+
+         procedure Setup is
+         begin
+            Planner.Runner.Setup (Params, [others => [Motor => 0.0 / mm]]);
+         end Setup;
+
+         procedure Stop_Runner is
+         begin
+            begin
+               select
+                  delay 5.0;
+               then abort
+                  Planner.Reset;
+               end select;
+            exception
+               when Tasking_Error =>
+                  null;
+            end;
+            abort Planner.Runner;
+            for Block of Blocks loop
+               Planner.Release (Block);
+            end loop;
+         end Stop_Runner;
+
+         procedure Take (Block : in out Planner.Block_Handle) is
+         begin
+            for Attempt in 1 .. 5 loop
+               Planner.Dequeue (Block, Timed_Out);
+               exit when not Timed_Out;
+            end loop;
+            T.Assert (not Timed_Out and then not Planner.Is_Empty (Block), "A completed block must be available");
+         end Take;
+
+         function Wait_Returns (Timeout : Duration) return Boolean is
+         begin
+            select
+               delay Timeout;
+               return False;
+            then abort
+               Planner.Wait_For_Input_Space;
+            end select;
+            return True;
+         end Wait_Returns;
+      begin
+         Params.Bounds :=
+           (Kind                                  => Rectangular_Workspace,
+            Lower_X | Lower_Y | Lower_Z | Lower_E => -100.0 * mm,
+            Upper_X | Upper_Y | Upper_Z | Upper_E => 100.0 * mm);
+         Params.Tangential_Velocity_Max := 100.0 * mm / s;
+         Params.Axial_Velocity_Maxes := [others => 100.0 * mm / s];
+         Params.Axial_Acceleration_Maxes := [others => 1_000.0 * mm / s**2];
+         Params.Axial_Jerk_Maxes := [others => 10_000.0 * mm / s**3];
+         Params.Axial_Snap_Maxes := [others => 100_000.0 * mm / s**4];
+         Params.Axial_Crackle_Maxes := [others => 1_000_000.0 * mm / s**5];
+         Setup;
+
+         --  Holding every ring slot stops the planner from taking input, so queued extra data stays in the store.
+         for I in Blocks'Range loop
+            Planner.Enqueue_Move ([X_Axis => Dimensionless (I) * mm, others => 0.0 * mm], 10.0 * mm / s);
+            Planner.Enqueue_Flush (I);
+            Take (Blocks (I));
+         end loop;
+
+         T.Assert (Wait_Returns (5.0), "Input space is available while the extra data store is empty");
+
+         for I in 1 .. Max_Items loop
+            exit when not Wait_Returns (0.2);
+            Planner.Enqueue_Corner_Extra_Data (I);
+            Enqueued := I;
+         end loop;
+         T.Assert (Enqueued > 0, "A little extra data leaves the threshold free");
+         T.Assert
+           (Enqueued < Max_Items,
+            "Waiting for input space blocks once too little extra data storage is free, while queue entries are free");
+
+         for Block of Blocks loop
+            Planner.Release (Block);
+         end loop;
+         T.Assert (Wait_Returns (5.0), "The wait returns once the planner takes the queued extra data");
+
+         Reset;
+         abort Planner.Runner;
+      exception
+         when others =>
+            Stop_Runner;
+            raise;
+      end;
+   end Test_Input_Space_Waits_For_Extra_Data_Storage;
+
    procedure Test_Inter_Block_Chain_Lifetime (T : in out Trendy_Test.Operation'Class) is
    begin
       T.Register;
@@ -2411,6 +2552,7 @@ package body Prunt.Motion_Planner.Block_Ring_Test is
         Test_Block_Ring_Reset_During_Dequeue'Access,
         Test_Block_Ring_Termination'Access,
         Test_Discarded_Input_Releases_Blocked_Enqueue'Access,
+        Test_Input_Space_Waits_For_Extra_Data_Storage'Access,
         Test_Estimation_Waits_For_Blend_Decisions'Access,
         Test_Planning_Failure_Handling'Access]);
 

@@ -22,6 +22,7 @@ with Ada.Real_Time; use Ada.Real_Time;
 with Ada.Strings.Fixed;
 with GNATCOLL.JSON; use GNATCOLL.JSON;
 with Prunt.Curl;
+with Prunt.Exception_Occurrence_Holders;
 with Util.Http.Clients;
 with VSS.Strings.Conversions;
 
@@ -210,12 +211,12 @@ package body Prunt.Smart_Plugs is
    exception
       when E : others =>
          if State.Armed or else Action = Turn_On then
-            State.Lease_Error := +Ada.Exceptions.Exception_Message (E);
+            State.Lease_Error := Exception_Occurrence_Holders.UTF_8_Text (Ada.Exceptions.Exception_Message (E));
          end if;
          State.Retry_Off := State.Retry_Off or else State.Armed;
          State.Armed := False;
          State.Power := Unknown;
-         State.Error := +Ada.Exceptions.Exception_Message (E);
+         State.Error := Exception_Occurrence_Holders.UTF_8_Text (Ada.Exceptions.Exception_Message (E));
    end Poll;
 
    function Request (Host : Virtual_String; Path : String) return JSON_Value;
@@ -390,7 +391,7 @@ package body Prunt.Smart_Plugs is
          exception
             when E : others =>
                --  Configuration errors must leave the worker available for a corrected configuration.
-               Runtime.Error := +Ada.Exceptions.Exception_Message (E);
+               Runtime.Error := Exception_Occurrence_Holders.UTF_8_Text (Ada.Exceptions.Exception_Message (E));
                if Runtime.Armed then
                   Runtime.Lease_Error := Runtime.Error;
                end if;

@@ -76,23 +76,26 @@ export async function cancelMachine() {
     if (!res.ok) throw new Error((await res.text()) || `Cancel request failed (${res.status}).`);
 }
 
+// Run an uploaded file. Fails with the server's reason, such as another file still running or a file that can not be
+// opened for reading.
 export async function runFile(filename: string) {
     const res = await fetch(`${API_BASE}/run-file`, {
         method: "POST",
         body: filename
     });
-    if (!res.ok) throw new Error("Failed to run file");
+    if (!res.ok) throw new Error((await res.text()) || `Run request failed (${res.status}).`);
 }
 
 // Estimate the print time of an uploaded file as if it started now. The result appears in the "Print estimate" status
-// group. Fails with EstimateBusyError while G-code is queued or running.
+// group. Fails with EstimateBusyError while G-code is queued or running, and otherwise with the server's reason, such
+// as a file that can not be opened for reading.
 export async function estimateFile(filename: string) {
     const res = await fetch(`${API_BASE}/estimate-file`, {
         method: "POST",
         body: filename
     });
     if (res.status === 409) throw new EstimateBusyError();
-    if (!res.ok) throw new Error("Failed to estimate file");
+    if (!res.ok) throw new Error((await res.text()) || `Estimate request failed (${res.status}).`);
 }
 
 export class EstimateBusyError extends Error {

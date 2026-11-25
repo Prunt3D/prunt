@@ -347,10 +347,10 @@ package Prunt.Module_Types is
    --  M500's, and calls pause handlers, before it releases its current planner block. A protected operation of a
    --  Pause_Handler, Planner_State_Handler or Config_Save_Preparer must therefore never wait for queued motion to be
    --  planned or executed while it holds the module's lock. Enqueueing planner input from inside the lock is safe only
-   --  because the G-code processor waits for 64 free input entries before each line, outside every module lock, so a
-   --  line that enqueues at most that many entries never waits for queue space. Corner data is also kept in a store
-   --  of the planner's Max_Corners_Extra_Data_Storage, by default 1 MB, which that wait does not reserve, so a line
-   --  that enqueues much corner data, or large items of it, may still wait for that store.
+   --  because the G-code processor waits before each line, outside every module lock, for 64 free input entries and
+   --  for 250 kB of free storage in the planner's 1 MB store of queued corner data. A line that enqueues at most that
+   --  many entries, with corner data that takes at most that much storage, never waits for queue space. Each item of
+   --  corner data takes its own size plus a node of three pointers, each rounded up to the largest alignment.
 
    procedure Catch_Up_Planner_State (This : in out Planner_State_Handler; Executed_Corner_ID : Planner_Corner_ID)
    is null;
