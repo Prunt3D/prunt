@@ -96,6 +96,7 @@ with Prunt.Motion_Planner.Trajectory.Test;
 with Prunt.TMC2240_Test_UART;
 with Prunt.Update_Checker_Test;
 with Prunt.UTF_8_Text_IO.Test;
+with Prunt.WebSocket_Broadcasts.Test;
 with Prunt.Wizards.Test;
 with Prunt.Worker_Release_Test_Support;
 with Trendy_Test.Reports;
@@ -702,6 +703,7 @@ begin
    Trendy_Test.Register (Prunt.Motion_Planner.Trajectory.Test.All_Tests);
    Trendy_Test.Register (Prunt.Update_Checker_Test.All_Tests);
    Trendy_Test.Register (Prunt.UTF_8_Text_IO.Test.All_Tests);
+   Trendy_Test.Register (Prunt.WebSocket_Broadcasts.Test.All_Tests);
 
    if Is_Xcov_Dump then
       pragma Annotate (Xcov, Dump_Buffers, "individual_test-tests.(startup)");

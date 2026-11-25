@@ -17,36 +17,28 @@
 --  SOFTWARE.
 --------------------------------------------------
 
+with Ada.Text_IO.C_Streams;
 with Ada.Text_IO.Text_Streams;
+with Interfaces.C_Streams;
 
 package body Prunt.UTF_8_Text_IO is
 
-   protected Output_Lock is
-      --  Held while a line and its terminator are written, which are separate writes, so that lines written by
-      --  different tasks, such as the logger and the exception reporter on the standard output, are not mixed. A
-      --  protected action can not do the writing itself, as Text_IO operations are potentially blocking.
+   --  A line and its terminator are separate writes, so each line is written while holding the lock of File's C
+   --  stream. That lock is the one which every C stdio call on the stream takes, so lines written by different tasks,
+   --  such as the logger and the exception reporter on the standard output, are not mixed, and a call only ever waits
+   --  for writes to the same file: a full pipe on the standard error must not hold up the standard output. The lock is
+   --  recursive, so the writes made while holding it can take it again.
 
-      entry Seize;
-      procedure Release;
-   private
-      Seized : Boolean := False;
-   end Output_Lock;
+   procedure Lock_File (Stream : Interfaces.C_Streams.FILEs)
+   with Import, Convention => C, External_Name => "flockfile";
 
-   protected body Output_Lock is
-      entry Seize when not Seized is
-      begin
-         Seized := True;
-      end Seize;
-
-      procedure Release is
-      begin
-         Seized := False;
-      end Release;
-   end Output_Lock;
+   procedure Unlock_File (Stream : Interfaces.C_Streams.FILEs)
+   with Import, Convention => C, External_Name => "funlockfile";
 
    procedure Put_Line (File : Ada.Text_IO.File_Type; Item : String) is
+      Stream : constant Interfaces.C_Streams.FILEs := Ada.Text_IO.C_Streams.C_Stream (File);
    begin
-      Output_Lock.Seize;
+      Lock_File (Stream);
       begin
          --  Text_IO stream writes are not subject to the encoding method. The terminator is written by New_Line rather
          --  than as part of the stream write so that File's line count stays correct: on closing a file which it
@@ -55,10 +47,10 @@ package body Prunt.UTF_8_Text_IO is
          Ada.Text_IO.New_Line (File);
       exception
          when others =>
-            Output_Lock.Release;
+            Unlock_File (Stream);
             raise;
       end;
-      Output_Lock.Release;
+      Unlock_File (Stream);
    end Put_Line;
 
    procedure Put_Line (Item : String) is
@@ -66,4 +58,10 @@ package body Prunt.UTF_8_Text_IO is
       Put_Line (Ada.Text_IO.Current_Output, Item);
    end Put_Line;
 
+   procedure Ignore_Broken_Pipe_Signal
+   with Import, Convention => C, External_Name => "prunt_ignore_broken_pipe_signal";
+   --  Ignore SIGPIPE if it has its default action. Defined in prunt_utf_8_text_io.c.
+
+begin
+   Ignore_Broken_Pipe_Signal;
 end Prunt.UTF_8_Text_IO;

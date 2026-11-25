@@ -79,8 +79,10 @@ export class PruntWebSocket {
 
     /** A number for the connection that is open now, or null while none is. While it stays the same, every message
      *  the server sends to this page arrives: the server starts sending to a socket before the browser sees it open,
-     *  and closes a socket rather than skip a message it could not send. Messages sent while no connection is open
-     *  are never replayed. */
+     *  and closes a socket rather than skip a message it could not send or queue. The only exceptions are log
+     *  messages and command output that came faster than the server could send them, which it replaces with a log
+     *  line or command output saying how many it dropped, and wizard states, of which the newest always arrives.
+     *  Messages sent while no connection is open are never replayed. */
     currentConnection(): number | null {
         return this.openConnection;
     }

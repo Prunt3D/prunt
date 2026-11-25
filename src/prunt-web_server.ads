@@ -39,6 +39,7 @@ with Prunt.Exception_Occurrence_Holders;
 with Prunt.Logger;
 with Prunt.Machine_Control;
 with Prunt.Update_Checker;
+with Prunt.WebSocket_Broadcasts;
 
 generic
    with
@@ -226,6 +227,7 @@ private
       Wrong_Directory_Kind,
       Wrong_Request_Target_Kind,
       Multipart_Body_Kind,
+      Too_Many_Uploads_Kind,
       Unhandled_Exception_Kind);
 
    Incomplete_Uploads_Directory : constant String := "uploads/.incomplete";
@@ -237,6 +239,12 @@ private
    --  Names an upload handed to Upload_Finisher.
 
    No_Upload_Finish : constant Upload_Finish_ID := 0;
+
+   Max_Unfinished_Uploads : constant := 16;
+   --  How many uploads may be received or waiting for Upload_Finisher at once. Each holds an open descriptor and a
+   --  temporary file until Upload_Finisher has finished it, also after its client has disconnected, so without a bound
+   --  clients that drop their connections while storage is slow could pile up uploads until the controller can not
+   --  open a file or accept a connection. A PUT beyond the bound is refused before its body is written anywhere.
 
    type Directory_Content_Step is (Starting, First_Entry, Continuing_Entries, Finished);
 
@@ -272,6 +280,9 @@ private
       --  The file in Incomplete_Uploads_Directory that File is writing the request body to, or empty when no upload
       --  is in progress. It replaces Upload_Destination_Path only once the whole body has been received.
       Upload_Destination_Path   : Ada.Strings.Unbounded.Unbounded_String;
+      Upload_Slot_Reserved      : Boolean := False;
+      --  Whether this client holds one of the Max_Unfinished_Uploads slots of Upload_Finishes for the upload it is
+      --  receiving. Body_Received hands the slot to the upload's job, and Discard_Incomplete_Upload gives it back.
       Upload_Finish             : Upload_Finish_ID := No_Upload_Finish;
       --  The received upload that Upload_Finisher is writing to storage and moving into place, which the reply to this
       --  request waits for, or No_Upload_Finish.
@@ -303,8 +314,9 @@ private
       Content                 : Extra_Client_Content;
       WebSocket_Speed_Divisor : WebSocket_Message_Index_Type := 20;
       WebSocket_Send_Failed   : Boolean := False;
-      --  Set by the server task when a send to this WebSocket fails. It sends nothing more to it, so that the failure
-      --  is logged once while the socket server closes the connection.
+      --  Set by the server task when a send to this WebSocket fails, or when it closes the WebSocket for missing a
+      --  broadcast. It sends nothing more to it, so that the failure is logged once while the socket server closes the
+      --  connection.
    end record;
 
    function Checked_Self_Access (Client : in out Prunt_Client) return Prunt_Client_Access;
@@ -314,15 +326,27 @@ private
    function Server_Start_Time_JSON (Start_Time : Ada.Real_Time.Time) return String;
    --  Return the WebSocket message that tells a browser when the server started.
 
+   function Broadcast_Message (Next : WebSocket_Broadcasts.Item; Start_Time : Ada.Real_Time.Time) return String;
+   --  Return the WebSocket message for Next, taken from the broadcast queue, with Start_Time as the server start time.
+
    package WebSocket_Receiver_Sets is new Ada.Containers.Ordered_Sets (Prunt_Client_Access);
 
-   package WebSocket_Message_Lists is new
-     Ada.Containers.Doubly_Linked_Lists (Ada.Strings.Unbounded.Unbounded_String, Ada.Strings.Unbounded."=");
+   Dispensable_Broadcast_Size_Limit : constant := 2**20;
+   Broadcast_Size_Limit             : constant := 4 * 2**20;
+   --  The limits of the broadcast queue (see Prunt.WebSocket_Broadcasts). The server task normally sends each message
+   --  as it is queued, so the queue only fills when messages come faster than it can send them to every receiver,
+   --  such as from a G-code file that logs on every line while planning takes most of the processor. A message waits
+   --  behind everything queued before it, so the lower limit also bounds how long log messages can hold back the end
+   --  of a command.
+
+   type WebSocket_Job_Kind is (Send_To_All, Greet, Close_Lagging);
 
    type WebSocket_Job is record
-      Greeted : Prunt_Client_Access;
-      --  The newly registered receiver to send Message to, or null to send Message to every receiver.
+      Kind    : WebSocket_Job_Kind := Send_To_All;
+      Client  : Prunt_Client_Access;
+      --  The receiver to greet or close, or null for Send_To_All.
       Message : Ada.Strings.Unbounded.Unbounded_String;
+      --  The message to send to every receiver or to Client, or empty for Close_Lagging.
    end record;
 
    protected WebSocket_Receivers is
@@ -331,6 +355,11 @@ private
       --  server task: everything here except Remove returns at once, and Remove only waits while the server task is
       --  sending to the client being removed, a send that ends promptly because the socket server disables the client
       --  before removing it.
+      --
+      --  Broadcasts are queued in the bounded queue of Prunt.WebSocket_Broadcasts, which drops log messages and
+      --  command output when they come faster than the server task sends them. When even what it can not drop does
+      --  not fit, every receiver is closed and the queue emptied, as each would otherwise stay connected after missing
+      --  a message, which html/src/ws.ts relies on never happening.
 
       procedure Register (Client : Prunt_Client_Access);
       --  Add Client to the receivers and queue its greeting with the server start time.
@@ -341,14 +370,24 @@ private
       --  WebSocket_Initialize, such as one whose echoed Sec-WebSocket-Protocol header overran the output buffer.
 
       procedure Broadcast (Message : String);
-      --  Queue Message, which must not be empty, for every receiver, or drop it when there are none.
+      --  Queue Message, which must not be empty and can not be dropped, for every receiver, or drop it when there are
+      --  none.
+
+      procedure Broadcast_Log (Message : String);
+      --  As Broadcast, for the log message Message, which may be dropped.
+
+      procedure Broadcast_Output (Command_ID : Gcode_Command_ID; Message : String);
+      --  As Broadcast, for Message, an output update of command Command_ID, which may be dropped.
+
+      procedure Broadcast_Wizard_State (Message : String);
+      --  As Broadcast, for Message, a wizard state, which replaces the one still queued, if any.
 
       procedure Reset_Server_Start_Time;
       --  Restart the server uptime counter and queue the new start time for every receiver.
 
       entry Next_Job (Job : out WebSocket_Job);
-      --  Wait for a queued greeting or broadcast, greetings first. A greeted client counts as being sent to until
-      --  End_Send is called.
+      --  Wait for a receiver to close, a greeting or a broadcast, in that order. A receiver to greet or close counts
+      --  as being sent to until End_Send is called.
 
       procedure Next_Receiver (Client : in out Prunt_Client_Access);
       --  Replace Client, which is null to start, by the receiver after it in address order, or by null after the last
@@ -362,11 +401,18 @@ private
    private
       entry Wait_For_Send_End;
 
+      procedure Handle_Overflow (Overflowed : Boolean);
+      --  If Overflowed, empty the queue and move every receiver to Lagging, for the server task to close.
+
       Receivers         : WebSocket_Receiver_Sets.Set;
       Ungreeted         : WebSocket_Receiver_Sets.Set;
-      Broadcasts        : WebSocket_Message_Lists.List;
-      --  An empty message stands for the server start time when it is sent, so that a start time queued before a
-      --  later reset can not reach a receiver after the newer start time, such as one greeted in between.
+      Lagging           : WebSocket_Receiver_Sets.Set;
+      --  Former receivers that missed a broadcast when the queue overflowed and are still to be closed.
+      Broadcasts        :
+        WebSocket_Broadcasts.Queue
+          (Dispensable_Size_Limit => Dispensable_Broadcast_Size_Limit, Size_Limit => Broadcast_Size_Limit);
+      --  A start time is read when it is taken from the queue, so that one queued before a later reset can not reach a
+      --  receiver after the newer start time, such as one greeted in between.
       Sending_To        : Prunt_Client_Access := null;
       Removing          : Prunt_Client_Access := null;
       Stopped           : Boolean := False;
@@ -400,6 +446,14 @@ private
       --  wait for Upload_Finisher: everything here except Stop_Waiting returns at once, and Stop_Waiting only waits
       --  while Upload_Finisher is waking the client that stops waiting, which takes no longer than a WebSocket send.
 
+      procedure Reserve (Reserved : out Boolean);
+      --  Take one of the Max_Unfinished_Uploads slots for an upload whose body is about to be received, or set
+      --  Reserved to False when all of them are taken. A taken slot is given back by Release if the upload is
+      --  discarded, or else goes with the upload to Submit and is given back once Complete records its result.
+
+      procedure Release;
+      --  Give back a slot that Reserve took for an upload that will not be submitted.
+
       procedure Submit
         (Client           : Prunt_Client_Access;
          Descriptor       : GNAT.OS_Lib.File_Descriptor;
@@ -407,14 +461,15 @@ private
          Destination_Path : String;
          ID               : out Upload_Finish_ID);
       --  Queue syncing Descriptor, which now belongs to Upload_Finisher, and then moving Temporary_Path to
-      --  Destination_Path. Client is woken once the result can be taken.
+      --  Destination_Path, taking over the slot that Reserve took for the upload. Client is woken once the result can
+      --  be taken.
 
       entry Next (Job : out Upload_Finish_Job);
       --  Wait for the next queued job, oldest first.
 
       procedure Complete (ID : Upload_Finish_ID; Error : String; Wake : out Prunt_Client_Access);
-      --  Record the result of job ID, with an empty Error on success, and return the client to wake, or null when no
-      --  client is waiting. A returned client counts as being woken until End_Wake is called.
+      --  Record the result of job ID, with an empty Error on success, give back its slot, and return the client to
+      --  wake, or null when no client is waiting. A returned client counts as being woken until End_Wake is called.
 
       procedure End_Wake;
       --  Record that Upload_Finisher is not waking any client.
@@ -434,6 +489,8 @@ private
       Last_ID   : Upload_Finish_ID := No_Upload_Finish;
       Waking    : Prunt_Client_Access := null;
       Releasing : Prunt_Client_Access := null;
+      Taken     : Natural range 0 .. Max_Unfinished_Uploads := 0;
+      --  The slots held by uploads being received and by jobs that have not completed.
    end Upload_Finishes;
 
    task Upload_Finisher;
@@ -552,9 +609,9 @@ private
    --  Upload_Finisher is not waking Client.
 
    procedure Discard_Incomplete_Upload (Client : in out Prunt_Client);
-   --  Close Client.Content.File if it is open and delete the incomplete upload it was writing, if any, leaving the
-   --  upload's destination as it was. Never raises; a file that can not be deleted is logged and left for the next
-   --  Prepare_Uploads_Directory.
+   --  Close Client.Content.File if it is open, delete the incomplete upload it was writing, if any, leaving the
+   --  upload's destination as it was, and give back the upload's slot. Never raises; a file that can not be deleted
+   --  is logged and left for the next Prepare_Uploads_Directory.
 
    overriding
    procedure Body_Received (Client : in out Prunt_Client; Stream : in out Root_Stream_Type'Class);
@@ -605,7 +662,8 @@ private
 
    overriding
    procedure Do_Body (Client : in out Prunt_Client);
-   --  Select and initialize the body destination for POST buffering or a validated upload PUT.
+   --  Select and initialize the body destination for POST buffering or a validated upload PUT. An upload PUT only
+   --  receives its body if it can take a slot from Upload_Finishes, and is otherwise refused.
 
    overriding
    procedure Initialize (Client : in out Prunt_Client);

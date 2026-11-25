@@ -457,6 +457,11 @@ package body Prunt.Web_Server is
       end;
 
       Delete_Incomplete_Upload (Temporary_Path);
+
+      if Client.Content.Upload_Slot_Reserved then
+         Client.Content.Upload_Slot_Reserved := False;
+         Upload_Finishes.Release;
+      end if;
    end Discard_Incomplete_Upload;
 
    procedure Stop_Waiting_For_Upload (Client : in out Prunt_Client) is
@@ -496,7 +501,8 @@ package body Prunt.Web_Server is
            (Checked_Self_Access (Client), Descriptor, Temporary_Path, Destination_Path, Client.Content.Upload_Finish);
          Descriptor := GNAT.OS_Lib.Invalid_FD;
 
-         --  The temporary file belongs to Upload_Finisher now.
+         --  The temporary file and the upload's slot belong to Upload_Finisher now.
+         Client.Content.Upload_Slot_Reserved := False;
          Client.Content.Upload_Temporary_Path := Ada.Strings.Unbounded.Null_Unbounded_String;
          Client.Content.Upload_Destination_Path := Ada.Strings.Unbounded.Null_Unbounded_String;
       end if;
@@ -592,6 +598,19 @@ package body Prunt.Web_Server is
    end Finish_Upload;
 
    protected body Upload_Finishes is
+      procedure Reserve (Reserved : out Boolean) is
+      begin
+         Reserved := Taken < Max_Unfinished_Uploads;
+         if Reserved then
+            Taken := @ + 1;
+         end if;
+      end Reserve;
+
+      procedure Release is
+      begin
+         Taken := @ - 1;
+      end Release;
+
       procedure Submit
         (Client           : Prunt_Client_Access;
          Descriptor       : GNAT.OS_Lib.File_Descriptor;
@@ -630,6 +649,9 @@ package body Prunt.Web_Server is
          Position : constant Upload_Finish_Result_Maps.Cursor := Results.Find (ID);
       begin
          Wake := null;
+
+         --  First, so that a failure to store the result can not keep the slot taken forever.
+         Taken := @ - 1;
 
          if Upload_Finish_Result_Maps.Has_Element (Position) then
             if Upload_Finish_Result_Maps.Element (Position).Client = null then
@@ -1674,6 +1696,14 @@ package body Prunt.Web_Server is
                "An upload must be sent as the file itself, not as a multipart form.",
                True);
 
+         when Too_Many_Uploads_Kind     =>
+            Reply_Text
+              (Client,
+               503,
+               "Service Unavailable",
+               "Too many uploads are being received or written to storage. Try again once they have finished.",
+               True);
+
          when Unhandled_Exception_Kind  =>
             declare
                Error : Exception_Occurrence;
@@ -1710,25 +1740,31 @@ package body Prunt.Web_Server is
                   Discard_Incomplete_Upload (Client);
                   Stop_Waiting_For_Upload (Client);
 
-                  --  The body goes to a separate file so that an existing upload of the same name stays intact and
-                  --  nothing incomplete can be listed or run. Body_Received moves it into place.
-                  if not Exists (Incomplete_Uploads_Directory) then
-                     Create_Directory (Incomplete_Uploads_Directory);
+                  Upload_Finishes.Reserve (Client.Content.Upload_Slot_Reserved);
+                  if not Client.Content.Upload_Slot_Reserved then
+                     --  The HTTP server drops a body that nothing receives, and Do_Put then refuses the upload.
+                     Client.Content.Put_Fail_Reason := Too_Many_Uploads_Kind;
+                  else
+                     --  The body goes to a separate file so that an existing upload of the same name stays intact and
+                     --  nothing incomplete can be listed or run. Body_Received moves it into place.
+                     if not Exists (Incomplete_Uploads_Directory) then
+                        Create_Directory (Incomplete_Uploads_Directory);
+                     end if;
+
+                     Last_Upload_Number := @ + 1;
+                     Client.Content.Upload_Destination_Path := Ada.Strings.Unbounded.To_Unbounded_String (File_Path);
+                     Client.Content.Upload_Temporary_Path :=
+                       Ada.Strings.Unbounded.To_Unbounded_String
+                         (Compose
+                            (Containing_Directory => Incomplete_Uploads_Directory,
+                             Name                 => Trim (Last_Upload_Number'Image)));
+                     Create
+                       (Client.Content.File,
+                        Out_File,
+                        Ada.Strings.Unbounded.To_String (Client.Content.Upload_Temporary_Path));
+
+                     Receive_Body (Client, Stream (Client.Content.File));
                   end if;
-
-                  Last_Upload_Number := @ + 1;
-                  Client.Content.Upload_Destination_Path := Ada.Strings.Unbounded.To_Unbounded_String (File_Path);
-                  Client.Content.Upload_Temporary_Path :=
-                    Ada.Strings.Unbounded.To_Unbounded_String
-                      (Compose
-                         (Containing_Directory => Incomplete_Uploads_Directory,
-                          Name                 => Trim (Last_Upload_Number'Image)));
-                  Create
-                    (Client.Content.File,
-                     Out_File,
-                     Ada.Strings.Unbounded.To_String (Client.Content.Upload_Temporary_Path));
-
-                  Receive_Body (Client, Stream (Client.Content.File));
                end;
             end if;
          exception
@@ -1865,21 +1901,29 @@ package body Prunt.Web_Server is
       --  procedure, so GNAT's static elaboration model warns that these calls may fail an elaboration check. They only
       --  publish once G-code is running, which is long after elaboration, and the check stays in place.
       pragma Warnings (Off, "cannot call * before body seen");
-      WebSocket_Receivers.Broadcast
-        ("{""Gcode_Command"":{""ID"":"""
-         & Trim (Command_ID'Image)
-         & """,""Kind"":"""
-         & Kind_Name
-         & """"
-         & Message_Field
-         & "}}");
+      declare
+         Update : constant String :=
+           "{""Gcode_Command"":{""ID"":"""
+           & Trim (Command_ID'Image)
+           & """,""Kind"":"""
+           & Kind_Name
+           & """"
+           & Message_Field
+           & "}}";
+      begin
+         if Kind = Output then
+            WebSocket_Receivers.Broadcast_Output (Command_ID, Update);
+         else
+            WebSocket_Receivers.Broadcast (Update);
+         end if;
+      end;
       pragma Warnings (On, "cannot call * before body seen");
    end Publish_Gcode_Command_Update;
 
    procedure Publish_Wizard_Update (State : Virtual_String) is
    begin
       pragma Warnings (Off, "cannot call * before body seen");
-      WebSocket_Receivers.Broadcast ("{""Wizard"":" & Conversions.To_UTF_8_String (State) & "}");
+      WebSocket_Receivers.Broadcast_Wizard_State ("{""Wizard"":" & Conversions.To_UTF_8_String (State) & "}");
       pragma Warnings (On, "cannot call * before body seen");
    end Publish_Wizard_Update;
 
@@ -1887,6 +1931,43 @@ package body Prunt.Web_Server is
    begin
       return "{""Server_Start_Time"":""" & Start_Time'Image & """}";
    end Server_Start_Time_JSON;
+
+   function Broadcast_Message (Next : WebSocket_Broadcasts.Item; Start_Time : Ada.Real_Time.Time) return String is
+      function Dropped_Text (Kind : String) return String
+      is ("The web server dropped "
+          & Trim (Next.Dropped'Image)
+          & " "
+          & Kind
+          & (if Next.Dropped = 1 then " message" else " messages")
+          & ", as messages came faster than it could send them.");
+
+      function Notice (Message : String) return String
+      with Post => Notice'Result'Length <= WebSocket_Broadcasts.Notice_Size;
+      --  Return Message, which the queue counted as Notice_Size long.
+
+      function Notice (Message : String) return String
+      is (Message);
+   begin
+      case Next.Kind is
+         when WebSocket_Broadcasts.Literal       =>
+            return Ada.Strings.Unbounded.To_String (Next.Text);
+
+         when WebSocket_Broadcasts.Start_Time    =>
+            return Notice (Server_Start_Time_JSON (Start_Time));
+
+         when WebSocket_Broadcasts.Log_Notice    =>
+            return Notice ("{""Log"":""" & Dropped_Text ("log") & """}");
+
+         when WebSocket_Broadcasts.Output_Notice =>
+            return
+              Notice
+                ("{""Gcode_Command"":{""ID"":"""
+                 & Trim (Next.Command'Image)
+                 & """,""Kind"":""Output"",""Message"":"""
+                 & Dropped_Text ("output")
+                 & """}}");
+      end case;
+   end Broadcast_Message;
 
    protected body WebSocket_Receivers is
       procedure Register (Client : Prunt_Client_Access) is
@@ -1901,6 +1982,7 @@ package body Prunt.Web_Server is
       begin
          Receivers.Exclude (Client);
          Ungreeted.Exclude (Client);
+         Lagging.Exclude (Client);
          --  Exclude rather than Delete, as Client may never have been registered.
 
          if Sending_To = Client then
@@ -1916,40 +1998,94 @@ package body Prunt.Web_Server is
          Removing := null;
       end Wait_For_Send_End;
 
+      procedure Handle_Overflow (Overflowed : Boolean) is
+      begin
+         if Overflowed then
+            --  A broadcast that the server task is sending ends at its next call to Next_Receiver, as no receiver is
+            --  left, and the receiver it is sending to, if any, is closed next.
+            Broadcasts.Clear;
+            Lagging.Union (Receivers);
+            Receivers.Clear;
+            Ungreeted.Clear;
+         end if;
+      end Handle_Overflow;
+
       procedure Broadcast (Message : String) is
+         Overflowed : Boolean;
       begin
          if not Receivers.Is_Empty then
-            Broadcasts.Append (Ada.Strings.Unbounded.To_Unbounded_String (Message));
+            Broadcasts.Push (Message, Overflowed);
+            --  As in Publish_Gcode_Command_Update, which calls this.
+            pragma Warnings (Off, "cannot call * before body seen");
+            Handle_Overflow (Overflowed);
+            pragma Warnings (On, "cannot call * before body seen");
          end if;
       end Broadcast;
 
+      procedure Broadcast_Log (Message : String) is
+         Overflowed : Boolean;
+      begin
+         if not Receivers.Is_Empty then
+            Broadcasts.Push_Log (Message, Overflowed);
+            Handle_Overflow (Overflowed);
+         end if;
+      end Broadcast_Log;
+
+      procedure Broadcast_Output (Command_ID : Gcode_Command_ID; Message : String) is
+         Overflowed : Boolean;
+      begin
+         if not Receivers.Is_Empty then
+            Broadcasts.Push_Output (Command_ID, Message, Overflowed);
+            --  As in Publish_Gcode_Command_Update, which calls this.
+            pragma Warnings (Off, "cannot call * before body seen");
+            Handle_Overflow (Overflowed);
+            pragma Warnings (On, "cannot call * before body seen");
+         end if;
+      end Broadcast_Output;
+
+      procedure Broadcast_Wizard_State (Message : String) is
+         Overflowed : Boolean;
+      begin
+         if not Receivers.Is_Empty then
+            Broadcasts.Push_Wizard_State (Message, Overflowed);
+            Handle_Overflow (Overflowed);
+         end if;
+      end Broadcast_Wizard_State;
+
       procedure Reset_Server_Start_Time is
+         Overflowed : Boolean;
       begin
          Server_Start_Time := Clock;
          if not Receivers.Is_Empty then
-            Broadcasts.Append (Ada.Strings.Unbounded.Null_Unbounded_String);
+            Broadcasts.Push_Start_Time (Overflowed);
+            Handle_Overflow (Overflowed);
          end if;
       end Reset_Server_Start_Time;
 
-      entry Next_Job (Job : out WebSocket_Job) when not Ungreeted.Is_Empty or else not Broadcasts.Is_Empty is
+      entry Next_Job (Job : out WebSocket_Job)
+        when not Lagging.Is_Empty or else not Ungreeted.Is_Empty or else not Broadcasts.Is_Empty
+      is
+         Next : WebSocket_Broadcasts.Item;
       begin
-         if Ungreeted.Is_Empty then
-            if Ada.Strings.Unbounded.Length (Broadcasts.First_Element) = 0 then
-               Job :=
-                 (Greeted => null,
-                  Message => Ada.Strings.Unbounded.To_Unbounded_String (Server_Start_Time_JSON (Server_Start_Time)));
-            else
-               Job := (Greeted => null, Message => Broadcasts.First_Element);
-            end if;
-            Broadcasts.Delete_First;
-         else
+         if not Lagging.Is_Empty then
+            Job := (Kind => Close_Lagging, Client => Lagging.First_Element, Message => <>);
+            Lagging.Delete_First;
+            Sending_To := Job.Client;
+         elsif not Ungreeted.Is_Empty then
             --  The start time is read now rather than at registration, so a browser never receives an older start
             --  time after a newer one.
             Job :=
-              (Greeted => Ungreeted.First_Element,
+              (Kind    => Greet,
+               Client  => Ungreeted.First_Element,
                Message => Ada.Strings.Unbounded.To_Unbounded_String (Server_Start_Time_JSON (Server_Start_Time)));
             Ungreeted.Delete_First;
-            Sending_To := Job.Greeted;
+            Sending_To := Job.Client;
+         else
+            Broadcasts.Take (Next);
+            Job :=
+              (Kind    => Send_To_All,
+               Client  => null,
+               Message => Ada.Strings.Unbounded.To_Unbounded_String (Broadcast_Message (Next, Server_Start_Time)));
          end if;
       end Next_Job;
 
@@ -1976,6 +2112,7 @@ package body Prunt.Web_Server is
          Stopped := True;
          Receivers.Clear;
          Ungreeted.Clear;
+         Lagging.Clear;
          Broadcasts.Clear;
          Sending_To := null;
       end Stop;
@@ -2004,6 +2141,7 @@ package body Prunt.Web_Server is
 
       procedure Send_To_WebSocket_Receiver (Client : Prunt_Client_Access; Message : String);
       procedure Send_To_All_WebSocket_Receivers (Message : String; Ignore_Divisors : Boolean);
+      procedure Close_Lagging_WebSocket_Receiver (Client : Prunt_Client_Access);
       procedure Logger_Receiver (Message : Virtual_String);
       function Server_Exception_JSON return String;
 
@@ -2050,11 +2188,24 @@ package body Prunt.Web_Server is
          end loop;
       end Send_To_All_WebSocket_Receivers;
 
+      procedure Close_Lagging_WebSocket_Receiver (Client : Prunt_Client_Access) is
+      begin
+         if not Client.WebSocket_Send_Failed then
+            Client.WebSocket_Send_Failed := True;
+            My_Logger.Log
+              ("Closing a WebSocket connection, as messages for it were queued faster than the server could send "
+               & "them.");
+            --  The browser reconnects, and knows that it may have missed messages meanwhile, while a connection that
+            --  stayed open would have seemed to have received every message.
+            Client.Shutdown;
+         end if;
+      end Close_Lagging_WebSocket_Receiver;
+
       Log_Handle : My_Logger.Handle;
 
       procedure Logger_Receiver (Message : Virtual_String) is
       begin
-         WebSocket_Receivers.Broadcast
+         WebSocket_Receivers.Broadcast_Log
            ("{""Log"":" & Conversions.To_UTF_8_String (JSON.Escape_String (Message)) & "}");
       end Logger_Receiver;
 
@@ -2088,13 +2239,19 @@ package body Prunt.Web_Server is
          select
             WebSocket_Receivers.Next_Job (Job);
 
-            if Job.Greeted = null then
-               Send_To_All_WebSocket_Receivers
-                 (Ada.Strings.Unbounded.To_String (Job.Message), Ignore_Divisors => True);
-            else
-               Send_To_WebSocket_Receiver (Job.Greeted, Ada.Strings.Unbounded.To_String (Job.Message));
-               WebSocket_Receivers.End_Send;
-            end if;
+            case Job.Kind is
+               when Send_To_All   =>
+                  Send_To_All_WebSocket_Receivers
+                    (Ada.Strings.Unbounded.To_String (Job.Message), Ignore_Divisors => True);
+
+               when Greet         =>
+                  Send_To_WebSocket_Receiver (Job.Client, Ada.Strings.Unbounded.To_String (Job.Message));
+                  WebSocket_Receivers.End_Send;
+
+               when Close_Lagging =>
+                  Close_Lagging_WebSocket_Receiver (Job.Client);
+                  WebSocket_Receivers.End_Send;
+            end case;
          or
             delay until Next_Status_Send;
          end select;
