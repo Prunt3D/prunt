@@ -227,3 +227,106 @@ export async function switchSmartPlug(enabled: boolean): Promise<void> {
     });
     if (!res.ok) throw new Error(await res.text());
 }
+
+// Setup wizards. The server runs one wizard at a time and every tab shows its current step; any tab may answer it.
+
+export type WizardParameter = { Name: string; Label: string; Options: string[] };
+
+export type WizardDeclaration = {
+    ID: string;
+    Title: string;
+    Description: string;
+    Parameters: WizardParameter[];
+    // Configuration fields the wizard sets, as config page paths starting with the module name. "{Name}" matches any
+    // segment and gives parameter Name its value.
+    Config_Links: string[][];
+    Available: boolean;
+    Unavailable_Reason: string;
+};
+
+// Prunt.Wizards.Wizard_Widget. ID names an input's value in an answer and a plot's data; Label is the caption shown with
+// the widget, a plot's or table's title. Either may be empty.
+export type WizardWidget = { ID: string; Label: string } & (
+    | { Kind: 'Text'; Markup: string }
+    | { Kind: 'Readout'; Unit: string; Value: string }
+    | { Kind: 'Number_Input'; Unit: string; Minimum: number | null; Maximum: number | null; Default: number | null }
+    | { Kind: 'Choice'; Options: string[]; Default_Index: number }
+    | { Kind: 'Jog'; Unit: string; Steps: (number | null)[] }
+    | {
+        Kind: 'Plot';
+        X_Label: string;
+        X_Unit: string;
+        Y_Label: string;
+        Y_Unit: string;
+        Series: string[];
+        Lines: { Label: string; Value: number | null }[];
+    }
+    | { Kind: 'Table'; Columns: string[]; Rows: string[][] }
+);
+
+export type WizardWidgetKind = WizardWidget['Kind'];
+
+export type WizardAction = { ID: string; Label: string; Style: 'Primary' | 'Secondary' | 'Danger' };
+
+export type WizardStep = { ID: string; Title: string; Text: string; Widgets: WizardWidget[]; Actions: WizardAction[] };
+
+export type WizardPhase = 'NO_RUN' | 'STARTING' | 'WAITING_FOR_ANSWER' | 'WORKING' | 'FINISHED' | 'FAILED' | 'CANCELLED';
+
+export type WizardState = {
+    Run: string;
+    Wizard: string;
+    Title: string;
+    Parameters: Record<string, string>;
+    Phase: WizardPhase;
+    Sequence: string;
+    Step: WizardStep;
+    // Each plot's series, each an array of [x, y] points.
+    Plots: Record<string, (number | null)[][][]>;
+    Message: string;
+};
+
+export function wizardIsActive(state: WizardState | null): boolean {
+    return !!state && ['STARTING', 'WAITING_FOR_ANSWER', 'WORKING'].includes(state.Phase);
+}
+
+export async function getWizardList(): Promise<WizardDeclaration[]> {
+    const res = await fetch(`${API_BASE}/wizard/list`);
+    if (!res.ok) throw new Error(`Failed to fetch setup wizards (${res.status}).`);
+    return await res.json() as WizardDeclaration[];
+}
+
+export async function getWizardState(): Promise<WizardState> {
+    const res = await fetch(`${API_BASE}/wizard/state`);
+    if (!res.ok) throw new Error(`Failed to fetch the setup wizard state (${res.status}).`);
+    return await res.json() as WizardState;
+}
+
+async function postWizard(action: string, body: object): Promise<any> {
+    const res = await fetch(`${API_BASE}/wizard/${action}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body)
+    });
+    if (!res.ok) {
+        throw new Error((await res.text()) || `Setup wizard request failed (${res.status}).`);
+    }
+    return await res.json();
+}
+
+export function startWizard(wizard: string, parameters: Record<string, string>): Promise<{ Run: string }> {
+    return postWizard("start", { Wizard: wizard, Parameters: parameters });
+}
+
+export function answerWizard(
+    run: string, sequence: string, action: string, values: Record<string, number | string | boolean>
+): Promise<void> {
+    return postWizard("answer", { Run: run, Sequence: sequence, Action: action, Values: values });
+}
+
+export function cancelWizard(run: string): Promise<void> {
+    return postWizard("cancel", { Run: run });
+}
+
+export function dismissWizard(run: string): Promise<void> {
+    return postWizard("dismiss", { Run: run });
+}

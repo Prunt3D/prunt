@@ -2,6 +2,7 @@ import { fetchConfigSchema, fetchConfigValues, patchConfigValues } from './api.j
 import { renderDescription } from './description_markup.js';
 import { ConfigCategory, configCategoriesFromSchema, configCategoryForProperty, matchesConfigSearch } from './config_browser.js';
 import { revealConfigElement } from './navigation.js';
+import { onWizardsChanged, showWizard, wizardLinksFor } from './setup_view.js';
 import { wsClient } from './ws.js';
 import {
     onLocaleChange,
@@ -43,7 +44,38 @@ function groupContainsError(group: HTMLElement, path: string[]): boolean {
     });
 }
 
+// Fields that a setup wizard sets get a button that opens that wizard with its parameters chosen for the field.
+function addWizardLinks(fieldDiv: HTMLElement, path: string[]) {
+    fieldDiv.querySelector(':scope > .config-wizard-links')?.remove();
+    const links = wizardLinksFor(path);
+    if (!links.length) return;
+    const holder = document.createElement('div');
+    holder.className = 'config-wizard-links';
+    for (const link of links) {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'btn btn-sm btn-secondary config-wizard-link';
+        const title = t(`wizard.${link.wizard.ID}.title`, link.wizard.Title);
+        button.textContent = t('ui.setup.configLink', '{title}…', { title });
+        button.addEventListener('click', () => showWizard(link.wizard.ID, link.parameters));
+        holder.appendChild(button);
+    }
+    fieldDiv.appendChild(holder);
+}
+
+function addAllWizardLinks() {
+    document.querySelectorAll<HTMLElement>('#config-form .form-group[data-path]').forEach(fieldDiv => {
+        try {
+            const path = JSON.parse(fieldDiv.dataset.path || '[]');
+            if (Array.isArray(path)) addWizardLinks(fieldDiv, path);
+        } catch {
+            // Paths are written by createField, so this does not happen.
+        }
+    });
+}
+
 export async function initConfigView() {
+    onWizardsChanged(addAllWizardLinks);
     const btnSave = document.getElementById('btn-save-config');
     btnSave?.addEventListener('click', () => void saveConfiguration());
 
@@ -517,6 +549,7 @@ function createField(
         }
         fieldDiv.appendChild(inputArea);
         fieldDiv.appendChild(errorSpan);
+        addWizardLinks(fieldDiv, path);
         return fieldDiv;
     }
     return hasContent ? fieldDiv : null;

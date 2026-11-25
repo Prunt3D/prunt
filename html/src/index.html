@@ -95,6 +95,12 @@
         </div>
     </header>
 
+    <section id="wizard-banner" class="wizard-banner" role="status" aria-live="polite" hidden>
+        <span id="wizard-banner-title"></span>
+        <button type="button" id="btn-wizard-banner-open" class="btn btn-sm btn-secondary" data-i18n="ui.setup.open">Open</button>
+        <button type="button" id="btn-wizard-banner-cancel" class="btn btn-sm btn-danger" data-i18n="ui.setup.cancel">Cancel wizard</button>
+    </section>
+
     <section id="smart-plug" class="smart-plug" aria-labelledby="smart-plug-title" hidden>
         <h2 id="smart-plug-title" data-i18n="ui.smartPlugs.title">Smart plug</h2>
         <span id="smart-plug-state" aria-live="polite"></span>
@@ -113,6 +119,7 @@
                     <span class="nav-error-icon" title="Configuration contains errors" data-i18n-title="ui.nav.configErrors"></span>
                 </button></li>
                 <li><button type="button" class="nav-item" data-target="control-view" data-i18n="ui.nav.control">Machine Control</button></li>
+                <li><button type="button" class="nav-item" data-target="setup-view" data-i18n="ui.nav.setup">Setup</button></li>
                 <li><button type="button" class="nav-item" data-target="gcode-entry-view" data-i18n="ui.nav.gcodeEntry">G-Code Entry</button></li>
                 <li><button type="button" class="nav-item" data-target="gcode-explorer-view" data-i18n="ui.nav.gcode">G-Code Explorer</button></li>
                 <li><button type="button" class="nav-item" data-target="log-view">
@@ -226,6 +233,13 @@
                         <button id="btn-restart-server" class="btn btn-danger" data-i18n="ui.control.restartServer" disabled>Restart Server</button>
                     </section>
                 </div>
+            </section>
+
+            <section id="setup-view" class="view">
+                <div class="view-header">
+                    <h2 data-i18n="ui.setup.title">Setup Wizards</h2>
+                </div>
+                <div id="setup-content" class="setup-content"></div>
             </section>
 
             <section id="gcode-entry-view" class="view">

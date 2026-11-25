@@ -22,7 +22,8 @@ export type GcodeCommandUpdate = {
 
 export type StartupState = 'Done' | 'Update_Running' | 'Update_Required' | 'Waiting';
 
-export type AppEvent = 'connected' | 'disconnected' | 'tick' | 'restarted' | 'log' | 'serverException' | 'gcodeCommand' | 'startup';
+export type AppEvent =
+    'connected' | 'disconnected' | 'tick' | 'restarted' | 'log' | 'serverException' | 'gcodeCommand' | 'startup' | 'wizard';
 
 export class PruntWebSocket {
     private ws: WebSocket | null = null;
@@ -84,6 +85,10 @@ export class PruntWebSocket {
 
                 if (message.Gcode_Command) {
                     this.emit('gcodeCommand', message.Gcode_Command);
+                }
+
+                if (message.Wizard) {
+                    this.emit('wizard', message.Wizard);
                 }
 
             } catch (err) {

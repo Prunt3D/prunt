@@ -1561,6 +1561,8 @@ package body Prunt.Web_Server is
                & Conversions.To_UTF_8_String (Get_Smart_Plug)
                & ", ""Config_Save_Count"":"
                & Trim (Config.Save_Counter'Image (Get_Config_Save_Count))
+               & ", ""Wizard_List_Revision"":"
+               & Trim (Natural'Image (Get_Wizard_List_Revision))
                & ", ""Server_Exception"":"
                & Server_Exception_JSON
                & ", ""Startup"": """

@@ -78,6 +78,8 @@ generic
    with function Get_Busy_Reason return Virtual_String;
    --  Return why G-code is refused for now, such as a running setup wizard, or an empty string.
    with function Get_Wizard_List return Virtual_String;
+   with function Get_Wizard_List_Revision return Natural;
+   --  A number that changes whenever the wizard list may have changed, sent in every status message.
    with function Get_Wizard_State return Virtual_String;
    with
      procedure Handle_Wizard_Request

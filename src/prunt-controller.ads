@@ -947,6 +947,10 @@ private
    function Get_Wizard_List return Virtual_String;
    --  Return the setup wizards that the running modules offer, with whether each can run now, as JSON.
 
+   function Get_Wizard_List_Revision return Natural;
+   --  Return a number that changes whenever the modules offering setup wizards are loaded or cleared, such as when
+   --  the runtime starts or reloads, so web clients know to fetch the wizard list again.
+
    function Get_Wizard_State return Virtual_String;
    --  Return the state of the active or last setup wizard run as JSON.
 
@@ -980,6 +984,7 @@ private
         Switch_Smart_Plug           => Switch_Smart_Plug,
         Get_Busy_Reason             => Get_Busy_Reason,
         Get_Wizard_List             => Get_Wizard_List,
+        Get_Wizard_List_Revision    => Get_Wizard_List_Revision,
         Get_Wizard_State            => Get_Wizard_State,
         Handle_Wizard_Request       => Handle_Wizard_Request,
         Port                        => Web_Server_Port);
@@ -1139,8 +1144,11 @@ private
       procedure Load (New_Handlers : Module_Instance_Vectors.Vector);
       procedure Clear;
       procedure Snapshot (Result : out Module_Instance_Vectors.Vector);
+      function Revision return Natural;
+      --  Changes, wrapping to 0, whenever Load or Clear replaces the handlers.
    private
-      Handlers : Module_Instance_Vectors.Vector;
+      Handlers         : Module_Instance_Vectors.Vector;
+      Current_Revision : Natural := 0;
    end Handler_Instances;
 
    Pause_Handler_Instances         : Handler_Instances;

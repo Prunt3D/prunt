@@ -7,6 +7,7 @@ import { initGcodeEntryView } from './gcode_entry_view.js';
 import { initGcodeExplorerView } from './gcode_explorer_view.js';
 import { initSmartPlug } from './smart_plugs.js';
 import { initLogView } from './log_view.js';
+import { initSetupView } from './setup_view.js';
 import { initLocalization, onLocaleChange, setTranslatedText, t } from './localization.js';
 import { activateView, setNavigationOpen } from './navigation.js';
 
@@ -22,6 +23,7 @@ export async function initUI() {
     initConfigView();
     initStatusView();
     initControlView();
+    initSetupView();
     initGcodeEntryView();
     initGcodeExplorerView();
     initLogView();

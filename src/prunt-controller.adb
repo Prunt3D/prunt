@@ -262,18 +262,23 @@ package body Prunt.Controller is
       procedure Load (New_Handlers : Module_Instance_Vectors.Vector) is
       begin
          Handlers := New_Handlers;
+         Current_Revision := (if Current_Revision = Natural'Last then 0 else Current_Revision + 1);
       end Load;
 
       procedure Clear is
       begin
          Handlers.Clear;
          Handlers.Reserve_Capacity (0);
+         Current_Revision := (if Current_Revision = Natural'Last then 0 else Current_Revision + 1);
       end Clear;
 
       procedure Snapshot (Result : out Module_Instance_Vectors.Vector) is
       begin
          Result := Handlers;
       end Snapshot;
+
+      function Revision return Natural
+      is (Current_Revision);
    end Handler_Instances;
 
    procedure Notify_Activity_Start is
@@ -1764,6 +1769,9 @@ package body Prunt.Controller is
          end loop;
       end loop;
    end Find_Wizard;
+
+   function Get_Wizard_List_Revision return Natural
+   is (Wizard_Provider_Instances.Revision);
 
    function Get_Wizard_List return Virtual_String is
       Handlers : Module_Instance_Vectors.Vector;
