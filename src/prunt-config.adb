@@ -477,12 +477,21 @@ package body Prunt.Config is
       end return;
    end Create_Default_Module_Config;
 
-   function Generate_Schemas_String (Schemas : Config_Schema_Maps.Map) return Virtual_String is
+   function Generate_Schemas_String
+     (Schemas : Config_Schema_Maps.Map; Overrides : Config_Override_Vectors.Vector := []) return Virtual_String
+   is
       use type Ada.Tags.Tag;
+
+      Visible_Schemas : constant Config_Schema_Maps.Map := Prune_Overrides_From_Schemas (Schemas, Overrides);
 
       function Controller_Is_Variant (Condition : Config_Presentation_Condition) return Boolean;
 
       function Resolve_Controller_Owner (Condition : Config_Presentation_Condition) return Virtual_String;
+
+      function Fixed_Controller_Value
+        (Condition : Config_Presentation_Condition; Value : out Virtual_String) return Boolean;
+      --  Returns True when an override hides the controller of Condition from Visible_Schemas, and sets Value to the
+      --  value which the override fixes for it. Returns False when the controller is in Visible_Schemas.
 
       procedure Validate_Presentation_Conditions;
 
@@ -539,6 +548,55 @@ package body Prunt.Config is
 
          raise Program_Error with "Validated dynamic presentation controller module is missing.";
       end Resolve_Controller_Owner;
+
+      function Fixed_Controller_Value
+        (Condition : Config_Presentation_Condition; Value : out Virtual_String) return Boolean
+      is
+         Owner         : constant Virtual_String := Resolve_Controller_Owner (Condition);
+         Module_Schema : constant Config_Property_Maps.Map := Schemas (Owner).Element.Top_Level_Items;
+         Hidden        : Boolean := False;
+      begin
+         Value := "";
+
+         for Override of Overrides loop
+            if Override.Owner = Owner
+              and then
+                Is_Path_Prefix (Prune_Path_For_Override (Module_Schema, Override.Path), Condition.Controller_Path.Path)
+            then
+               Hidden := True;
+            end if;
+         end loop;
+
+         if not Hidden then
+            return False;
+         end if;
+
+         --  The stored config has nothing inside a field hidden by an override, so its live value is the schema
+         --  defaults with the override values applied (see Apply_Overrides_To_Config), and nothing can change it.
+         declare
+            Live_Config : constant JSON_Value := Create_Default_Module_Config (Module_Schema);
+            Value_Path  : Config_Data_Paths.Vector := Condition.Controller_Path.Path;
+            Node        : JSON_Value;
+         begin
+            for Override of Overrides loop
+               if Override.Owner = Owner then
+                  Set_JSON_Node (Live_Config, Override.Path, Clone (Override.Value));
+               end if;
+            end loop;
+
+            if Controller_Is_Variant (Condition) then
+               Value_Path.Append ("Selected");
+            end if;
+
+            if not Try_Get_JSON_Node (Live_Config, Value_Path, Node) or else Node.Kind /= JSON_String_Type then
+               raise Program_Error with "Validated overrides leave no value for a dynamic presentation controller.";
+            end if;
+
+            Value := Node.Get;
+         end;
+
+         return True;
+      end Fixed_Controller_Value;
 
       procedure Validate_Presentation_Conditions is
          function Validate_Controller
@@ -727,23 +785,35 @@ package body Prunt.Config is
 
          if Property.Present_When.Controller_Tag /= Ada.Tags.No_Tag then
             declare
-               Parameters      : constant JSON_Value := Create_Object;
-               Controller_Path : JSON_Array := Empty_Array;
-               Values          : JSON_Array := Empty_Array;
+               Fixed_Value : Virtual_String;
+               Is_Fixed    : constant Boolean := Fixed_Controller_Value (Property.Present_When, Fixed_Value);
             begin
-               for Segment of Property.Present_When.Controller_Path.Path loop
-                  Controller_Path.Append (Create (Segment));
-               end loop;
-               if Controller_Is_Variant (Property.Present_When) then
-                  Controller_Path.Append (Create ("Selected"));
+               --  A condition on a controller which an override hides is constant. When it holds the property is
+               --  always presented, so it gets no condition. Otherwise it gets an empty Values array, which nothing
+               --  matches.
+               if not (Is_Fixed and then Property.Present_When.Values.Contains (Fixed_Value)) then
+                  declare
+                     Parameters      : constant JSON_Value := Create_Object;
+                     Controller_Path : JSON_Array := Empty_Array;
+                     Values          : JSON_Array := Empty_Array;
+                  begin
+                     for Segment of Property.Present_When.Controller_Path.Path loop
+                        Controller_Path.Append (Create (Segment));
+                     end loop;
+                     if Controller_Is_Variant (Property.Present_When) then
+                        Controller_Path.Append (Create ("Selected"));
+                     end if;
+                     if not Is_Fixed then
+                        for Value of Property.Present_When.Values loop
+                           Values.Append (Create (Value));
+                        end loop;
+                     end if;
+                     Parameters.Set_Field ("Owner", Resolve_Controller_Owner (Property.Present_When));
+                     Parameters.Set_Field ("Path", Controller_Path);
+                     Parameters.Set_Field ("Values", Values);
+                     Result.Set_Field ("Present_When", Parameters);
+                  end;
                end if;
-               for Value of Property.Present_When.Values loop
-                  Values.Append (Create (Value));
-               end loop;
-               Parameters.Set_Field ("Owner", Resolve_Controller_Owner (Property.Present_When));
-               Parameters.Set_Field ("Path", Controller_Path);
-               Parameters.Set_Field ("Values", Values);
-               Result.Set_Field ("Present_When", Parameters);
             end;
          end if;
 
@@ -809,12 +879,14 @@ package body Prunt.Config is
 
       Result : constant JSON_Value := Create_Object;
    begin
+      --  Conditions are checked against the complete schemas, where every controller exists even when an override
+      --  hides it from Visible_Schemas.
       Validate_Presentation_Conditions;
 
       Result.Set_Field ("Prunt config version", Create (Long_Long_Integer'(1)));
       Result.Set_Field ("Config", Create_Object);
 
-      for M in Schemas.Iterate loop
+      for M in Visible_Schemas.Iterate loop
          declare
             Module_Result : constant JSON_Value := Create_Object;
             Schema_Ver    : constant Versioned_Config_Schema'Class := Config_Schema_Maps.Element (M);
@@ -1312,8 +1384,14 @@ package body Prunt.Config is
          File_Name := Conversions.To_Virtual_String (Mockable.Persistence.Name (Writer));
          Schemas := Schemas_In;
          Overrides := Overrides_In;
+         for Override of Overrides loop
+            --  Copying the vector shares its JSON values, which the caller could still change.
+            Override.Value := Clone (Override.Value);
+         end loop;
          Validate_Overrides (Schemas, Overrides);
          Visible_Schemas := Prune_Overrides_From_Schemas (Schemas, Overrides);
+         --  Generated before the file is read so that schemas which cannot be presented leave the file untouched.
+         Cached_Schemas := Generate_Schemas_String (Schemas, Overrides);
 
          declare
             Global_Schema : Config_Property_Maps.Map;
@@ -1552,8 +1630,6 @@ package body Prunt.Config is
          if Write_Required then
             Write_File (Stored_Config);
          end if;
-
-         Cached_Schemas := Generate_Schemas_String (Visible_Schemas);
       end Initialize;
 
       function Get_Snapshot return Snapshot_State is

@@ -168,9 +168,10 @@ generic
    Print_Time_Estimate_Settings : Print_Time_Estimates.Estimator_Settings := (others => <>);
    --  How this controller estimates print times. See Get_Print_Time_Estimate.
 
-   Disable_Default_Modules : Boolean := False;
-
    Extra_Modules : Module_Maps.Map := [];
+   --  Board-specific modules to run alongside the default modules. The default modules are always present because the
+   --  controller itself uses some of them, such as Kinematics and Input Shapers. A key that matches a default module's
+   --  name raises Constraint_Error when the instance elaborates.
 package Prunt.Controller is
 
    pragma Extensions_Allowed (On);
@@ -584,8 +585,7 @@ private
             "Thermistors",
             My_Default_Modules_Children.Thermistors.Module'(My_Modules.Module with null record)));
 
-   Active_Modules : constant Module_Maps.Map :=
-     ((if Disable_Default_Modules then Module_Maps.Map'[] else Get_Modules_For_Hardware) & Extra_Modules);
+   Active_Modules : constant Module_Maps.Map := Get_Modules_For_Hardware & Extra_Modules;
 
    Active_Module_Config_Schemas : constant Config.Config_Schema_Maps.Map :=
      [for C in Active_Modules.Iterate use Module_Maps.Key (C) => Module_Maps.Element (C).Config_Schema];
@@ -598,8 +598,8 @@ private
 
    Scratch_Status_Data : constant Status_Manager.Status_Data_Collection :=
      Status_Manager.Build_Collection (Active_Module_Status_Schemas);
-   --  Receives the status values of estimation instances, which dispatch can update, so that they never reach the
-   --  live status. Nothing reads it.
+   --  Receives the status values of temporary instances, those created to validate a config and the estimation
+   --  instances that dispatch can update, so that they never reach the live status. Nothing reads it.
 
    package Module_Instance_Maps is new
      Prunt.Indefinite_Ordered_Maps_With_Insertion_Order
@@ -894,9 +894,10 @@ private
      (Report_Config_Error : access procedure (Path : Config.Config_Data_Paths.Vector; Message : Virtual_String);
       My_Config_File      : Config.Config_File;
       Log_Dependency_Tree : Boolean := False;
-      Use_Scratch_Status  : Boolean := False) return Module_Instance_Maps.Map;
+      Use_Scratch_Status  : Boolean) return Module_Instance_Maps.Map;
    --  Initialize every active module after recursively satisfying its dependencies. Instances publish their status to
-   --  Scratch_Status_Data instead of the live status when Use_Scratch_Status is True.
+   --  Scratch_Status_Data instead of the live status when Use_Scratch_Status is True, which every caller other than
+   --  the one creating the active instances must ask for.
 
    protected Patch_Processor is
       procedure Apply

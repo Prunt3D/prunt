@@ -911,69 +911,81 @@ package body Config_Parser is
       begin
          if N.Kind in Ada_Base_Type_Decl and then not N.As_Base_Type_Decl.F_Aspects.Is_Null then
             declare
-               Decl : constant Base_Type_Decl := N.As_Base_Type_Decl;
-               Name : constant Virtual_String := To_Virtual_String (Decl.P_Fully_Qualified_Name);
+               Decl             : constant Base_Type_Decl := N.As_Base_Type_Decl;
+               Name             : constant Virtual_String := To_Virtual_String (Decl.P_Fully_Qualified_Name);
+               Has_Prunt_Config : Boolean := False;
+               Is_Root          : Boolean := False;
             begin
-               for Assoc of Decl.F_Aspects.F_Aspect_Assocs loop
-                  if Assoc.F_Id.Text = "Annotate" and then Assoc.F_Expr.Kind in Ada_Aggregate then
-                     declare
-                        Args : constant Assoc_List := Assoc.F_Expr.As_Aggregate.F_Assocs;
-                     begin
-                        if Args.Child (Args.First_Child_Index + 0).As_Aggregate_Assoc.F_R_Expr.Text = "Prunt_Config"
-                        then
-                           if Args.Child (Args.First_Child_Index + 1).As_Aggregate_Assoc.F_R_Expr.Text
-                             = "Root_User_Config"
-                           then
-                              if Result.Root_Type /= "" then
-                                 Raise_Error (Decl, "Multiple Root_User_Config types found in module.");
-                              end if;
-                              Result.Root_Type := Name;
-                           end if;
+               --  A type may carry several Prunt_Config annotations, such as Tabbed followed by Root_User_Config, so
+               --  all of them are checked before the type is parsed once.
+               for Assoc of
+                 Decl.F_Aspects.F_Aspect_Assocs
+                 when Assoc.F_Id.Text = "Annotate" and then Assoc.F_Expr.Kind in Ada_Aggregate
+               loop
+                  declare
+                     function Argument (Index : Positive) return Text_Type
+                     is (Argument (Assoc.F_Expr.As_Aggregate.F_Assocs, Index));
+                  begin
+                     if Argument (1) = "Prunt_Config" then
+                        Has_Prunt_Config := True;
 
-                           if Decl.Kind in Ada_Type_Decl then
-                              declare
-                                 Def : constant Type_Def := Decl.As_Type_Decl.F_Type_Def;
-                              begin
-                                 if Def.Kind = Ada_Record_Type_Def then
-                                    Result.Config.Insert (Name, Parse_Record (Decl, Result.Config));
-                                 elsif Def.Kind = Ada_Array_Type_Def then
-                                    Result.Config.Insert (Name, Parse_Array (Decl, Result.Config));
-                                 elsif Def.Kind in Ada_Signed_Int_Type_Def then
-                                    Result.Config.Insert (Name, Parse_Integer (Decl));
-                                 elsif Def.Kind in Ada_Floating_Point_Def then
-                                    Result.Config.Insert (Name, Parse_Float (Decl));
-                                 elsif Def.Kind in Ada_Enum_Type_Def | Ada_Formal_Discrete_Type_Def then
-                                    Result.Config.Insert (Name, Parse_Enum (Decl));
-                                 elsif Def.Kind in Ada_Derived_Type_Def then
-                                    if Get_Base_Def (Decl).Kind in Ada_Floating_Point_Def then
-                                       Result.Config.Insert (Name, Parse_Float (Decl));
-                                    elsif Get_Base_Def (Decl).Kind in Ada_Signed_Int_Type_Def then
-                                       Result.Config.Insert (Name, Parse_Integer (Decl));
-                                    else
-                                       raise Constraint_Error; --  TODO
-                                    end if;
-                                 else
-                                    Decl.Print;
-                                    raise Constraint_Error; --  TODO
-                                 end if;
-                              end;
-                           elsif Decl.Kind in Ada_Subtype_Decl then
-                              if Get_Base_Def (Decl).Kind in Ada_Floating_Point_Def then
-                                 Result.Config.Insert (Name, Parse_Float (Decl));
-                              elsif Get_Base_Def (Decl).Kind in Ada_Signed_Int_Type_Def then
-                                 Result.Config.Insert (Name, Parse_Integer (Decl));
-                              else
-                                 raise Constraint_Error; --  TODO
-                              end if;
+                        if Argument (2) = "Root_User_Config" then
+                           Is_Root := True;
+                        end if;
+                     end if;
+                  end;
+               end loop;
+
+               --  Checked once per type, so that repeating the annotation on one type is not taken for a second type.
+               if Is_Root then
+                  if Result.Root_Type /= "" then
+                     Raise_Error (Decl, "Multiple Root_User_Config types found in module.");
+                  end if;
+                  Result.Root_Type := Name;
+               end if;
+
+               if Has_Prunt_Config then
+                  if Decl.Kind in Ada_Type_Decl then
+                     declare
+                        Def : constant Type_Def := Decl.As_Type_Decl.F_Type_Def;
+                     begin
+                        if Def.Kind = Ada_Record_Type_Def then
+                           Result.Config.Insert (Name, Parse_Record (Decl, Result.Config));
+                        elsif Def.Kind = Ada_Array_Type_Def then
+                           Result.Config.Insert (Name, Parse_Array (Decl, Result.Config));
+                        elsif Def.Kind in Ada_Signed_Int_Type_Def then
+                           Result.Config.Insert (Name, Parse_Integer (Decl));
+                        elsif Def.Kind in Ada_Floating_Point_Def then
+                           Result.Config.Insert (Name, Parse_Float (Decl));
+                        elsif Def.Kind in Ada_Enum_Type_Def | Ada_Formal_Discrete_Type_Def then
+                           Result.Config.Insert (Name, Parse_Enum (Decl));
+                        elsif Def.Kind in Ada_Derived_Type_Def then
+                           if Get_Base_Def (Decl).Kind in Ada_Floating_Point_Def then
+                              Result.Config.Insert (Name, Parse_Float (Decl));
+                           elsif Get_Base_Def (Decl).Kind in Ada_Signed_Int_Type_Def then
+                              Result.Config.Insert (Name, Parse_Integer (Decl));
                            else
                               raise Constraint_Error; --  TODO
                            end if;
-
-                           return Over;
+                        else
+                           Decl.Print;
+                           raise Constraint_Error; --  TODO
                         end if;
                      end;
+                  elsif Decl.Kind in Ada_Subtype_Decl then
+                     if Get_Base_Def (Decl).Kind in Ada_Floating_Point_Def then
+                        Result.Config.Insert (Name, Parse_Float (Decl));
+                     elsif Get_Base_Def (Decl).Kind in Ada_Signed_Int_Type_Def then
+                        Result.Config.Insert (Name, Parse_Integer (Decl));
+                     else
+                        raise Constraint_Error; --  TODO
+                     end if;
+                  else
+                     raise Constraint_Error; --  TODO
                   end if;
-               end loop;
+
+                  return Over;
+               end if;
             end;
          elsif N.Kind in Ada_Subp_Decl and then not N.As_Subp_Decl.F_Aspects.Is_Null then
             declare

@@ -1327,6 +1327,222 @@ package body Prunt.Config.Test is
          "missing controller tag must be rejected");
    end Test_Dynamic_Presentation_Validation;
 
+   function Overridden_Controller_Schemas return Config_Schema_Maps.Map is
+      --  Mirrors the Homing module's presentation conditions on the Kinematics module's kinematics kind.
+
+      function Int (Present_When : Config_Presentation_Condition) return Config_Property_Parameters_Integer
+      is (Category     => <>,
+          Experimental => False,
+          Present_When => Present_When,
+          Description  => "",
+          Min          => 0,
+          Max          => 10,
+          Unit         => "",
+          Default      => 1);
+
+      function Seq (Children : Config_Property_Maps.Map) return Config_Property_Parameters_Sequence
+      is (Category     => <>,
+          Experimental => False,
+          Present_When => P,
+          Description  => "",
+          Tabbed       => False,
+          Children     => Children);
+
+      function Kind_Is (Values : Discrete_String_Sets.Set) return Config_Presentation_Condition
+      is (Controller_Tag  => Presentation_Controller_Tag_Source'Tag,
+          Controller_Path => Paths.Append (Paths.Empty_Path, ["Kinematics", "Kind"]),
+          Values          => Values);
+   begin
+      return
+        ["Kinematics" =>
+           Versioned_Config_Schema'
+             (Version             => 1,
+              Module_Instance_Tag => Presentation_Controller_Tag_Source'Tag,
+              Top_Level_Items     =>
+                ["Kinematics" =>
+                   Seq
+                     (["Kind" =>
+                         Config_Property_Parameters_Variant'
+                           (Category     => <>,
+                            Experimental => False,
+                            Present_When => P,
+                            Description  => "",
+                            Default      => "Core_XY",
+                            Children     =>
+                              ["Cartesian"    => Seq (["X" => Int (P)]),
+                               "Core_XY"      => Seq (["X" => Int (P)]),
+                               "Linear_Delta" => Seq ([])])])]),
+         "Homing"     =>
+           Versioned_Config_Schema'
+             (Version             => 1,
+              Module_Instance_Tag => <>,
+              Top_Level_Items     =>
+                ["Axes"                => Int (Kind_Is (["Cartesian", "Core_XY"])),
+                 "Linear_Delta_Homing" => Int (Kind_Is (Discrete_String_Sets.To_Set ("Linear_Delta")))])];
+   end Overridden_Controller_Schemas;
+
+   procedure Test_Overridden_Presentation_Controller (T : in out Trendy_Test.Operation'Class) is
+      Schemas : constant Config_Schema_Maps.Map := Overridden_Controller_Schemas;
+
+      function Kinematics_Override
+        (Path : Config_Data_Paths.Vector; Value : JSON_Value) return Config_Override_Vectors.Vector
+      is ([Config_Override'(Owner => "Kinematics", Path => Path, Value => Value)]);
+
+      function Homing_Schema (Overrides : Config_Override_Vectors.Vector) return JSON_Value
+      is (Read (Generate_Schemas_String (Schemas, Overrides)).Get ("Config").Get ("Homing").Get ("Config"));
+
+      procedure Check_Condition (Property : JSON_Value; Value_Count : Natural; Message : String);
+      --  Checks that Property is presented when Kinematics/Kinematics/Kind/Selected is one of Value_Count values.
+
+      procedure Check_Folded
+        (Overrides : Config_Override_Vectors.Vector; Axes : Boolean; Linear_Delta_Homing : Boolean; Message : String);
+      --  Checks that each Homing property is always presented when its flag is True and never presented otherwise.
+
+      procedure Check_Condition (Property : JSON_Value; Value_Count : Natural; Message : String) is
+      begin
+         T.Assert (Property.Has_Field ("Present_When"), Message & ": condition is missing");
+
+         declare
+            Condition : constant JSON_Value := Property.Get ("Present_When");
+            Path      : constant JSON_Array := Condition.Get_Array ("Path");
+         begin
+            T.Assert (Condition.Get ("Owner") = "Kinematics", Message & ": wrong owner");
+            T.Assert (Path.Length = 3, Message & ": wrong path length");
+            T.Assert (Path.Get (1).Get = "Kinematics", Message & ": wrong path");
+            T.Assert (Path.Get (2).Get = "Kind", Message & ": wrong path");
+            T.Assert (Path.Get (3).Get = "Selected", Message & ": wrong path");
+            T.Assert (Condition.Get_Array ("Values").Length = Value_Count, Message & ": wrong number of values");
+         end;
+      end Check_Condition;
+
+      procedure Check_Folded
+        (Overrides : Config_Override_Vectors.Vector; Axes : Boolean; Linear_Delta_Homing : Boolean; Message : String)
+      is
+         Homing : constant JSON_Value := Homing_Schema (Overrides);
+      begin
+         if Axes then
+            T.Assert (not Homing.Get ("Axes").Has_Field ("Present_When"), Message & ": Axes has a condition");
+         else
+            Check_Condition (Homing.Get ("Axes"), 0, Message & ": Axes");
+         end if;
+
+         if Linear_Delta_Homing then
+            T.Assert
+              (not Homing.Get ("Linear_Delta_Homing").Has_Field ("Present_When"),
+               Message & ": Linear_Delta_Homing has a condition");
+         else
+            Check_Condition (Homing.Get ("Linear_Delta_Homing"), 0, Message & ": Linear_Delta_Homing");
+         end if;
+      end Check_Folded;
+
+      Selected_Path  : constant Config_Data_Paths.Vector := ["Kinematics", "Kind", "Selected"];
+      Cartesian      : constant Config_Override_Vectors.Vector :=
+        Kinematics_Override (Selected_Path, Create (Conversions.To_Virtual_String ("Cartesian")));
+      Whole_Sequence : constant JSON_Value :=
+        Read
+          ("{""Kind"": {""Selected"": ""Linear_Delta"", ""Children"": "
+           & "{""Cartesian"": {""X"": 1}, ""Core_XY"": {""X"": 1}, ""Linear_Delta"": {}}}}");
+   begin
+      T.Register;
+
+      --  Without overrides, and with an override inside one of the controller's options, the controller is visible.
+      Check_Condition (Homing_Schema ([]).Get ("Axes"), 2, "No override: Axes");
+      Check_Condition (Homing_Schema ([]).Get ("Linear_Delta_Homing"), 1, "No override: Linear_Delta_Homing");
+      declare
+         Inside_Option : constant Config_Override_Vectors.Vector :=
+           Kinematics_Override
+             (["Kinematics", "Kind", "Children", "Cartesian", "X"], Create (Long_Long_Integer'(3)));
+      begin
+         Check_Condition (Homing_Schema (Inside_Option).Get ("Axes"), 2, "Option field override: Axes");
+         Check_Condition
+           (Homing_Schema (Inside_Option).Get ("Linear_Delta_Homing"),
+            1,
+            "Option field override: Linear_Delta_Homing");
+      end;
+
+      Check_Folded (Cartesian, Axes => True, Linear_Delta_Homing => False, Message => "Selected Cartesian");
+      Check_Folded
+        (Kinematics_Override (Selected_Path, Create (Conversions.To_Virtual_String ("Linear_Delta"))),
+         Axes                => False,
+         Linear_Delta_Homing => True,
+         Message             => "Selected Linear_Delta");
+      --  Overriding an option hides the whole variant, so the selection stays at the default, Core_XY.
+      Check_Folded
+        (Kinematics_Override (["Kinematics", "Kind", "Children", "Linear_Delta"], Create_Object),
+         Axes                => True,
+         Linear_Delta_Homing => False,
+         Message             => "Option override");
+      Check_Folded
+        (Kinematics_Override ([1 => "Kinematics"], Whole_Sequence),
+         Axes                => False,
+         Linear_Delta_Homing => True,
+         Message             => "Enclosing sequence override");
+
+      --  The reported failure: Create raised instead of returning, so the controller could not start.
+      declare
+         File        : constant Config_File := Create (Next_Test_Filename, Schemas, Cartesian);
+         Data        : constant Config_Data := File.Get_Data ("Kinematics");
+         Schema_JSON : constant JSON_Value := Read (File.Get_Schema_String);
+         Homing      : constant JSON_Value := Schema_JSON.Get ("Config").Get ("Homing").Get ("Config");
+      begin
+         T.Assert (Data.Get (Selected_Path) = "Cartesian", "Overridden kind is not live");
+         T.Assert
+           (not Schema_JSON.Get ("Config").Get ("Kinematics").Get ("Config").Get ("Kinematics").Get ("Children")
+                  .Has_Field ("Kind"),
+            "Schema exposes the overridden kind");
+         T.Assert (not Homing.Get ("Axes").Has_Field ("Present_When"), "Create: Axes has a condition");
+         Check_Condition (Homing.Get ("Linear_Delta_Homing"), 0, "Create: Linear_Delta_Homing");
+      end;
+   end Test_Overridden_Presentation_Controller;
+
+   procedure Test_Invalid_Presentation_Condition_Leaves_File (T : in out Trendy_Test.Operation'Class) is
+   begin
+      T.Register;
+
+      Filename : constant String := Next_Test_Filename;
+      Schemas  : constant Config_Schema_Maps.Map :=
+        ["M" =>
+           Versioned_Config_Schema'
+             (Version             => 1,
+              Module_Instance_Tag => Presentation_Controller_Tag_Source'Tag,
+              Top_Level_Items     =>
+                ["i" =>
+                   Config_Property_Parameters_Integer'
+                     (Category     => <>,
+                      Experimental => False,
+                      Present_When =>
+                        (Controller_Tag  => Presentation_Controller_Tag_Source'Tag,
+                         Controller_Path => Missing_Presentation_Controller_Path,
+                         Values          => Discrete_String_Sets.To_Set ("A")),
+                      Description  => "",
+                      Min          => 0,
+                      Max          => 10,
+                      Unit         => "",
+                      Default      => 5)])];
+
+      declare
+         F : Mockable.Text_IO.File_Type;
+      begin
+         Mockable.Text_IO.Create (F, Mockable.Text_IO.Out_File, Filename);
+         Mockable.Text_IO.Put_Line (F, "{""Prunt config version"": 1, ""Config"": {}}");
+         Mockable.Text_IO.Close (F);
+      end;
+
+      begin
+         File : Config_File := Create (Filename, Schemas)
+         with Unreferenced;
+         T.Fail ("Should have raised Constraint_Error for a missing presentation controller");
+      exception
+         when Constraint_Error =>
+            null;
+      end;
+
+      --  Without the schema check, Create would have added the defaults for M to the file before failing.
+      T.Assert
+        (not Read_Test_File (Filename).Get ("Config").Has_Field ("M"),
+         "Config file was written before the schema was checked");
+   end Test_Invalid_Presentation_Condition_Leaves_File;
+
    procedure Test_Initialize_Corrupt_File (T : in out Trendy_Test.Operation'Class) is
    begin
       T.Register;
@@ -3534,6 +3750,27 @@ package body Prunt.Config.Test is
            (Data.Get (Config_Data_Paths.Vector'(["s", "j"])) = Long_Long_Integer'(2),
             "Reset did not restore stored value");
       end;
+
+      --  Create copies the override values, so a caller which keeps its JSON cannot change an override afterwards.
+      declare
+         Value : constant JSON_Value := Read ("{""i"": 7, ""j"": 3}");
+         Owned : constant Config_File :=
+           Create
+             (Next_Test_Filename,
+              Override_Test_Schemas,
+              [Config_Override'(Owner => "M", Path => Config_Data_Paths.Vector'([1 => "s"]), Value => Value)]);
+      begin
+         Value.Set_Field ("i", Create (Long_Long_Integer'(9)));
+         Owned.Reset_Live_To_Stored;
+
+         declare
+            Data : constant Config_Data := Owned.Get_Data ("M");
+         begin
+            T.Assert
+              (Data.Get (Config_Data_Paths.Vector'(["s", "i"])) = Long_Long_Integer'(7),
+               "Override shares the caller's JSON value");
+         end;
+      end;
    end Test_Config_Overrides_Reset_Reapplies_Overrides;
 
    procedure Test_Config_Overrides_Variant_Selected_Rehydrates_Defaults (T : in out Trendy_Test.Operation'Class) is
@@ -5025,6 +5262,8 @@ package body Prunt.Config.Test is
          Test_Get_Data_String'Access,
          Test_Get_Dimensionless'Access,
          Test_Dynamic_Presentation_Validation'Access,
+         Test_Overridden_Presentation_Controller'Access,
+         Test_Invalid_Presentation_Condition_Leaves_File'Access,
          Test_Get_Dynamically_Presented_Schema_String'Access,
          Test_Get_Empty_Path'Access,
          Test_Get_Schemas_String'Access,

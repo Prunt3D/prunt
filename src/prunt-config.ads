@@ -125,6 +125,10 @@ package Prunt.Config is
    type Config_Property_Parameters is tagged record
       --  All property schemas include Description and Experimental. Category is included when Id is nonempty,
       --  as an object with Id (string), Label (string), and Order (number). It is presentation metadata only.
+      --  Present_When is included for a property with a presentation condition, as an object with Owner (string),
+      --  Path (array of strings, ending in "Selected" for a variant controller), and Values (array of strings). The
+      --  property is presented only when the value at Path in the configuration of module Owner is one of Values.
+      --  Values is empty when an override fixes the controller to a value which is not one of the condition's values.
       Description  : Virtual_String;
       Category     : Config_Category;
       Experimental : Boolean := False;
@@ -403,6 +407,11 @@ package Prunt.Config is
    --    configuration and generated schema, and attempts to modify them are rejected. Overriding a variant's
    --    Selected or Children field, one of its options, or part of a ratio hides the whole variant or ratio (or the
    --    variant it is an option of), and the rest of its live value comes from the schema defaults.
+   --  - A presentation condition whose controller is hidden by an override is resolved against the controller's
+   --    live value: the property is always presented when that value is one of the condition's values and never
+   --    presented otherwise.
+   --  - The generated schema, including its presentation conditions, is checked before the file is read, so an
+   --    invalid schema raises Constraint_Error without changing the file.
 
    function Stored_Snapshot (This : Config_File) return Config_File;
    --  Returns an isolated, read-only in-memory copy of the stored configuration, with overrides applied to its
@@ -508,8 +517,16 @@ private
    function Create_Default_Module_Config (Schema : Config_Property_Maps.Map) return JSON_Value;
    --  Build a module configuration object populated with every default in Schema.
 
-   function Generate_Schemas_String (Schemas : Config_Schema_Maps.Map) return Virtual_String;
-   --  Serialize Schemas in the JSON format consumed by the configuration user interface.
+   function Generate_Schemas_String
+     (Schemas : Config_Schema_Maps.Map; Overrides : Config_Override_Vectors.Vector := []) return Virtual_String;
+   --  Serialize Schemas, without the fields hidden by Overrides (see Prune_Overrides_From_Schemas), in the JSON format
+   --  consumed by the configuration user interface. Overrides must already have passed Validate_Overrides.
+   --
+   --  Presentation conditions are validated against the complete Schemas. A condition whose controller is hidden by
+   --  an override is resolved against the value which the overrides fix for that controller: the property has no
+   --  condition when the value is one of the condition's values, and otherwise a condition with no values.
+   --
+   --  Raises Constraint_Error if a presentation condition is invalid.
 
    procedure Recursive_Left_Merge (Left : JSON_Value; Right : JSON_Value; Full_Join : Boolean := True);
    --  Takes the content of the Right JSON object and places it into Left. Objects are recursively merged rather

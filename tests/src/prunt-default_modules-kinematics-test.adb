@@ -17,6 +17,8 @@
 --  SOFTWARE.
 --------------------------------------------------
 
+with Ada.Exceptions;
+with Ada.Strings.Fixed;
 with Trendy_Test; use Trendy_Test;
 with Prunt.JSON;
 with Prunt.Mockable.Text_IO;
@@ -523,20 +525,25 @@ package body Prunt.Default_Modules.Kinematics.Test is
       X_No_Velocity_Cap   : constant Gcode_Optional_String :=
         (Present => True, Value => VSS.Strings.Conversions.To_Virtual_String ("{""Velocity"": 0}"));
 
-      procedure Expect_Rejection (Name : String; Run : not null access procedure);
-      --  Check that Run raises Gcode_Bad_Inputs_Error and changes neither the parameters nor the caps.
+      procedure Expect_Rejection (Name : String; Run : not null access procedure; Diagnostic : String := "");
+      --  Check that Run raises Gcode_Bad_Inputs_Error, with a message which contains Diagnostic, and changes neither
+      --  the parameters nor the caps.
 
-      procedure Expect_Rejection (Name : String; Run : not null access procedure) is
+      procedure Expect_Rejection (Name : String; Run : not null access procedure; Diagnostic : String := "") is
          Parameter_Changes_Before : constant Natural := Parameter_Changes;
          Cap_Changes_Before       : constant Natural := Cap_Changes;
       begin
          Run.all;
          T.Assert (False, Name & " should be rejected");
       exception
-         when Gcode_Bad_Inputs_Error =>
+         when Error : Gcode_Bad_Inputs_Error =>
             T.Assert
               (Parameter_Changes = Parameter_Changes_Before and then Cap_Changes = Cap_Changes_Before,
                Name & " should change nothing");
+            T.Assert
+              (Diagnostic = ""
+               or else Ada.Strings.Fixed.Index (Ada.Exceptions.Exception_Message (Error), Diagnostic) /= 0,
+               Name & " should be rejected with """ & Diagnostic & """: " & Ada.Exceptions.Exception_Message (Error));
       end Expect_Rejection;
 
       procedure Feedrate_Too_High;
@@ -552,6 +559,46 @@ package body Prunt.Default_Modules.Kinematics.Test is
       procedure Acceleration_Cap_Too_Low;
       procedure Tangential_Cap_Too_Low;
       procedure Velocity_Cap_Removed;
+
+      type Value_List is array (Positive range <>) of Dimensionless;
+
+      Out_Of_Range_Values : constant Value_List := [0.0, -1.0, 1.01E100];
+      --  Values outside 1E-6 .. 1E100, the range of every limit in the configuration.
+
+      Bad_Name  : Character := 'X';
+      Bad_Value : Dimensionless := 0.0;
+      --  The one parameter which Bad_Feedrate or Bad_Dynamic_Limit gives, and its value.
+
+      function Bad_Parameter (Name : Character) return Gcode_Optional_Float
+      is (if Name = Bad_Name then Given (Bad_Value) else None);
+
+      procedure Bad_Feedrate;
+      procedure Bad_Dynamic_Limit;
+
+      procedure Bad_Feedrate is
+      begin
+         Set_Max_Feedrate
+           (Instance,
+            Self_Ref,
+            Planner,
+            X => Bad_Parameter ('X'),
+            Y => Bad_Parameter ('Y'),
+            Z => Bad_Parameter ('Z'),
+            E => Bad_Parameter ('E'));
+      end Bad_Feedrate;
+
+      procedure Bad_Dynamic_Limit is
+      begin
+         Set_Dynamic_Kinematic_Limits
+           (Instance,
+            Self_Ref,
+            Planner,
+            "Prunt",
+            A => Bad_Parameter ('A'),
+            J => Bad_Parameter ('J'),
+            S => Bad_Parameter ('S'),
+            C => Bad_Parameter ('C'));
+      end Bad_Dynamic_Limit;
 
       procedure Feedrate_Too_High is
       begin
@@ -692,7 +739,21 @@ package body Prunt.Default_Modules.Kinematics.Test is
       Planner_Params.Tangential_Velocity_Max := 1.0E100 * mm / s;
       Expect_Rejection
         ("M203 with a feedrate which the axis's acceleration cannot reach in 30 s", Feedrate_Too_High'Access);
-      Expect_Rejection ("M203 with a feedrate below 1E-6", Feedrate_Too_Low'Access);
+      Expect_Rejection
+        ("M203 with a feedrate below 1E-6", Feedrate_Too_Low'Access, Diagnostic => "Y_AXIS feedrate must be between");
+
+      --  A limit which the configuration cannot hold is rejected before the planner gets it. Otherwise storing it at
+      --  the end of the block fails, and a zero or negative limit leaves the planner no profile for that axis.
+      for Name of String'("XYZE") loop
+         for Value of Out_Of_Range_Values loop
+            Bad_Name := Name;
+            Bad_Value := Value;
+            Expect_Rejection
+              ("M203 " & Name & Value'Image,
+               Bad_Feedrate'Access,
+               Diagnostic => Name & "_AXIS feedrate must be between 1.0E-6 and 1.0E100 mm/s.");
+         end loop;
+      end loop;
 
       --  M205 sets the limit of every axis.
       Planner_Params := Fast_Parameters;
@@ -735,8 +796,28 @@ package body Prunt.Default_Modules.Kinematics.Test is
       Expect_Rejection ("M205 with a slow jerk limit", Jerk_Too_Low'Access);
       Expect_Rejection ("M205 with a slow snap limit", Snap_Too_Low'Access);
       Expect_Rejection ("M205 with a slow crackle limit", Crackle_Too_Low'Access);
-      Expect_Rejection ("M205 with an acceleration limit above 1E100", Acceleration_Above_Range'Access);
-      Expect_Rejection ("M205 with a jerk limit below 1E-6", Jerk_Below_Range'Access);
+      Expect_Rejection
+        ("M205 with an acceleration limit above 1E100",
+         Acceleration_Above_Range'Access,
+         Diagnostic => "Acceleration limit must be between");
+      Expect_Rejection
+        ("M205 with a jerk limit below 1E-6", Jerk_Below_Range'Access, Diagnostic => "Jerk limit must be between");
+      for Name of String'("AJSC") loop
+         for Value of Out_Of_Range_Values loop
+            Bad_Name := Name;
+            Bad_Value := Value;
+            Expect_Rejection
+              ("M205 " & Name & Value'Image,
+               Bad_Dynamic_Limit'Access,
+               Diagnostic =>
+                 (case Name is
+                    when 'A'    => "Acceleration",
+                    when 'J'    => "Jerk",
+                    when 'S'    => "Snap",
+                    when others => "Crackle")
+                 & " limit must be between 1.0E-6 and 1.0E100 mm/s^");
+         end loop;
+      end loop;
 
       --  M204 lowers limits, so a cap can make one slow.
       Planner_Params := Fast_Parameters;

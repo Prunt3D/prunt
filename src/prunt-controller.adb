@@ -1531,7 +1531,10 @@ package body Prunt.Controller is
 
          Active_Module_Instances :=
            Recursive_Module_Initialization
-             (Report_Config_Error'Access, Active_Config_File, Log_Dependency_Tree => False);
+             (Report_Config_Error'Access,
+              Active_Config_File,
+              Log_Dependency_Tree => False,
+              Use_Scratch_Status  => False);
 
          if Had_Error then
             My_Logger.Log ("Prunt could not start due to configuration errors.");
@@ -2132,7 +2135,7 @@ package body Prunt.Controller is
      (Report_Config_Error : access procedure (Path : Config.Config_Data_Paths.Vector; Message : Virtual_String);
       My_Config_File      : Config.Config_File;
       Log_Dependency_Tree : Boolean := False;
-      Use_Scratch_Status  : Boolean := False) return Module_Instance_Maps.Map
+      Use_Scratch_Status  : Boolean) return Module_Instance_Maps.Map
    is
       use Module_Maps;
       use Module_Instance_Maps;
@@ -2426,7 +2429,7 @@ package body Prunt.Controller is
             Active_Config_File.Apply_Untrusted_Patch (Patch, Result, Revision, Errors, Conflict);
             --  We apply the patch to the active config file so it will be used by the next reset and won't be
             --  overwritten by modules. Temporary modules validate a snapshot of stored values without acquiring
-            --  another writer lease or changing the active modules' live configuration.
+            --  another writer lease or changing the active modules' live configuration or status.
             if Errors.Is_Empty then
                --  There is no point trying to load the modules if there are errors when testing against the schema
                --  as no patch is applied in that case.
@@ -2439,7 +2442,8 @@ package body Prunt.Controller is
                   if My_Config_File.Get_Data_String = Result then
                      declare
                         Temporary_Module_Instances : Module_Instance_Maps.Map :=
-                          Recursive_Module_Initialization (Report_Config_Error'Access, My_Config_File);
+                          Recursive_Module_Initialization
+                            (Report_Config_Error'Access, My_Config_File, Use_Scratch_Status => True);
                      begin
                         Temporary_Module_Instances.Reverse_Clear;
                      end;
