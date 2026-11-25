@@ -483,6 +483,8 @@ package body Prunt.Step_Generator is
 
       function Primary_Pause_Requested return Boolean;
 
+      function Halt_Requested return Boolean;
+
       procedure Publish_Primary_Corner_ID (Corner_ID : Planner_Corner_ID);
 
       procedure Ignore_Corner_ID_Publication (Corner_ID : Planner_Corner_ID);
@@ -497,6 +499,11 @@ package body Prunt.Step_Generator is
       begin
          return Do_Pause or else Do_Halt;
       end Primary_Pause_Requested;
+
+      function Halt_Requested return Boolean is
+      begin
+         return Do_Halt;
+      end Halt_Requested;
 
       procedure Publish_Primary_Corner_ID (Corner_ID : Planner_Corner_ID) is
          Last_Executed : constant Planner_Corner_ID := Last_Executed_Primary_Corner_ID;
@@ -539,6 +546,7 @@ package body Prunt.Step_Generator is
            Finish_Block_Callback             => Finish_Planner_Block,
            Publish_Corner_ID                 => Publish_Primary_Corner_ID,
            Pause_Requested                   => Primary_Pause_Requested,
+           Halt_Requested                    => Halt_Requested,
            Handle_Pause                      => Run_Pause_Cycle);
 
       package Pause_Block_Executor is new

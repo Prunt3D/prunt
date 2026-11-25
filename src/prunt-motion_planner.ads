@@ -268,8 +268,9 @@ package Prunt.Motion_Planner is
 
    function Executed_Helix_Arc (Start_Pos, Finish_Pos, Center : Position; Clockwise : Boolean) return Helix_Arc;
    --  Return the arc that the planner executes for a helix primitive from Start_Pos to Finish_Pos about Center, or a
-   --  result without an arc when the planner executes it as the line between its endpoints instead: when Start_Pos is
-   --  on Center, when the radii differ by more than Helix_Radius_Tolerance, or when distinct endpoints span no angle.
+   --  result without an arc when the planner executes it as the line between its endpoints instead: when Start_Pos or
+   --  Finish_Pos is on Center, when the radii differ by more than Helix_Radius_Tolerance, or when distinct endpoints
+   --  span no angle.
    --  The planner and every check of a helix classify it through this function, so a check can never accept a line
    --  that the planner executes as an arc.
 

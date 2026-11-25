@@ -27,6 +27,14 @@ package body Prunt.Motion_Planner.Planner.Early_Kinematic_Limiter is
 
    pragma Extensions_Allowed (On);
 
+   function Velocity_Ceiling (Maximum : Velocity; Divisor : Dimensionless) return Velocity;
+   --  Return Maximum / Divisor for a positive Divisor. A crafted coordinate can make the density or direction
+   --  component used as Divisor small enough to overflow that quotient, so it saturates at Dimensionless'Last instead,
+   --  which leaves any feedrate unlimited by this ceiling.
+
+   function Velocity_Ceiling (Maximum : Velocity; Divisor : Dimensionless) return Velocity
+   is (Nth_Root_Ratio (Dimensionless (Maximum / (mm / s)), Divisor, 1) * mm / s);
+
    procedure Run
      (Block               : aliased in out Execution_Block;
       Motor_Map           : Prunt.Motion_Planner.Planner.Motor_Position_Map;
@@ -86,7 +94,9 @@ package body Prunt.Motion_Planner.Planner.Early_Kinematic_Limiter is
                --  limits belong to the windows and junction coasts that actually overlap them.
                Feedrate :=
                  Velocity'Min
-                   (Feedrate, 0.999 * Limits.Axial_Velocity_Maxes (E_Axis) / abs Block.Extrusion_Densities (I));
+                   (Feedrate,
+                    Velocity_Ceiling
+                      (0.999 * Limits.Axial_Velocity_Maxes (E_Axis), abs Block.Extrusion_Densities (I)));
             end if;
 
             --  Enforce a minimum segment time to prevent any possible issues in the step generator.
@@ -99,7 +109,9 @@ package body Prunt.Motion_Planner.Planner.Early_Kinematic_Limiter is
             for A in Axis_Name loop
                if Bounds.Velocity (A) > 0.0 then
                   Feedrate :=
-                    Velocity'Min (Feedrate, Velocity_Safety * Limits.Axial_Velocity_Maxes (A) / Bounds.Velocity (A));
+                    Velocity'Min
+                      (Feedrate,
+                       Velocity_Ceiling (Velocity_Safety * Limits.Axial_Velocity_Maxes (A), Bounds.Velocity (A)));
                end if;
             end loop;
 

@@ -782,6 +782,25 @@ package body Prunt.Default_Modules.Motion.Test is
       end;
       T.Assert (Rejected, "an arc executed beyond both in-bounds endpoints is rejected");
       T.Assert (Data.Count = 0 and then Data.Helices = 0, "the rejected arc queues no motion");
+
+      --  The start is within the helix radius tolerance of the centre and the target is on it, so the radii agree
+      --  but the target has no phase. The arc runs as the line to the target.
+      Data.Pos := [others => 0.0 * mm];
+      Module_Instance (Instance.Get.Element.all).Execute_Arc_Move
+        (Planner,
+         (True, 5.0E-7),
+         (True, 0.0),
+         Missing,
+         Missing,
+         (True, 600.0),
+         Clockwise   => False,
+         Offset_Form => True,
+         I           => (True, 5.0E-7),
+         J           => (True, 0.0),
+         R           => 0.0);
+      T.Assert
+        (Data.Count = 1 and then Data.Helices = 0 and then abs (Data.Pos (X_Axis) - 5.0E-7 * mm) < 1.0E-15 * mm,
+         "an arc ending on its centre queues the line to its target");
    end Test_Near_Tolerance_Arc_Bounds;
    procedure Test_Park_Position_Keeps_Unhomed_Axes (T : in out Trendy_Test.Operation'Class) is
       Rectangular : constant Motion_Planner.Kinematic_Parameters :=

@@ -93,8 +93,8 @@ package body Prunt.Step_Generator.Block_Executor is
            Pin_Motor_To_Block_Start_Callback (Active_Planner.Flush_Resetting_Data (Block), Transform, Motor)];
       Stationary_Pos     : constant Motor_Position :=
         Transform_To_Motor_Position (Active_Planner.Block_Start_Pos (Block), Transform);
-      Use_Input_Shapers  : constant Boolean :=
-        not Active_Planner.Is_Homing_Move (Block) and then not (for some Is_Pinned of Pin_To_Block_Start => Is_Pinned);
+      Has_Pinned_Motor   : constant Boolean := (for some Is_Pinned of Pin_To_Block_Start => Is_Pinned);
+      Use_Input_Shapers  : constant Boolean := not Active_Planner.Is_Homing_Move (Block) and then not Has_Pinned_Motor;
 
       procedure Process_Corner_Extra_Data (Data : in out Active_Planner.Corner_Extra_Data_Type);
       procedure Publish_Block_Corner_ID (Corner : Active_Planner.Corners_Index);
@@ -236,7 +236,15 @@ package body Prunt.Step_Generator.Block_Executor is
                      when Running_Kind  =>
                         if not Active_Planner.Is_Homing_Move (Block) then
                            --  A reset slews to a standstill exactly like a pause, then returns from the stop.
-                           if Reset_Pending or else Pause_Requested then
+                           --
+                           --  A block with pinned motors runs to its end before pausing. The pause plan tells the
+                           --  hardware that every motor is at the transformed pause position while pinned motors are
+                           --  still at Stationary_Pos, so resuming into the block would pin them back in one command.
+                           --  At the block's end Finish_Block_Callback has given the hardware every motor's position.
+                           --  A reset or a halt never returns to the block, so it may still stop it early.
+                           if Reset_Pending
+                             or else (Pause_Requested and then (Halt_Requested or else not Has_Pinned_Motor))
+                           then
                               Pausing_State := Pausing_Kind;
                            end if;
                         end if;

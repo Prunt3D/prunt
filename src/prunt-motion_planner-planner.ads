@@ -1357,6 +1357,12 @@ private
    --  Compare representations, including the sign of zero, so a deterministic result is reused only for the
    --  exact input that produced it.
 
+   function Motor_Delta_Velocity_Ceiling (Motor : Motor_Name; Projection : Curvature) return Velocity;
+   --  Return the tangential speed at which a positive motor Projection moves Motor by its Maximum_Deltas_Per_Command,
+   --  less Motor_Delta_Numerical_Safety_Factor, in one Interpolation_Time. A crafted coordinate can make a
+   --  geometric Projection small enough to overflow that quotient, so it saturates at Dimensionless'Last instead,
+   --  which leaves any feedrate unlimited by this motor.
+
    function Motor_Delta_Ceiling_For_Projection
      (Params : Kinematic_Parameters; Motor_Map : Prunt.Motion_Planner.Planner.Motor_Position_Map; Max_Vel : Velocity)
       return Velocity;

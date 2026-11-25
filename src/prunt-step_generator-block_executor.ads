@@ -65,6 +65,10 @@ private generic
    with function Pause_Requested return Boolean is No_Pause_Requested;
    --  True when execution should slew to a stopped pause point.
 
+   with function Halt_Requested return Boolean is No_Pause_Requested;
+   --  True when the pause that Pause_Requested asks for is a halt, which never resumes. Execute_Block polls this
+   --  while moving, so it must not block, wait, or call a protected object.
+
    with procedure Handle_Pause (Pause_Position : Position; Reset_Requested : out Boolean) is No_Pause_Handler;
    --  Runs once the executor has reached a stopped position and drained the input shapers, unless a reset is pending.
 
@@ -83,7 +87,9 @@ is
       Reset_Requested : out Boolean);
    --  Stream through accepted successors until a stopped boundary, leaving Block at the last visited block and
    --  Commands.Last_Queued_Position at the position the next block starts from. A reset slews to a standstill like a
-   --  pause, then returns with Reset_Requested True and without Finish_Block_Callback.
+   --  pause, then returns with Reset_Requested True and without Finish_Block_Callback. A homing move runs to its end
+   --  before either takes effect, and a block that pins a motor to its block start runs to its end before a pause,
+   --  unless it is a halt.
 
 private
 

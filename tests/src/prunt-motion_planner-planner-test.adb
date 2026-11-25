@@ -363,6 +363,57 @@ package body Prunt.Motion_Planner.Planner.Test is
          "Minimum segment time should use the post-blend executable distance");
    end Test_Early_Limiter_Uses_Executed_Distance;
 
+   procedure Test_Tiny_Components_Do_Not_Limit (T : in out Trendy_Test.Operation'Class) is
+      type Workspace_Access is access Planning_Workspace;
+      Workspace : constant Workspace_Access := new Planning_Workspace (Corners_Index'Last);
+      Feedrate  : constant Velocity := 100.0 * mm / s;
+
+      procedure Check (Axis : Axis_Name; Ignore_E : Boolean);
+
+      procedure Check (Axis : Axis_Name; Ignore_E : Boolean) is
+         Block     : aliased Execution_Block (2);
+         Motor_Map : Motor_Position_Map := [others => [others => 0.0 / mm]];
+         Name      : constant String := Axis'Image & (if Ignore_E then " ignoring E" else " in XYZE");
+      begin
+         Reset_Early_Limiter_Block (Block);
+         Block.Params.Ignore_E_In_XYZE := Ignore_E;
+         Block.Params.Tangential_Velocity_Max := 1000.0 * mm / s;
+         Block.Params.Axial_Velocity_Maxes := [E_Axis => 50.0 * mm / s, others => 500.0 * mm / s];
+         Block.Params.Axial_Acceleration_Maxes := [others => 1.0E4 * mm / s**2];
+         Block.Params.Axial_Jerk_Maxes := [others => 1.0E6 * mm / s**3];
+         Block.Params.Axial_Snap_Maxes := [others => 1.0E8 * mm / s**4];
+         Block.Params.Axial_Crackle_Maxes := [others => 1.0E10 * mm / s**5];
+         Block.Original_Segment_Feedrates := [others => Feedrate];
+         Block.Corners (2) (X_Axis) := 100.0 * mm;
+         Block.Corners (2) (Axis) := 1.0E-305 * mm;
+         --  The only motor follows the tiny component, so its per-command delta ceiling divides by it too.
+         Motor_Map (Axis, Motor_Name'First) := 1.0 / mm;
+
+         Normalize_And_Blend (Block, Motor_Map, Workspace);
+         Tested_Early_Kinematic_Limiter.Run (Block, Motor_Map);
+         T.Assert
+           (Block.Limited_Segment_Feedrates (2) = Feedrate,
+            Name & ": a 1E-307 direction or density should not limit the feedrate");
+
+         Plan_Kinematics (Block, Motor_Map, Workspace);
+         T.Assert
+           (Segment_Time (Block'Access, 2) >= 1.0 * s and then Segment_Time (Block'Access, 2) < 2.0 * s,
+            Name & ": the move should be planned at about its programmed feedrate");
+      exception
+         when E : Constraint_Error =>
+            T.Fail (Name & ": " & Ada.Exceptions.Exception_Information (E));
+      end Check;
+   begin
+      T.Register;
+
+      --  G1 X100 Y0.<304 zeros>1 and G1 X100 E0.<304 zeros>1 from the origin give a 1E-307 Y direction component or
+      --  E density. The axial ceilings 0.999 * 500 / 1E-307 and 0.999 * 50 / 1E-307, and the motor's per-command
+      --  delta ceiling, would exceed Long_Float'Last.
+      Check (Y_Axis, Ignore_E => True);
+      Check (E_Axis, Ignore_E => True);
+      Check (E_Axis, Ignore_E => False);
+   end Test_Tiny_Components_Do_Not_Limit;
+
    procedure Test_Helix_Primitive_Tangent_Jet_Identities (T : in out Trendy_Test.Operation'Class) is
    begin
       T.Register;
@@ -777,6 +828,243 @@ package body Prunt.Motion_Planner.Planner.Test is
          Assert_Dispatched ("Outgoing helix", 3);
       end loop;
    end Test_Biarc_Helix_Line_Dispatch;
+
+   procedure Test_Biarc_Shape_Bias_Under_Trim_Cap (T : in out Trendy_Test.Operation'Class) is
+      --  When Trim_Max is the binding limit, the cap applies to the longer side and the shorter side keeps the ratio
+      --  asked for by Shape_Bias, rather than both sides being capped to the same trim.
+      type Block_Access is access Execution_Block;
+      type Workspace_Access is access Planning_Workspace;
+      type Biases is array (Positive range <>) of Dimensionless;
+
+      Block     : constant Block_Access := new Execution_Block (3);
+      Workspace : constant Workspace_Access := new Planning_Workspace (Corners_Index'Last);
+      Motor_Map : constant Motor_Position_Map := [others => [others => 0.0 / mm]];
+      Deviation : constant Axial_Deviation_Limits := [E_Axis => 0.0 * mm, others => 100.0 * mm];
+      Trim_Max  : constant Length := 0.5 * mm;
+      Bias_Mult : constant Dimensionless := 1.75;
+   begin
+      T.Register;
+
+      for Bias of Biases'[-1.0, 0.0, 1.0] loop
+         Reset_Early_Limiter_Block (Block.all);
+         Block.Params.Bounds := Rectangular_Bounds ([others => -100.0 * mm], [others => 100.0 * mm]);
+         Block.Params.Cornering :=
+           (Kind         => Biarc,
+            Biarc_Params =>
+              (Axial_Deviation_Maxes    => Deviation,
+               Corner_Miss_Distance_Max => 100.0 * mm,
+               Shape_Bias               => Bias,
+               Trim_Max                 => Trim_Max));
+         Block.Corners (1) := [X_Axis => -10.0 * mm, others => 0.0 * mm];
+         Block.Corners (2) := [others => 0.0 * mm];
+         Block.Corners (3) := [Y_Axis => 10.0 * mm, others => 0.0 * mm];
+         for I in Block.Primitives'Range loop
+            Block.Primitives (I) := Make_Line_Primitive;
+            Block.Corner_Dwell_Times (I) := 0.0 * s;
+         end loop;
+
+         Normalize_And_Blend (Block.all, Motor_Map, Workspace);
+
+         declare
+            Name          : constant String := "Shape_Bias" & Bias'Image;
+            Curve_Length  : constant Length := Arc_Length (Block.Corner_Transitions (2));
+            Curve_Start   : constant Position := Point_At_Distance (Block.Corner_Transitions (2), 0.0 * mm);
+            Curve_Finish  : constant Position := Point_At_Distance (Block.Corner_Transitions (2), Curve_Length);
+            Incoming_Trim : constant Length := Point_Distance (Block.Corners (2), Curve_Start);
+            Outgoing_Trim : constant Length := Point_Distance (Curve_Finish, Block.Corners (2));
+            Long_Trim     : constant Length := Length'Max (Incoming_Trim, Outgoing_Trim);
+            Short_Trim    : constant Length := Length'Min (Incoming_Trim, Outgoing_Trim);
+         begin
+            T.Assert
+              (Transition_Kind (Block.Corner_Transitions (2)) = Biarc_Transition and then Curve_Length > 0.0 * mm,
+               Name & " retains a Biarc transition");
+            T.Assert (Long_Trim <= Trim_Max + 1.0E-9 * mm, Name & " keeps both trims within Trim_Max");
+            T.Assert
+              (Long_Trim >= Trim_Max - 1.0E-9 * mm, Name & " uses the whole Trim_Max on the longer side");
+
+            if Bias < 0.0 then
+               T.Assert (Incoming_Trim > Outgoing_Trim + 0.1 * mm, Name & " retains a longer incoming trim");
+            elsif Bias > 0.0 then
+               T.Assert (Outgoing_Trim > Incoming_Trim + 0.1 * mm, Name & " retains a longer outgoing trim");
+            end if;
+
+            if Short_Trim > 0.0 * mm then
+               T.Assert
+                 (abs (Long_Trim / Short_Trim - (if Bias = 0.0 then 1.0 else Bias_Mult)) <= 1.0E-6,
+                  Name & " keeps the trim ratio asked for by the bias");
+            else
+               T.Assert (False, Name & " retains a nonzero shorter trim");
+            end if;
+         end;
+      end loop;
+   end Test_Biarc_Shape_Bias_Under_Trim_Cap;
+
+   procedure Test_Uncapped_Fillets_Size_From_Limits (T : in out Trendy_Test.Operation'Class) is
+      --  With the default uncapped Radius_Max and Trim_Max, the deviation and miss limits size circular and biarc
+      --  corners. A first attempt at the whole adjacent primitive leaves the repairs too few to shrink a corner
+      --  between long lines to a feasible trim, which would make it a stop.
+      type Block_Access is access Execution_Block;
+      type Workspace_Access is access Planning_Workspace;
+      type Corner_Family is (Circular_Fillet, Unbiased_Biarc, Biased_Biarc);
+      type Turns is array (Positive range <>) of Positive;
+
+      Block       : constant Block_Access := new Execution_Block (3);
+      Workspace   : constant Workspace_Access := new Planning_Workspace (Corners_Index'Last);
+      Motor_Map   : constant Motor_Position_Map := [others => [others => 0.0 / mm]];
+      Line_Length : constant Long_Float := 900.0;
+
+      procedure Run_Case (Family : Corner_Family; Turn_Degrees : Positive; Deviation, Miss : Length);
+
+      procedure Run_Case (Family : Corner_Family; Turn_Degrees : Positive; Deviation, Miss : Length) is
+         Turn   : constant Long_Float := Long_Float (Turn_Degrees) * Ada.Numerics.Pi / 180.0;
+         Name   : constant String := Family'Image & " at" & Turn_Degrees'Image & " degrees";
+         Limits : constant Axial_Deviation_Limits := [others => Deviation];
+      begin
+         Reset_Early_Limiter_Block (Block.all);
+         case Family is
+            when Circular_Fillet =>
+               Block.Params.Cornering :=
+                 (Kind            => Circular,
+                  Circular_Params =>
+                    (Axial_Deviation_Maxes => Limits, Corner_Miss_Distance_Max => Miss, others => <>));
+
+            when Unbiased_Biarc | Biased_Biarc =>
+               Block.Params.Cornering :=
+                 (Kind         => Biarc,
+                  Biarc_Params =>
+                    (Axial_Deviation_Maxes    => Limits,
+                     Corner_Miss_Distance_Max => Miss,
+                     Shape_Bias               => (if Family = Biased_Biarc then 1.0 else 0.0),
+                     others                   => <>));
+         end case;
+         Block.Corners (1) := [X_Axis => Dimensionless (-Line_Length) * mm, others => 0.0 * mm];
+         Block.Corners (2) := [others => 0.0 * mm];
+         Block.Corners (3) :=
+           [X_Axis => Dimensionless (Line_Length * Cos (Turn)) * mm,
+            Y_Axis => Dimensionless (Line_Length * Sin (Turn)) * mm,
+            others => 0.0 * mm];
+         for I in Block.Primitives'Range loop
+            Block.Primitives (I) := Make_Line_Primitive;
+            Block.Corner_Dwell_Times (I) := 0.0 * s;
+         end loop;
+
+         Normalize_And_Blend (Block.all, Motor_Map, Workspace);
+
+         declare
+            Curve_Length  : constant Length := Arc_Length (Block.Corner_Transitions (2));
+            Incoming_Trim : constant Length :=
+              Point_Distance (Block.Corners (2), Point_At_Distance (Block.Corner_Transitions (2), 0.0 * mm));
+            Outgoing_Trim : constant Length :=
+              Point_Distance (Point_At_Distance (Block.Corner_Transitions (2), Curve_Length), Block.Corners (2));
+            Nearest       : Length := Length'Last;
+            Farthest      : Length := 0.0 * mm;
+         begin
+            T.Assert
+              (Transition_Kind (Block.Corner_Transitions (2))
+               = (if Family = Circular_Fillet then Circular_Transition else Biarc_Transition)
+               and then Curve_Length > 0.0 * mm,
+               Name & " retains a blend, not " & Transition_Kind (Block.Corner_Transitions (2))'Image);
+            if Curve_Length > 0.0 * mm then
+               for I in 0 .. 1024 loop
+                  declare
+                     Point : constant Position :=
+                       Point_At_Distance (Block.Corner_Transitions (2), Curve_Length * Dimensionless (I) / 1024.0);
+                     X     : constant Long_Float := Long_Float (Point (X_Axis) / mm);
+                     Y     : constant Long_Float := Long_Float (Point (Y_Axis) / mm);
+                  begin
+                     Nearest := Length'Min (Nearest, Point_Distance (Point, Block.Corners (2)));
+                     Farthest :=
+                       Length'Max
+                         (Farthest,
+                          Dimensionless (Long_Float'Min (abs Y, abs (X * Sin (Turn) - Y * Cos (Turn)))) * mm);
+                  end;
+               end loop;
+               T.Assert (Nearest <= Miss + 1.0E-9 * mm, Name & " misses the corner by" & Nearest'Image);
+               T.Assert (Farthest <= Deviation + 1.0E-9 * mm, Name & " deviates from the lines by" & Farthest'Image);
+               T.Assert
+                 (Nearest >= 0.75 * Miss or else Farthest >= 0.75 * Deviation,
+                  Name & " is sized by its limits, not shrunk far below them: miss" & Nearest'Image & ", deviation"
+                  & Farthest'Image);
+               if Family = Biased_Biarc and then Incoming_Trim > 0.0 * mm then
+                  T.Assert
+                    (abs (Outgoing_Trim / Incoming_Trim - 1.75) <= 1.0E-6,
+                     Name & " keeps the trim ratio asked for by the bias");
+               end if;
+            end if;
+         end;
+      end Run_Case;
+   begin
+      T.Register;
+
+      for Family in Corner_Family loop
+         for Turn of Turns'[30, 90, 150] loop
+            --  The default limits, where the miss distance binds. From about 135 degrees, no biarc with trims 1.75:1
+            --  passes Create_Biarc's progress check, whatever its size, so the biased corner is a stop there.
+            if Family /= Biased_Biarc or else Turn <= 90 then
+               Run_Case (Family, Turn, Deviation => 0.1 * mm, Miss => 0.1 * mm);
+            end if;
+         end loop;
+         --  Axis-aligned lines, whose axial deviation is the Euclidean distance from them, with a binding deviation.
+         Run_Case (Family, 90, Deviation => 0.02 * mm, Miss => 0.1 * mm);
+      end loop;
+   end Test_Uncapped_Fillets_Size_From_Limits;
+
+   procedure Test_Fillets_Size_From_The_Axial_Corridor (T : in out Trendy_Test.Operation'Class) is
+      --  A diagonal 90 degree turn with a tight X limit and a loose Y limit. The axial check accepts a point of the
+      --  blend within the limits of any point of a line, so X can be met exactly further along the line while Y
+      --  takes the offset. Sized from each point's foot on the line instead, the first trim was about 0.0004 mm and
+      --  the corner was passed at about 0.5 mm/s.
+      type Workspace_Access is access Planning_Workspace;
+      type Corner_Family is (Circular_Fillet, Biarc_Fillet);
+      Workspace : constant Workspace_Access := new Planning_Workspace (Corners_Index'Last);
+      Motor_Map : constant Motor_Position_Map := [others => [others => 0.0 / mm]];
+      Limits    : constant Axial_Deviation_Limits := [X_Axis => 0.0021 * mm, others => 0.1 * mm];
+   begin
+      T.Register;
+
+      for Family in Corner_Family loop
+         declare
+            Block : aliased Execution_Block (3);
+            Name  : constant String := Family'Image;
+         begin
+            Reset_Early_Limiter_Block (Block);
+            Block.Params.Tangential_Velocity_Max := 250.0 * mm / s;
+            Block.Params.Axial_Velocity_Maxes := [others => 250.0 * mm / s];
+            Block.Params.Axial_Acceleration_Maxes := [others => 5_000.0 * mm / s**2];
+            Block.Params.Axial_Jerk_Maxes := [others => 500_000.0 * mm / s**3];
+            Block.Params.Axial_Snap_Maxes := [others => 500_000_000.0 * mm / s**4];
+            Block.Params.Axial_Crackle_Maxes := [others => 500_000_000_000.0 * mm / s**5];
+            Block.Original_Segment_Feedrates := [others => 250.0 * mm / s];
+            case Family is
+               when Circular_Fillet =>
+                  Block.Params.Cornering :=
+                    (Kind            => Circular,
+                     Circular_Params =>
+                       (Axial_Deviation_Maxes => Limits, Corner_Miss_Distance_Max => 0.1 * mm, others => <>));
+
+               when Biarc_Fillet =>
+                  Block.Params.Cornering :=
+                    (Kind         => Biarc,
+                     Biarc_Params =>
+                       (Axial_Deviation_Maxes => Limits, Corner_Miss_Distance_Max => 0.1 * mm, others => <>));
+            end case;
+            Block.Corners :=
+              [[X_Axis => -10.0 * mm, Y_Axis => -10.0 * mm, others => 0.0 * mm],
+               [others => 0.0 * mm],
+               [X_Axis => -10.0 * mm, Y_Axis => 10.0 * mm, others => 0.0 * mm]];
+            Normalize_And_Blend (Block, Motor_Map, Workspace);
+            Tested_Early_Kinematic_Limiter.Run (Block, Motor_Map);
+            Plan_Kinematics (Block, Motor_Map, Workspace);
+            T.Assert
+              (Block.Primitive_Start_Distances (3) >= 0.05 * mm,
+               Name & " corner keeps a trim sized from the corridor; trim"
+               & Block.Primitive_Start_Distances (3)'Image);
+            T.Assert
+              (Block.Corner_Velocity_Limits (2) >= 10.0 * mm / s,
+               Name & " corner is passed at speed; speed" & Block.Corner_Velocity_Limits (2)'Image);
+         end;
+      end loop;
+   end Test_Fillets_Size_From_The_Axial_Corridor;
 
    procedure Test_Profile_Window_Transition_Bounds (T : in out Trendy_Test.Operation'Class) is
       type Block_Access is access Execution_Block;
@@ -3785,6 +4073,53 @@ package body Prunt.Motion_Planner.Planner.Test is
          end loop;
       end loop;
    end Test_Extrusion_Position_Bounds;
+
+   procedure Test_Extrusion_Seam_Bound_Roundoff (T : in out Trendy_Test.Operation'Class) is
+      type Workspace_Access is access Planning_Workspace;
+      Workspace : constant Workspace_Access := new Planning_Workspace (Corners_Index'Last);
+      Block     : aliased Execution_Block (3);
+      Motor_Map : constant Motor_Position_Map := [others => [others => 0.0 / mm]];
+      Unblended : Block_Segment_Lengths (1 .. 3);
+   begin
+      T.Register;
+      --  Blend_Blocks gives the blender a seam whose references it integrates without the normalizer's clamp. Here
+      --  printing meets a retraction to the lower bound at a stopped density change, and the integrated reference
+      --  ends an ulp below the bound that the commanded corner meets exactly.
+      Reset_Early_Limiter_Block (Block);
+      Block.Params.Tangential_Velocity_Max := 100.0 * mm / s;
+      Block.Params.Axial_Velocity_Maxes := [others => 100.0 * mm / s];
+      Block.Params.Axial_Acceleration_Maxes := [others => 1000.0 * mm / s**2];
+      Block.Params.Axial_Jerk_Maxes := [others => 10000.0 * mm / s**3];
+      Block.Params.Axial_Snap_Maxes := [others => 100000.0 * mm / s**4];
+      Block.Params.Axial_Crackle_Maxes := [others => 1000000.0 * mm / s**5];
+      Block.Params.Extrusion_Cornering := (Kind => Instantaneous_Velocity_Change, Velocity_Change_Max => 0.0 * mm / s);
+      Block.Params.Bounds.Lower_E := -2.31 * mm;
+      Block.Original_Segment_Feedrates := [others => 30.0 * mm / s];
+      Block.Corners :=
+        [[X_Axis => -42.877 * mm, E_Axis => -1.66889 * mm, others => 0.0 * mm],
+         [E_Axis => 0.03324 * mm, others => 0.0 * mm],
+         [Y_Axis => 13.502 * mm, E_Axis => -2.31 * mm, others => 0.0 * mm]];
+      Workspace.Unblended_Extrusion_Positions (1) := Block.Corners (1) (E_Axis);
+      for I in Block.Primitives'Range loop
+         Workspace.Unblended_Segment_Lengths (I) := Primitive_Length (Block'Access, I);
+         Block.Extrusion_Densities (I) :=
+           (Block.Corners (I) (E_Axis) - Block.Corners (I - 1) (E_Axis)) / Workspace.Unblended_Segment_Lengths (I);
+         Workspace.Unblended_Extrusion_Positions (I) :=
+           Workspace.Unblended_Extrusion_Positions (I - 1)
+           + Block.Extrusion_Densities (I) * Workspace.Unblended_Segment_Lengths (I);
+      end loop;
+      Unblended := Workspace.Unblended_Extrusion_Positions (1 .. 3);
+      T.Assert
+        (Unblended (3) < Block.Params.Bounds.Lower_E and then Block.Corners (3) (E_Axis) = Block.Params.Bounds.Lower_E,
+         "The fixture's integrated reference rounds below the bound its commanded corner meets");
+      Tested_Corner_Blender.Run (Block, Motor_Map, Workspace);
+      T.Assert
+        ((for all Transition of Block.Corner_Transitions => Policy (Transition) = Hard_Stop),
+         "A roundoff bound violation falls back to the original path with stops");
+      T.Assert
+        ((for all I in Block.Corners'Range => Block.Extrusion_Reference_Positions (I) = Unblended (I)),
+         "The stopped fallback keeps the unshortened references instead of retrying with them");
+   end Test_Extrusion_Seam_Bound_Roundoff;
 
    procedure Test_Extrusion_Workspace_Reuse (T : in out Trendy_Test.Operation'Class) is
       type Workspace_Access is access Planning_Workspace;
@@ -7366,6 +7701,7 @@ package body Prunt.Motion_Planner.Planner.Test is
          Test_Extrusion_Workspace_Reuse'Unrestricted_Access,
          Test_Extrusion_Transition_Locality'Unrestricted_Access,
          Test_Extrusion_Position_Bounds'Unrestricted_Access,
+         Test_Extrusion_Seam_Bound_Roundoff'Unrestricted_Access,
          Test_Extrusion_Tangential_Limit'Unrestricted_Access,
          Test_Extrusion_Feedrate_Retry'Unrestricted_Access,
          Test_Extrusion_Corner_Repair'Unrestricted_Access,
@@ -7373,6 +7709,7 @@ package body Prunt.Motion_Planner.Planner.Test is
          Test_Extrusion_Stops_And_Dominated_Moves'Unrestricted_Access,
          Test_Early_Limiter_Helix_Ignore_E'Unrestricted_Access,
          Test_Early_Limiter_Uses_Executed_Distance'Unrestricted_Access,
+         Test_Tiny_Components_Do_Not_Limit'Unrestricted_Access,
          Test_Helix_Primitive_Tangent_Jet_Identities'Unrestricted_Access,
          Test_Tiny_Helix_And_Scaled_Derivatives'Unrestricted_Access,
          Test_Small_Sweep_Helix_Axial_Precision'Unrestricted_Access,
@@ -7380,6 +7717,9 @@ package body Prunt.Motion_Planner.Planner.Test is
          Test_Projection_Cancellation_And_Reachability'Unrestricted_Access,
          Test_Corner_Family_Dispatch_And_Fail_Closed'Unrestricted_Access,
          Test_Biarc_Helix_Line_Dispatch'Unrestricted_Access,
+         Test_Biarc_Shape_Bias_Under_Trim_Cap'Unrestricted_Access,
+         Test_Uncapped_Fillets_Size_From_Limits'Unrestricted_Access,
+         Test_Fillets_Size_From_The_Axial_Corridor'Unrestricted_Access,
          Test_Profile_Window_Transition_Bounds'Unrestricted_Access,
          Test_Generated_Transition_Motor_Projection'Unrestricted_Access,
          Test_Corner_Transition_Travel_Bounds'Unrestricted_Access,

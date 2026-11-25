@@ -1489,12 +1489,7 @@ package body Prunt.Motion_Planner.Planner is
             Projection := Shaper_Aware_Projection_Bound (Block.Params, Coefficients, Projection);
 
             if Projection > 0.0 / mm then
-               Result :=
-                 Velocity'Min
-                   (Result,
-                    Motor_Delta_Numerical_Safety_Factor
-                    * Maximum_Deltas_Per_Command (M)
-                    / (Interpolation_Time * Projection));
+               Result := Velocity'Min (Result, Motor_Delta_Velocity_Ceiling (M, Projection));
             end if;
          end;
       end loop;
@@ -2309,6 +2304,14 @@ package body Prunt.Motion_Planner.Planner is
       return (if Response_Groups > 1 then Curvature'Max (Raw_Bound, Combined_Gain) else Raw_Bound);
    end Shaper_Aware_Projection_Bound;
 
+   function Motor_Delta_Velocity_Ceiling (Motor : Motor_Name; Projection : Curvature) return Velocity
+   is (Nth_Root_Ratio
+         (Motor_Delta_Numerical_Safety_Factor * Maximum_Deltas_Per_Command (Motor),
+          Dimensionless (Interpolation_Time * Projection / (s / mm)),
+          1)
+       * mm
+       / s);
+
    function Motor_Delta_Ceiling_For_Projection
      (Params : Kinematic_Parameters; Motor_Map : Prunt.Motion_Planner.Planner.Motor_Position_Map; Max_Vel : Velocity)
       return Velocity
@@ -2322,12 +2325,7 @@ package body Prunt.Motion_Planner.Planner is
               Shaper_Aware_Projection_Bound (Params, Coefficients, Scaled_Curvature_Norm (Coefficients));
          begin
             if Projection > 0.0 / mm then
-               Result :=
-                 Velocity'Min
-                   (Result,
-                    Motor_Delta_Numerical_Safety_Factor
-                    * Maximum_Deltas_Per_Command (M)
-                    / (Interpolation_Time * Projection));
+               Result := Velocity'Min (Result, Motor_Delta_Velocity_Ceiling (M, Projection));
             end if;
          end;
       end loop;
@@ -2380,12 +2378,7 @@ package body Prunt.Motion_Planner.Planner is
       begin
          for M in Motor_Name loop
             if Spatial_Projection (M) > 0.0 / mm then
-               Result :=
-                 Velocity'Min
-                   (Result,
-                    Motor_Delta_Numerical_Safety_Factor
-                    * Maximum_Deltas_Per_Command (M)
-                    / (Interpolation_Time * Spatial_Projection (M)));
+               Result := Velocity'Min (Result, Motor_Delta_Velocity_Ceiling (M, Spatial_Projection (M)));
             end if;
          end loop;
          Result := Velocity'Max (0.0 * mm / s, Result);
@@ -2410,12 +2403,7 @@ package body Prunt.Motion_Planner.Planner is
                   Projection : constant Curvature := Spatial_Projection (M) + abs Motor_Map (E_Axis, M) * E_Bound;
                begin
                   if Projection > 0.0 / mm then
-                     Result :=
-                       Velocity'Min
-                         (Result,
-                          Motor_Delta_Numerical_Safety_Factor
-                          * Maximum_Deltas_Per_Command (M)
-                          / (Interpolation_Time * Projection));
+                     Result := Velocity'Min (Result, Motor_Delta_Velocity_Ceiling (M, Projection));
                   end if;
                end;
             end if;

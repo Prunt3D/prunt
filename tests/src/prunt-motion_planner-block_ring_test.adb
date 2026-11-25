@@ -1915,6 +1915,93 @@ package body Prunt.Motion_Planner.Block_Ring_Test is
       end;
    end Test_Restart_Start_Position;
 
+   procedure Test_Helix_Endpoint_On_Center (T : in out Trendy_Test.Operation'Class) is
+   begin
+      T.Register;
+      declare
+         type Motor_Name is (Motor);
+         type Motor_Map is array (Axis_Name, Motor_Name) of Curvature;
+         type Motor_Limits is array (Motor_Name) of Dimensionless;
+         package Planner is new
+           Motion_Planner.Planner
+             (Motor_Name,
+              Motor_Map,
+              Motor_Limits,
+              [others => 1.0],
+              Integer,
+              0,
+              Integer,
+              0.005 * s,
+              1.0 * s,
+              0.001 * s,
+              Max_Corners                    => 4,
+              Max_Corners_Extra_Data_Count   => 2,
+              Max_Corners_Extra_Data_Storage => 128,
+              Input_Queue_Length             => 16,
+              Allow_Blended_Entry            => Block_Allows_Blended_Entry);
+         Params     : constant Kinematic_Parameters :=
+           (Bounds                   =>
+              (Kind                                  => Rectangular_Workspace,
+               Lower_X | Lower_Y | Lower_Z | Lower_E => -100.0 * mm,
+               Upper_X | Upper_Y | Upper_Z | Upper_E => 100.0 * mm),
+            Tangential_Velocity_Max  => 100.0 * mm / s,
+            Axial_Velocity_Maxes     => [others => 100.0 * mm / s],
+            Axial_Acceleration_Maxes => [others => 1_000.0 * mm / s**2],
+            Axial_Jerk_Maxes         => [others => 10_000.0 * mm / s**3],
+            Axial_Snap_Maxes         => [others => 100_000.0 * mm / s**4],
+            Axial_Crackle_Maxes      => [others => 1_000_000.0 * mm / s**5],
+            others                   => <>);
+         use type Planner.Corners_Index;
+         Motor_Zero : constant Motor_Map := [others => [Motor => 0.0 / mm]];
+         --  The origin is within Helix_Radius_Tolerance of Center, so the first helix's radii agree although it
+         --  finishes on its centre. The second helix starts on its centre.
+         Center     : constant Position := [X_Axis => 5.0E-7 * mm, others => 0.0 * mm];
+         Finish     : constant Position := [X_Axis => 1.0 * mm, others => 0.0 * mm];
+         Block      : Planner.Block_Handle;
+         Timed_Out  : Boolean;
+      begin
+         Planner.Runner.Setup (Params, Motor_Zero);
+         Planner.Enqueue_Helix (Pos => Center, Center => Center, Clockwise => False, Feedrate => 100.0 * mm / s);
+         Planner.Enqueue_Helix (Pos => Finish, Center => Center, Clockwise => True, Feedrate => 100.0 * mm / s);
+         Planner.Enqueue_Flush (1);
+         Planner.Dequeue (Block, Timed_Out);
+         T.Assert (not Timed_Out, "Helices with an endpoint on their centre are planned");
+         T.Assert (Planner.Corner_Count (Block) = 3, "Each helix is one segment");
+         T.Assert (Planner.Next_Block_Pos (Block) = Finish, "The helices end at the last target");
+         for Corner in Planner.Finishing_Corners_Index range 2 .. 3 loop
+            Planner.Prepare_Segment (Block, Corner);
+            declare
+               Total : constant Time := Planner.Segment_Time (Block, Corner);
+            begin
+               for Step in 0 .. 8 loop
+                  T.Assert
+                    (abs Planner.Segment_Pos_At_Time (Block, Corner, Total * (Dimensionless (Step) / 8.0)) (Y_Axis)
+                     < 1.0E-12 * mm,
+                     "Each helix with an endpoint on its centre runs as the line between its endpoints");
+               end loop;
+            end;
+         end loop;
+         Planner.Release (Block);
+         Planner.Reset;
+         abort Planner.Runner;
+      exception
+         when others =>
+            begin
+               Planner.Release (Block);
+            exception
+               when others =>
+                  null;
+            end;
+            select
+               delay 2.0;
+            then abort
+               Planner.Reset;
+            end select;
+            abort Planner.Runner;
+            raise;
+      end;
+   end Test_Helix_Endpoint_On_Center;
+
    procedure Test_Estimation_Waits_For_Blend_Decisions (T : in out Trendy_Test.Operation'Class) is
    begin
       T.Register;
@@ -2312,6 +2399,7 @@ package body Prunt.Motion_Planner.Block_Ring_Test is
 
    function All_Tests return Trendy_Test.Test_Group
    is ([Test_Restart_Start_Position'Access,
+        Test_Helix_Endpoint_On_Center'Access,
         Test_Inter_Block_Streaming'Access,
         Test_Inter_Block_Missed_Deadline'Access,
         Test_Inter_Block_Chain_Lifetime'Access,

@@ -40,7 +40,8 @@ generic
        (Resetting_Data : Planner.Flush_Resetting_Data_Type; Transform : Kinematic_Transform; Motor : Motor_Name)
         return Boolean;
    --  Return True when the step generator must override Motor's transformed positions and hold it at its block-start
-   --  position throughout the primary-planner block.
+   --  position throughout the primary-planner block. A pause waits until such a block has finished, but a soft halt,
+   --  which never resumes the block, does not.
 
    with function Transform_To_Motor_Position (Pos : Position; Transform : Kinematic_Transform) return Motor_Position;
    with

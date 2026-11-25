@@ -164,7 +164,13 @@ package body Prunt.Motion_Planner is
       Finish_Radius : constant Length := Helix_Radius (Finish_Pos, Center);
       Theta_Delta   : Dimensionless;
    begin
-      if Start_Radius <= 0.0 * mm or else abs (Start_Radius - Finish_Radius) > Helix_Radius_Tolerance then
+      --  An endpoint on the centre has no phase, so Arctan below would raise Argument_Error for it. The finish can be
+      --  on the centre while the radii agree when the start is within Helix_Radius_Tolerance of the centre. With both
+      --  radii positive, neither offset vector is zero after scaling, and so Cross and Dot are never both zero.
+      if Start_Radius <= 0.0 * mm
+        or else Finish_Radius <= 0.0 * mm
+        or else abs (Start_Radius - Finish_Radius) > Helix_Radius_Tolerance
+      then
          return (Is_Arc => False);
       end if;
 
@@ -275,15 +281,12 @@ package body Prunt.Motion_Planner is
          end case;
 
          --  Within Helix_Radius_Tolerance, the executed primitive uses the start radius rather than the requested
-         --  finish radius. Check that projected endpoint explicitly.
+         --  finish radius. Check that projected endpoint explicitly. Executed_Helix_Arc returns an arc only when this
+         --  radius is positive.
          declare
             Finish_Radius : constant Length := Helix_Radius (Finish_Pos, Center);
             Pos           : Position := Finish_Pos;
          begin
-            if Finish_Radius <= 0.0 * mm then
-               return False;
-            end if;
-
             Pos (X_Axis) := Center (X_Axis) + Arc.Radius / Finish_Radius * (Finish_Pos (X_Axis) - Center (X_Axis));
             Pos (Y_Axis) := Center (Y_Axis) + Arc.Radius / Finish_Radius * (Finish_Pos (Y_Axis) - Center (Y_Axis));
             return Position_Is_In_Bounds (Pos, Params);

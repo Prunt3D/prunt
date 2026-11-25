@@ -2740,6 +2740,30 @@ package body Prunt.Motion_Planner.Test is
            (not Helix_Is_In_Bounds (Start, Finish, Center, Clockwise => False, Params => Params),
             "near-tolerance arc leaving the workspace should be out of bounds");
       end;
+
+      --  An endpoint on the centre has no phase, so the planner executes the line instead. The finish can be on the
+      --  centre while the radii agree when the start is within Helix_Radius_Tolerance of it.
+      declare
+         Center    : constant Position := [X_Axis => 5.0E-7 * mm, others => 0.0 * mm];
+         Near      : constant Position := [Z_Axis => 1.0 * mm, others => 0.0 * mm];
+         Far       : constant Position := [X_Axis => 10.0 * mm, Z_Axis => 1.0 * mm, others => 0.0 * mm];
+         On_Centre : constant Position := [Center with delta Z_Axis => 2.0 * mm];
+      begin
+         for Clockwise in Boolean loop
+            T.Assert
+              (not Executed_Helix_Arc (On_Centre, Far, Center, Clockwise).Is_Arc,
+               "helix starting on its centre should be executed as a line");
+            T.Assert
+              (Helix_Is_In_Bounds (On_Centre, Far, Center, Clockwise, Params),
+               "in-bounds helix starting on its centre should be checked as a line");
+            T.Assert
+              (not Executed_Helix_Arc (Near, On_Centre, Center, Clockwise).Is_Arc,
+               "helix finishing on its centre should be executed as a line");
+            T.Assert
+              (Helix_Is_In_Bounds (Near, On_Centre, Center, Clockwise, Params),
+               "in-bounds helix finishing on its centre should be checked as a line");
+         end loop;
+      end;
    end Test_Workspace_Bounds;
 
    procedure Test_Mixed_Derivative_Time_Scale (T : in out Trendy_Test.Operation'Class) is
