@@ -478,7 +478,10 @@ package body Prunt.Config is
    end Create_Default_Module_Config;
 
    function Generate_Schemas_String
-     (Schemas : Config_Schema_Maps.Map; Overrides : Config_Override_Vectors.Vector := []) return Virtual_String
+     (Schemas             : Config_Schema_Maps.Map;
+      Overrides           : Config_Override_Vectors.Vector := [];
+      Board_Documentation : access function (Key : Virtual_String) return Virtual_String := null)
+      return Virtual_String
    is
       use type Ada.Tags.Tag;
 
@@ -764,13 +767,24 @@ package body Prunt.Config is
          end loop;
       end Validate_Presentation_Conditions;
 
-      function Outer_Generate (Property : Config_Property_Parameters'Class) return JSON_Value;
+      function Outer_Generate (Property : Config_Property_Parameters'Class; Key : Virtual_String) return JSON_Value;
+      --  Key is the documentation key of Property (see Get_Schema_String).
 
-      function Outer_Generate (Property : Config_Property_Parameters'Class) return JSON_Value is
+      function Outer_Generate (Property : Config_Property_Parameters'Class; Key : Virtual_String) return JSON_Value is
          Result : constant JSON_Value := Create_Object;
       begin
          Result.Set_Field ("Description", Property.Description);
          Result.Set_Field ("Experimental", Property.Experimental);
+
+         if Board_Documentation /= null then
+            declare
+               Documentation : constant Virtual_String := Board_Documentation (Key);
+            begin
+               if not Documentation.Is_Empty then
+                  Result.Set_Field ("Board_Documentation", Documentation);
+               end if;
+            end;
+         end if;
 
          if not Property.Category.Id.Is_Empty then
             declare
@@ -860,7 +874,8 @@ package body Prunt.Config is
             Result.Set_Field ("Children", Create_Object);
             for C in Config_Property_Parameters_Sequence (Property).Children.Iterate loop
                Result.Get ("Children").Set_Field
-                 (Config_Property_Maps.Key (C), Outer_Generate (Config_Property_Maps.Element (C)));
+                 (Config_Property_Maps.Key (C),
+                  Outer_Generate (Config_Property_Maps.Element (C), Key & "$" & Config_Property_Maps.Key (C)));
             end loop;
          elsif Property in Config_Property_Parameters_Variant then
             Result.Set_Field ("Kind", "Variant");
@@ -868,7 +883,9 @@ package body Prunt.Config is
             Result.Set_Field ("Children", Create_Object);
             for C in Config_Property_Parameters_Variant (Property).Children.Iterate loop
                Result.Get ("Children").Set_Field
-                 (Config_Property_Maps.Key (C), Outer_Generate (Config_Property_Maps.Element (C)));
+                 (Config_Property_Maps.Key (C),
+                  Outer_Generate
+                    (Config_Property_Maps.Element (C), Key & "$Children$" & Config_Property_Maps.Key (C)));
             end loop;
          else
             raise Constraint_Error with "Unhandled property type (" & Property'Tag'Image & ").";
@@ -896,7 +913,10 @@ package body Prunt.Config is
 
             for P in Schema_Ver.Top_Level_Items.Iterate loop
                Module_Result.Get ("Config").Set_Field
-                 (Config_Property_Maps.Key (P), Outer_Generate (Config_Property_Maps.Element (P)));
+                 (Config_Property_Maps.Key (P),
+                  Outer_Generate
+                    (Config_Property_Maps.Element (P),
+                     Config_Schema_Maps.Key (M) & "$" & Config_Property_Maps.Key (P)));
             end loop;
 
             Result.Get ("Config").Set_Field (Config_Schema_Maps.Key (M), Module_Result);
@@ -2109,9 +2129,21 @@ package body Prunt.Config is
            Write_Scopes     => []);
    end Get_Data;
 
-   function Get_Schema_String (This : Config_File) return Virtual_String is
+   function Get_Schema_String
+     (This                : Config_File;
+      Board_Documentation : access function (Key : Virtual_String) return Virtual_String := null)
+      return Virtual_String is
    begin
-      return This.Internal.Get.Get_Schemas;
+      if Board_Documentation = null then
+         return This.Internal.Get.Get_Schemas;
+      end if;
+
+      --  Generated outside the protected object so that Board_Documentation never runs inside a protected action.
+      declare
+         State : constant Snapshot_State := This.Internal.Get.Get_Snapshot;
+      begin
+         return Generate_Schemas_String (State.Schemas, State.Overrides, Board_Documentation);
+      end;
    end Get_Schema_String;
 
    function Get_Data_String (This : Config_File) return Virtual_String is

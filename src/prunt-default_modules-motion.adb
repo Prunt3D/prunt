@@ -1270,6 +1270,7 @@ package body Prunt.Default_Modules.Motion is
          F       : Gcode_Optional_Float;
          Rapid   : Boolean)
       is
+         Treat_As_Rapid             : constant Boolean := Rapid and then not Config.Motion_Gcode.Replace_G0_With_G1;
          Physical_Position          : Position := Planner.Get_Last_Position;
          Logical_Position           : constant Position :=
            Logical_Position_From_Physical (Physical_Position, Planned_State.G92_Offset, Planned_State.Current_Z_Hop);
@@ -1336,7 +1337,7 @@ package body Prunt.Default_Modules.Motion is
             if Command_Feedrate <= 0.0 * mm / min then
                raise Gcode_Bad_Inputs_Error with "F feedrate must be greater than zero.";
             end if;
-            Persistent_Feedrate_Change := not Rapid and then Command_Feedrate /= Planned_State.Feedrate;
+            Persistent_Feedrate_Change := not Treat_As_Rapid and then Command_Feedrate /= Planned_State.Feedrate;
          end if;
 
          declare
@@ -1495,7 +1496,7 @@ package body Prunt.Default_Modules.Motion is
             Physical_Position,
             Target_Physical,
             Velocity'
-              (if Rapid and then not F.Present
+              (if Treat_As_Rapid and then not F.Present
                then Velocity'Last
                else Command_Feedrate * Planned_State.Feedrate_Scale));
          --  Physical_Position is now Target_Physical in the coordinates after any E reset.
@@ -2005,6 +2006,9 @@ package body Prunt.Default_Modules.Motion is
          --  G61 restores E logically without moving the extruder, so E is saved as the logical position. Saving the
          --  physical E would lose the G92 offset, which is nonzero after G92 E, flow scaling or volumetric moves.
          Saved (E_Axis) := Saved (E_Axis) + Planned_State.G92_Offset (E_Axis);
+         --  The Z hop belongs to the retraction state rather than the position, so it is left out of the saved Z. G61
+         --  adds the hop active when it runs, which keeps G11 lowering Z to the saved height.
+         Saved (Z_Axis) := Saved (Z_Axis) - Planned_State.Current_Z_Hop;
          Queue_Stored_Position_Update
            (Planner,
             (Kind           => Save_Stored_Position,
@@ -2050,6 +2054,9 @@ package body Prunt.Default_Modules.Motion is
            Logical_Position_From_Physical (Physical_Position, Planned_State.G92_Offset, Planned_State.Current_Z_Hop);
          Target_Physical   : Position;
          Restore_Feedrate  : Velocity := Planned_State.Feedrate * Planned_State.Feedrate_Scale;
+         Restores_Z        : Boolean := False;
+         Restored_Z        : Length := 0.0 * mm;
+         --  The restored Z without the Z hop, where G11 lowers it to.
 
          procedure Restore_Axis (Axis : Axis_Name; Arg : Gcode_Optional_Float_Or_No_Value);
 
@@ -2060,8 +2067,14 @@ package body Prunt.Default_Modules.Motion is
                else 0.0 * mm);
          begin
             if Axis = E_Axis then
+               --  The E G92 offset is set once the move is queued, so a rejected restore leaves it alone.
                Logical_Position (E_Axis) := Planned_Stored_Positions (Slot).Pos (E_Axis) + Offset;
-               Planned_State.G92_Offset (E_Axis) := Logical_Position (E_Axis) - Physical_Position (E_Axis);
+            elsif Axis = Z_Axis then
+               --  The saved Z leaves out the Z hop. An axis that is not restored keeps its current position, which
+               --  already includes the hop.
+               Restores_Z := True;
+               Restored_Z := Planned_Stored_Positions (Slot).Pos (Axis) + Offset;
+               Target_Physical (Axis) := Restored_Z + Planned_State.Current_Z_Hop;
             else
                Target_Physical (Axis) := Planned_Stored_Positions (Slot).Pos (Axis) + Offset;
             end if;
@@ -2100,9 +2113,15 @@ package body Prunt.Default_Modules.Motion is
             Restore_Axis (E_Axis, (Kind => Gcode_No_Value_Present));
          end if;
 
-         Target_Physical (Z_Axis) := Target_Physical (Z_Axis) + Planned_State.Current_Z_Hop;
-         --  Offsets can move a restored axis outside the workspace.
+         --  Offsets and the Z hop can move a restored axis outside the workspace.
          Validate_Corner_If_Moved (Physical_Position, Target_Physical, Planner.Get_Last_Kinematic_Parameters);
+         --  G11 lowers a restored Z by the hop, so it must be inside the workspace without the hop as well, or G11
+         --  could not finish the restore.
+         if Restores_Z and then Planned_State.Current_Z_Hop /= 0.0 * mm and then Target_Physical /= Physical_Position
+         then
+            Validate_Position
+              ([Target_Physical with delta Z_Axis => Restored_Z], Planner.Get_Last_Kinematic_Parameters);
+         end if;
          Planner.Validate_Extrusion (Target_Physical (E_Axis) - Physical_Position (E_Axis));
 
          Ensure_Can_Queue_Planned_State (Planner);

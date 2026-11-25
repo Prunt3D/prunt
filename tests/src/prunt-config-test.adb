@@ -1144,6 +1144,79 @@ package body Prunt.Config.Test is
       end;
    end Test_Get_Empty_Path;
 
+   procedure Test_Get_Schema_String_With_Board_Documentation (T : in out Trendy_Test.Operation'Class) is
+   begin
+      T.Register;
+
+      declare
+         Boolean_Property : constant Config_Property_Parameters_Boolean :=
+           (Category => <>, Experimental => False, Present_When => P, Description => "Plain", Default => False);
+         Schemas          : constant Config_Schema_Maps.Map :=
+           ["M" =>
+              Versioned_Config_Schema'
+                (Version             => 1,
+                 Module_Instance_Tag => <>,
+                 Top_Level_Items     =>
+                   ["s" =>
+                      Config_Property_Parameters_Sequence'
+                        (Category     => <>,
+                         Experimental => False,
+                         Present_When => P,
+                         Description  => "",
+                         Tabbed       => False,
+                         Children     => ["b" => Boolean_Property, "hidden" => Boolean_Property]),
+                    "v" =>
+                      Config_Property_Parameters_Variant'
+                        (Category     => <>,
+                         Experimental => False,
+                         Present_When => P,
+                         Description  => "",
+                         Default      => "A",
+                         Children     =>
+                           ["A" =>
+                              Config_Property_Parameters_Sequence'
+                                (Category     => <>,
+                                 Experimental => False,
+                                 Present_When => P,
+                                 Description  => "",
+                                 Tabbed       => False,
+                                 Children     => ["x" => Boolean_Property])])])];
+         Overrides        : constant Config_Override_Vectors.Vector :=
+           [Config_Override'
+              (Owner => "M", Path => Config_Data_Paths.Vector'(["s", "hidden"]), Value => Create (True))];
+         File             : constant Config_File := Create (Next_Test_Filename, Schemas, Overrides);
+         Requested        : Config_Data_Paths.Vector;
+
+         function Documentation (Key : Virtual_String) return Virtual_String is
+         begin
+            Requested.Append (Key);
+            return (if Key = "M$v" then "" else "Doc " & Key);
+         end Documentation;
+
+         Plain_JSON  : constant JSON_Value := Read (File.Get_Schema_String);
+         Schema_JSON : constant JSON_Value := Read (File.Get_Schema_String (Documentation'Access));
+         M           : constant JSON_Value := Schema_JSON.Get ("Config").Get ("M").Get ("Config");
+         A           : constant JSON_Value := M.Get ("v").Get ("Children").Get ("A");
+
+         use type Config_Data_Paths.Vector;
+      begin
+         T.Assert
+           (Requested = Config_Data_Paths.Vector'(["M$s", "M$s$b", "M$v", "M$v$Children$A", "M$v$Children$A$x"]));
+         T.Assert (M.Get ("s").Get ("Board_Documentation").Get = "Doc M$s");
+         T.Assert (M.Get ("s").Get ("Children").Get ("b").Get ("Board_Documentation").Get = "Doc M$s$b");
+         T.Assert (M.Get ("s").Get ("Children").Get ("b").Get ("Description").Get = "Plain");
+         T.Assert (not M.Get ("v").Has_Field ("Board_Documentation"));
+         T.Assert (A.Get ("Board_Documentation").Get = "Doc M$v$Children$A");
+         T.Assert (A.Get ("Children").Get ("x").Get ("Board_Documentation").Get = "Doc M$v$Children$A$x");
+
+         --  Without documentation the schema is the cached one, which has none.
+         T.Assert
+           (not Plain_JSON.Get ("Config").Get ("M").Get ("Config").Get ("s").Get ("Children").Get ("b").Has_Field
+                  ("Board_Documentation"));
+         T.Assert (File.Get_Schema_String = Generate_Schemas_String (Schemas, Overrides));
+      end;
+   end Test_Get_Schema_String_With_Board_Documentation;
+
    procedure Test_Get_Schemas_String (T : in out Trendy_Test.Operation'Class) is
    begin
       T.Register;
@@ -5267,6 +5340,7 @@ package body Prunt.Config.Test is
          Test_Get_Dynamically_Presented_Schema_String'Access,
          Test_Get_Empty_Path'Access,
          Test_Get_Schemas_String'Access,
+         Test_Get_Schema_String_With_Board_Documentation'Access,
          Test_Config_Category_Schema'Access,
          Test_Initialize_Corrupt_File'Access,
          Test_Initialize_Default_Migration'Access,

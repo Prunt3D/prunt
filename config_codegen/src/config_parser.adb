@@ -191,8 +191,10 @@ package body Config_Parser is
                Last_Was_LF := False;
             end if;
 
+            --  The description is only ever pasted into generated Ada string literals, where '"' is the only character
+            --  that needs escaping. '\' is an ordinary character in Ada.
             for C of Trimmed loop
-               if C in '"' | '\' then
+               if C = '"' then
                   Result.Append (To_Virtual_String ("" & C));
                end if;
                Result.Append (To_Virtual_String ("" & C));

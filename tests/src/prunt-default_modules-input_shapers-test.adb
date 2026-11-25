@@ -17,6 +17,8 @@
 --  SOFTWARE.
 --------------------------------------------------
 
+with Ada.Exceptions;
+with Ada.Strings.Fixed;
 with Prunt.JSON;
 with Prunt.Motion_Planner;
 with Prunt.Worker_Release_Test_Support;
@@ -219,9 +221,67 @@ package body Prunt.Default_Modules.Input_Shapers.Test is
       T.Assert (Saved.Input_Shaping (E_Axis).Kind = No_Shaper, "the override keeps its value");
    end Test_Runtime_Changes_With_Overrides;
 
+   procedure Test_Non_Object_Payloads_Are_Rejected (T : in out Trendy_Test.Operation'Class);
+
+   procedure Test_Non_Object_Payloads_Are_Rejected (T : in out Trendy_Test.Operation'Class) is
+      type Payload_Array is array (Positive range <>) of Virtual_String;
+
+      Device   : constant Module := (My_Modules.Module with null record);
+      Planner  : constant Shaper_Planner := (null record);
+      Absent   : constant Gcode_Optional_String := (Present => False);
+      Payloads : constant Payload_Array :=
+        ["[]", "[{""Kind"": ""No_Shaper""}]", "5", "0.02", "null", "true", """No_Shaper"""];
+      --  Read accepts each of these, but none is an object.
+   begin
+      T.Register;
+
+      declare
+         File : constant Config.Config_File :=
+           Config.Create (Next_Test_Filename, ["Input_Shapers" => Device.Config_Schema]);
+         Data : constant Config.Config_Data := File.Get_Data ("Input_Shapers");
+
+         function Create_Instance return My_Modules.Module_Instance_Parent'Class;
+
+         function Create_Instance return My_Modules.Module_Instance_Parent'Class is
+         begin
+            return Instance : Module_Instance do
+               Instance.Initialize (Config_Data_To_User_Config (Data), Data, [others => True]);
+            end return;
+         end Create_Instance;
+
+         Instance_Ref : My_Modules.Module_Instance_Shared_Pointers.Ref;
+      begin
+         Instance_Ref.Set (Create_Instance'Access);
+
+         for Payload of Payloads loop
+            for Axis in Axis_Name loop
+               declare
+                  Value : constant Gcode_Optional_String := (Present => True, Value => Payload);
+               begin
+                  Configure_Input_Shaping
+                    (Instance_Ref,
+                     Planner,
+                     "Prunt",
+                     (if Axis = X_Axis then Value else Absent),
+                     (if Axis = Y_Axis then Value else Absent),
+                     (if Axis = Z_Axis then Value else Absent),
+                     (if Axis = E_Axis then Value else Absent));
+                  T.Assert (False, "M493 should reject a non-object payload");
+               exception
+                  when Error : Gcode_Bad_Inputs_Error =>
+                     T.Assert
+                       (Ada.Strings.Fixed.Index (Ada.Exceptions.Exception_Message (Error), "must be an object") > 0,
+                        "the error says that the payload must be an object");
+               end;
+            end loop;
+         end loop;
+      end;
+   end Test_Non_Object_Payloads_Are_Rejected;
+
    function All_Tests return Trendy_Test.Test_Group
    is (Trendy_Test.Test_Group'
          [Test_Runtime_Kind_Change_Persists'Unrestricted_Access,
-          Test_Runtime_Changes_With_Overrides'Unrestricted_Access]);
+          Test_Runtime_Changes_With_Overrides'Unrestricted_Access,
+          Test_Non_Object_Payloads_Are_Rejected'Unrestricted_Access]);
 
 end Prunt.Default_Modules.Input_Shapers.Test;

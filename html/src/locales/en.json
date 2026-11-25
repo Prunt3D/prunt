@@ -213,6 +213,7 @@
   "ui.config.ratioNumerator": "{label}: numerator",
   "ui.config.ratioDenominator": "{label}: denominator",
   "ui.config.devMode": "Dev Mode",
+  "ui.config.boardDocumentationKey": "Board documentation key: {key}",
   "ui.config.showExperimental": "Show experimental options",
   "ui.config.experimental": "Experimental",
   "ui.config.experimentalOption": "{label} (Experimental)",

@@ -142,8 +142,15 @@ generic
    --  program.
 
    with function Get_Board_Specific_Documentation (Key : Virtual_String) return Virtual_String;
-   --  Get the board specific documentation HTML to be appended to the documentation for a given configuration option.
-   --  Keys can be displayed in the web interface by running the server with --enable-documentation-dev-mode=true.
+   --  Get board-specific documentation for a configuration option, or an empty string for none. The web interface
+   --  shows it after the option's description, untranslated, in the same markup as descriptions: one paragraph per
+   --  line, with inline **bold**, *emphasis*, `code`, [label](target) links and [alt text](image:extras/name.png)
+   --  images, where the image is served by Get_Extra_HTTP_Content. It is called for every option while the instance
+   --  elaborates.
+   --
+   --  Key is the option's module name followed by the option's path in that module's configuration, separated by
+   --  "$", for example "Fans$Fans$FAN_1" (see Config.Get_Schema_String). The Dev Mode toggle on the configuration
+   --  page shows each option's key.
 
    Update_Check : Update_Check_Details := (Method => None);
    --  Method to be used for update checking. When an update is available it will be displayed via the web interface.
@@ -180,8 +187,6 @@ package Prunt.Controller is
    pragma Extensions_Allowed (On);
    --  TODO: We need to repeat this here or we get errors, but it's unclear why. Does the pragma above the generic not
    --  carry through to the instantiation?
-
-   pragma Unreferenced (Get_Board_Specific_Documentation);
 
    pragma Assert (Executed_Command_Position_Ring_Capacity >= 2);
 
@@ -681,6 +686,14 @@ private
    Active_Config_File : constant Config.Config_File :=
      Config.Create (Config_Path, Active_Module_Config_Schemas, Config_Overrides);
 
+   function Board_Documentation (Key : Virtual_String) return Virtual_String
+   is (Get_Board_Specific_Documentation (Key));
+   --  GNAT rejects Get_Board_Specific_Documentation'Access because it is a formal subprogram.
+
+   Config_Schema_String : constant Virtual_String :=
+     Active_Config_File.Get_Schema_String (Board_Documentation'Access);
+   --  The configuration schema served to the web interface, with the board-specific documentation.
+
    Smart_Plug_Control : aliased Prunt.Smart_Plugs.Controller;
    Smart_Plug_Worker  : Prunt.Smart_Plugs.Worker (Smart_Plug_Control'Access);
 
@@ -994,7 +1007,7 @@ private
         Get_Extra_HTTP_Content      => Get_Extra_HTTP_Content,
         Release_Extra_HTTP_Content  => Release_Extra_HTTP_Content,
         Exception_Occurrence_Holder => Exception_Occurrence_Holder.all,
-        Config_Schema_String        => Active_Config_File.Get_Schema_String,
+        Config_Schema_String        => Config_Schema_String,
         Status_Schema_String        => My_Status_Data.JSON_Schema,
         Gcode_JSON_String           => Active_Module_Gcode_JSON_String,
         Get_Status_Values_String    => Get_Status_Values_String,

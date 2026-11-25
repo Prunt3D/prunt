@@ -17,6 +17,7 @@
 --  SOFTWARE.
 --------------------------------------------------
 
+with Ada.Containers.Indefinite_Holders;
 with Prunt.Module_Types; use Prunt.Module_Types;
 with Prunt.Motion_Planner;
 
@@ -139,5 +140,44 @@ package Prunt.Worker_Release_Test_Support is
       Extra_Data    : Extra_Block_Resetting_Data'Class := Extra_Block_Resetting_Data'(null record);
       Ignore_Bounds : Boolean := False)
    is null;
+
+   generic
+   package Flush_Recording is
+      --  Instantiate this where the module under test is instantiated. A holder declared any shallower fails the
+      --  accessibility check when it stores that module's events.
+
+      package Flushed_Events is new Ada.Containers.Indefinite_Holders (Extra_Block_Resetting_Data'Class);
+
+      type Recording_Planner is new Unused_Planner with record
+         Flushed : not null access Flushed_Events.Holder;
+      end record;
+      --  A planner that keeps the block-end event of the last flush.
+
+      overriding
+      procedure Flush
+        (This        : Recording_Planner;
+         Extra_Data  : Extra_Block_Resetting_Data'Class := Extra_Block_Resetting_Data'(null record);
+         Live_Scales : Boolean := True);
+   end Flush_Recording;
+
+   type Idle_Block_End is new Block_End_Context with null record;
+   --  The end of a block on a machine that is already idle. Log messages are dropped.
+
+   overriding
+   function Get_Last_Command_Index (This : Idle_Block_End) return Command_Index
+   is (0);
+   overriding
+   procedure Wait_For_Idle (This : Idle_Block_End) is null;
+   overriding
+   procedure Catch_Up_Planner_State (This : Idle_Block_End) is null;
+   overriding
+   procedure Prepare_Config_For_Save (This : Idle_Block_End) is null;
+   overriding
+   procedure Log (This : Idle_Block_End; Message : Virtual_String) is null;
+   overriding
+   procedure Log_If_Interactive (This : Idle_Block_End; Message : Virtual_String) is null;
+   overriding
+   function Cancellation_Is_Active (This : Idle_Block_End) return Boolean
+   is (False);
 
 end Prunt.Worker_Release_Test_Support;

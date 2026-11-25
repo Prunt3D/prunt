@@ -128,9 +128,10 @@ package body Prunt.Default_Modules.Tachometers is
       if This.Interval = 0.0 then
          Context.Log_If_Interactive ("Tachometer logging stopped.");
       else
+         --  Report the interval the updater uses, which caps longer ones.
          Context.Log_If_Interactive
            (+("Tachometer auto-reporting every "
-              & Trim (This.Interval'Image, Both)
+              & Trim (Duration'Image (Duration'Min (This.Interval, Longest_Auto_Report_Interval)), Both)
               & " seconds started; reports will appear in the log."));
       end if;
    end Process_After_Block;
@@ -186,7 +187,7 @@ package body Prunt.Default_Modules.Tachometers is
             Stop_Received := True;
          or
             accept Set_Auto_Report_Interval (Value : Duration) do
-               Current_Auto_Report_Interval := Value;
+               Current_Auto_Report_Interval := Duration'Min (Value, Longest_Auto_Report_Interval);
 
                if Current_Auto_Report_Interval > 0.0 then
                   Next_Auto_Report := Ada.Real_Time.Clock + Ada.Real_Time.To_Time_Span (Current_Auto_Report_Interval);
@@ -287,7 +288,6 @@ package body Prunt.Default_Modules.Tachometers is
       Planner  : Planner_Interface'Class;
       S        : Dimensionless)
    is
-      Interval : Duration;
    begin
       pragma Unreferenced (This);
 
@@ -300,19 +300,14 @@ package body Prunt.Default_Modules.Tachometers is
          raise Gcode_Bad_Inputs_Error with "Tachometer auto-report interval must be 0.1 or higher.";
       end if;
 
-      if S > Dimensionless (Duration'Last) then
+      --  Release builds do not range check the conversion below. Dimensionless (Duration'Last) rounds up to the
+      --  nearest Dimensionless above Duration'Last, hence >= rather than >.
+      if S >= Dimensionless (Duration'Last) then
          raise Gcode_Bad_Inputs_Error
            with "Tachometer auto-report interval must not be greater than " & Duration'Last'Image;
       end if;
 
-      begin
-         Interval := Duration (S);
-      exception
-         when Constraint_Error =>
-            raise Gcode_Bad_Inputs_Error with "Tachometer auto-report interval is out of range.";
-      end;
-
-      Planner.Flush (Tachometer_Auto_Report_Event'(Module_Instance_Ref => Self_Ref, Interval => Interval));
+      Planner.Flush (Tachometer_Auto_Report_Event'(Module_Instance_Ref => Self_Ref, Interval => Duration (S)));
    end Set_Tachometer_Auto_Report;
 
 end Prunt.Default_Modules.Tachometers;

@@ -30,10 +30,10 @@ package Prunt.Mockable.Directories is
    --  Delete the named file from the host filesystem.
 
    procedure Rename (Old_Name, New_Name : String) renames Ada.Directories.Rename;
+   --  Rename a host file from Old_Name to New_Name.
 
    function Size (Name : String) return Long_Long_Integer
    is (Long_Long_Integer (Ada.Directories.Size (Name)));
    --  Return the size of the named file in bytes.
-   --  Rename a host file from Old_Name to New_Name.
 
 end Prunt.Mockable.Directories;

@@ -891,7 +891,8 @@ private
       --  Slot to save the current position to. Bare `S` uses slot zero.
       )
    with Annotate => (Prunt_Config, Gcode_Command, "G60");
-   --  Save the current physical `XYZ` position and logical `E` position to a stored-position slot.
+   --  Save the current physical `XYZ` position and logical `E` position to a stored-position slot. The saved `Z`
+   --  leaves out any active firmware retraction Z hop, so it is the height that `G11` would lower the nozzle to.
 
    procedure Delete_Stored_Position
      (This     : Module_Instance;
@@ -951,7 +952,8 @@ private
    --  Restore a saved position. `XYZ` move to the saved physical position, so `G92` offsets set after `G60` do not
    --  change where they return to. `E` is set to the saved logical position without moving the extruder, so a
    --  following absolute `E` move continues from the `E` coordinate at `G60`. If no axes are specified, all axes are
-   --  restored. If axes are specified, only those axes are restored.
+   --  restored. If axes are specified, only those axes are restored and the others do not move. A restored `Z` has the
+   --  firmware retraction Z hop active at `G61` added to it, so a following `G11` lowers the nozzle to the saved `Z`.
 
    procedure Absolute_Positioning
      (This     : Module_Instance;
@@ -1173,6 +1175,8 @@ private
          E       : Gcode_Optional_Float;
          F       : Gcode_Optional_Float;
          Rapid   : Boolean);
+      --  Rapid is True for G0, which moves at the maximum feedrate if F is not given and does not store F, unless
+      --  Replace_G0_With_G1 is set. The move is then a G1.
 
       procedure Execute_Jog
         (Planner : Planner_Interface'Class; Axis : Axis_Name; Distance : Length; Feedrate : Velocity);

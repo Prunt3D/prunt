@@ -19,6 +19,8 @@
 
 package body Prunt.Default_Modules.Thermistors.Test is
 
+   package Recording is new Prunt.Worker_Release_Test_Support.Flush_Recording;
+
    procedure Test_Reporter_Release (T : in out Trendy_Test.Operation'Class) is
       use Prunt.Worker_Release_Test_Support;
 
@@ -87,7 +89,97 @@ package body Prunt.Default_Modules.Thermistors.Test is
       Temperature_Reads.Reset (Mode => Succeed);
    end Test_Reporter_Release;
 
+   procedure Test_Long_Auto_Report_Interval (T : in out Trendy_Test.Operation'Class) is
+      use Prunt.Worker_Release_Test_Support;
+
+      Device   : constant Module := (My_Modules.Module with null record);
+      Status   : constant Status_Manager.Status_Data_Collection :=
+        Status_Manager.Build_Collection (["Thermistors" => Device.Status_Schema]);
+      Settings : User_Config;
+      Flushed  : aliased Recording.Flushed_Events.Holder;
+      Planner  : constant Recording.Recording_Planner := (Flushed => Flushed'Unchecked_Access);
+      Context  : constant Idle_Block_End := (null record);
+
+      function Create_Instance return My_Modules.Module_Instance_Parent'Class;
+
+      function Create_Instance return My_Modules.Module_Instance_Parent'Class is
+      begin
+         return Instance : Module_Instance do
+            Instance.Initialize (Settings, Status.Get_Emitter ("Thermistors"));
+         end return;
+      end Create_Instance;
+   begin
+      T.Register;
+      Settings.Thermistors :=
+        [others =>
+           (Minimum_Temperature => 0.0 * celsius,
+            Maximum_Temperature => 300.0 * celsius,
+            Sensor_Model        => (Kind => Generic_3950, others => <>))];
+      Temperature_Reads.Reset (Mode => Succeed);
+
+      declare
+         Instance_Ref : My_Modules.Module_Instance_Shared_Pointers.Ref;
+
+         procedure Dispatch (Line : Virtual_String);
+         --  Dispatch an M155 line to the instance, keeping the event it flushes.
+
+         procedure Dispatch (Line : Virtual_String) is
+            Args   : Gcode_Arguments.Arguments := Gcode_Arguments.Parse_Arguments (Line);
+            Number : constant Gcode_Arguments.Argument_Integer := Args.Consume_Integer ('M');
+         begin
+            Flushed.Clear;
+            Gcode_Dispatch
+              (Module_Instance (Instance_Ref.Get.Element.all), Instance_Ref, Args, Planner, ('M', Number));
+            Gcode_Arguments.Validate_All_Consumed (Args);
+         end Dispatch;
+
+         procedure Check_Accepted (Line : Virtual_String; Low, High : Duration);
+         --  Check that Line queues an interval in Low .. High and that the running reporter takes it.
+
+         procedure Check_Accepted (Line : Virtual_String; Low, High : Duration) is
+         begin
+            Dispatch (Line);
+            T.Assert
+              (not Flushed.Is_Empty
+               and then Flushed.Element in Temperature_Auto_Report_Event
+               and then Temperature_Auto_Report_Event (Flushed.Element).Interval in Low .. High,
+               "M155 must queue the requested interval");
+            --  The reporter schedules from the clock, which is well past zero, so this raises if the deadline
+            --  overflows Ada.Real_Time.Time.
+            Flushed.Element.Process_After_Block (Context);
+         end Check_Accepted;
+
+         procedure Check_Rejected (Line : Virtual_String);
+         --  Check that Line is rejected before anything is queued.
+
+         procedure Check_Rejected (Line : Virtual_String) is
+         begin
+            begin
+               Dispatch (Line);
+               T.Fail ("M155 must reject an interval that Duration cannot hold");
+            exception
+               when Gcode_Bad_Inputs_Error =>
+                  null;
+            end;
+            T.Assert (Flushed.Is_Empty, "a rejected M155 must not queue an interval change");
+         end Check_Rejected;
+      begin
+         Instance_Ref.Set (Create_Instance'Access);
+         Module_Instance (Instance_Ref.Get.Element.all).Start (Instance_Ref.Weak, Planner);
+
+         Check_Accepted ("M155 S9223372036", 9_223_372_036.0, 9_223_372_036.0);
+         --  The largest Dimensionless below Duration'Last.
+         Check_Accepted ("M155 S9223372036.854774", Duration'Last - 0.000_01, Duration'Last);
+         --  Dimensionless (Duration'Last), which rounds up past Duration'Last.
+         Check_Rejected ("M155 S9223372036.854776");
+         Check_Rejected ("M155 S1000000000000");
+         --  The reporter must still be running after the long intervals.
+         Check_Accepted ("M155 S0", 0.0, 0.0);
+      end;
+   end Test_Long_Auto_Report_Interval;
+
    function All_Tests return Trendy_Test.Test_Group
-   is (Trendy_Test.Test_Group'[1 => Test_Reporter_Release'Unrestricted_Access]);
+   is (Trendy_Test.Test_Group'
+         [Test_Reporter_Release'Unrestricted_Access, Test_Long_Auto_Report_Interval'Unrestricted_Access]);
 
 end Prunt.Default_Modules.Thermistors.Test;

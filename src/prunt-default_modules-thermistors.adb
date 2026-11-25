@@ -253,8 +253,9 @@ package body Prunt.Default_Modules.Thermistors is
                      then
                         Report_Config_Error
                           (My_Config_Paths.Root.Thermistors (T).Sensor_Model.Path,
-                           "The Steinhart-Hart model must be monotonic and produce resistance between 1.0E-100 and "
-                           & "1.0E100 ohm throughout the configured temperature range.");
+                           "The Steinhart-Hart model must be monotonic, between its turning points if B and C have "
+                           & "opposite signs, and produce resistance between 1.0E-100 and 1.0E100 ohm throughout the "
+                           & "configured temperature range.");
                      elsif Params.Kind = Prunt.Thermistors.Callendar_Van_Dusen_Kind
                        and then not Prunt.Thermistors.Callendar_Van_Dusen_Model_Is_Valid (Params)
                      then
@@ -311,9 +312,10 @@ package body Prunt.Default_Modules.Thermistors is
       if This.Interval = 0.0 then
          Context.Log_If_Interactive ("Temperature logging stopped.");
       else
+         --  Report the interval the reporter uses, which caps longer ones.
          Context.Log_If_Interactive
            (+("Temperature auto-reporting every "
-              & Trim (This.Interval'Image, Both)
+              & Trim (Duration'Image (Duration'Min (This.Interval, Longest_Auto_Report_Interval)), Both)
               & " seconds started; reports will appear in the log."));
       end if;
    end Process_After_Block;
@@ -346,7 +348,7 @@ package body Prunt.Default_Modules.Thermistors is
             Stop_Received := True;
          or
             accept Set_Auto_Report_Interval (Value : Duration) do
-               Current_Auto_Report_Interval := Value;
+               Current_Auto_Report_Interval := Duration'Min (Value, Longest_Auto_Report_Interval);
 
                if Current_Auto_Report_Interval > 0.0 then
                   Next_Auto_Report := Ada.Real_Time.Clock + Ada.Real_Time.To_Time_Span (Current_Auto_Report_Interval);
@@ -470,7 +472,6 @@ package body Prunt.Default_Modules.Thermistors is
    procedure Set_Temperature_Auto_Report
      (Self_Ref : My_Modules.Module_Instance_Shared_Pointers.Ref; Planner : Planner_Interface'Class; S : Dimensionless)
    is
-      Interval : Duration;
    begin
       if S = 0.0 then
          Planner.Flush (Temperature_Auto_Report_Event'(Module_Instance_Ref => Self_Ref, Interval => 0.0));
@@ -481,19 +482,14 @@ package body Prunt.Default_Modules.Thermistors is
          raise Gcode_Bad_Inputs_Error with "Temperature auto-report interval must be 0.1 or higher.";
       end if;
 
-      if S > Dimensionless (Duration'Last) then
+      --  Release builds do not range check the conversion below. Dimensionless (Duration'Last) rounds up to the
+      --  nearest Dimensionless above Duration'Last, hence >= rather than >.
+      if S >= Dimensionless (Duration'Last) then
          raise Gcode_Bad_Inputs_Error
            with "Temperature auto-report interval must not be greater than " & Duration'Last'Image;
       end if;
 
-      begin
-         Interval := Duration (S);
-      exception
-         when Constraint_Error =>
-            raise Gcode_Bad_Inputs_Error with "Temperature auto-report interval is out of range.";
-      end;
-
-      Planner.Flush (Temperature_Auto_Report_Event'(Module_Instance_Ref => Self_Ref, Interval => Interval));
+      Planner.Flush (Temperature_Auto_Report_Event'(Module_Instance_Ref => Self_Ref, Interval => Duration (S)));
    end Set_Temperature_Auto_Report;
 
 end Prunt.Default_Modules.Thermistors;

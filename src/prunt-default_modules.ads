@@ -68,4 +68,10 @@ private
    --  Set Abandoned_Worker and raise Hardware_Communication_Error saying that Worker did not stop. Release then fails
    --  through the usual cleanup-failure path.
 
+   Longest_Auto_Report_Interval : constant Duration := 1.0E9;
+   --  About 32 years. Ada.Real_Time.Time is only as wide as Duration on the native runtime, so the clock plus an
+   --  interval near Duration'Last overflows once the machine has been up for about a second. Auto-report workers
+   --  schedule longer intervals with this instead, which cannot elapse in practice and keeps every deadline far
+   --  inside Ada.Real_Time.Time.
+
 end Prunt.Default_Modules;

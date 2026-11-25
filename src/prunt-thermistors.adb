@@ -26,38 +26,59 @@ package body Prunt.Thermistors is
       return Params.SH_A + Ln_R * (Params.SH_B + Params.SH_C * Ln_R**2);
    end Steinhart_Hart_Value;
 
-   function Steinhart_Hart_Is_Increasing (Params : Thermistor_Parameters) return Boolean is
-      Derivative_At_Zero : constant Dimensionless := Params.SH_B;
-      Derivative_At_Edge : constant Dimensionless := Params.SH_B + 3.0 * Params.SH_C * Maximum_Abs_Ln_R**2;
-   begin
-      return
-        Derivative_At_Zero >= 0.0
-        and then Derivative_At_Edge >= 0.0
-        and then (Derivative_At_Zero > 0.0 or else Derivative_At_Edge > 0.0);
-   end Steinhart_Hart_Is_Increasing;
+   function Covering_Steinhart_Hart_Branch (Params : Thermistor_Parameters) return Steinhart_Hart_Branch is
+      B : constant Dimensionless := Params.SH_B;
+      C : constant Dimensionless := Params.SH_C;
 
-   function Steinhart_Hart_Is_Decreasing (Params : Thermistor_Parameters) return Boolean is
-      Derivative_At_Zero : constant Dimensionless := Params.SH_B;
-      Derivative_At_Edge : constant Dimensionless := Params.SH_B + 3.0 * Params.SH_C * Maximum_Abs_Ln_R**2;
-   begin
-      return
-        Derivative_At_Zero <= 0.0
-        and then Derivative_At_Edge <= 0.0
-        and then (Derivative_At_Zero < 0.0 or else Derivative_At_Edge < 0.0);
-   end Steinhart_Hart_Is_Decreasing;
+      Lowest_Inv_T  : constant Dimensionless := 1.0 / ((Params.Maximum_Temperature - Absolute_Zero) / celsius);
+      Highest_Inv_T : constant Dimensionless := 1.0 / ((Params.Minimum_Temperature - Absolute_Zero) / celsius);
 
-   function Temperature_Is_In_Steinhart_Hart_Range (Params : Thermistor_Parameters; Temp : Temperature) return Boolean
-   is
-      Inv_T       : constant Dimensionless := 1.0 / ((Temp - Absolute_Zero) / celsius);
-      Lower_Value : constant Dimensionless := Steinhart_Hart_Value (Params, Minimum_Ln_R);
-      Upper_Value : constant Dimensionless := Steinhart_Hart_Value (Params, Maximum_Ln_R);
+      function Branch_If_Covering (Low, High : Dimensionless; Increasing : Boolean) return Steinhart_Hart_Branch;
+      --  Return the branch Low .. High if it produces every configured temperature, given that the model is strictly
+      --  monotonic on it in the sense given by Increasing.
+
+      function Branch_If_Covering (Low, High : Dimensionless; Increasing : Boolean) return Steinhart_Hart_Branch is
+         Low_Value  : constant Dimensionless := Steinhart_Hart_Value (Params, Low);
+         High_Value : constant Dimensionless := Steinhart_Hart_Value (Params, High);
+         Covers     : constant Boolean :=
+           (if Increasing
+            then Low_Value <= Lowest_Inv_T and then Highest_Inv_T <= High_Value
+            else Low_Value >= Highest_Inv_T and then Lowest_Inv_T >= High_Value);
+      begin
+         if Covers then
+            return (Exists => True, Increasing => Increasing, Low => Low, High => High);
+         else
+            return (others => <>);
+         end if;
+      end Branch_If_Covering;
    begin
-      if Steinhart_Hart_Is_Increasing (Params) then
-         return Inv_T >= Lower_Value and then Inv_T <= Upper_Value;
-      else
-         return Inv_T <= Lower_Value and then Inv_T >= Upper_Value;
+      --  The derivative of the model with respect to ln(R) is B + 3 * C * ln(R) ** 2. Unless B and C have opposite
+      --  signs it keeps one sign everywhere, and otherwise it changes sign only at
+      --  ln(R) = ±(abs B / (3 * abs C)) ** 0.5.
+      if B = 0.0 and then C = 0.0 then
+         return (others => <>);
+      elsif (B >= 0.0 and then C >= 0.0)
+        or else (B <= 0.0 and then C <= 0.0)
+        or else abs B >= 3.0 * abs C * Maximum_Abs_Ln_R**2
+      then
+         --  The derivative has one sign over all supported resistances and is zero only at isolated points.
+         return Branch_If_Covering (Minimum_Ln_R, Maximum_Ln_R, B > 0.0 or else (B = 0.0 and then C > 0.0));
       end if;
-   end Temperature_Is_In_Steinhart_Hart_Range;
+
+      --  B and C have opposite signs and the derivative changes sign at ±Turning_Point, inside the supported range.
+      --  Dividing cannot overflow since the previous condition bounds abs B / (3 * abs C) by Maximum_Abs_Ln_R ** 2.
+      --  Only the interval between the turning points is used. The intervals outside them run the other way, so
+      --  falling back to one when the configured temperatures leave the middle one would reverse the curve.
+      declare
+         Turning_Point : constant Dimensionless := Math.Sqrt (abs B / (3.0 * abs C));
+      begin
+         return
+           Branch_If_Covering
+             (Dimensionless'Max (Minimum_Ln_R, -Turning_Point),
+              Dimensionless'Min (Maximum_Ln_R, Turning_Point),
+              Increasing => B > 0.0);
+      end;
+   end Covering_Steinhart_Hart_Branch;
 
    function Steinhart_Hart_Model_Is_Valid (Params : Thermistor_Parameters) return Boolean is
    begin
@@ -68,9 +89,7 @@ package body Prunt.Thermistors is
         and then abs Params.SH_A <= Coefficient_Limit
         and then abs Params.SH_B <= Coefficient_Limit
         and then abs Params.SH_C <= Coefficient_Limit
-        and then (Steinhart_Hart_Is_Increasing (Params) or else Steinhart_Hart_Is_Decreasing (Params))
-        and then Temperature_Is_In_Steinhart_Hart_Range (Params, Params.Minimum_Temperature)
-        and then Temperature_Is_In_Steinhart_Hart_Range (Params, Params.Maximum_Temperature);
+        and then Covering_Steinhart_Hart_Branch (Params).Exists;
    end Steinhart_Hart_Model_Is_Valid;
 
    function Callendar_Van_Dusen_Value (Params : Thermistor_Parameters; Temp : Temperature) return Resistance is
@@ -133,12 +152,15 @@ package body Prunt.Thermistors is
             --
             declare
                Inv_T      : constant Dimensionless := 1.0 / ((Temp - Absolute_Zero) / celsius);
-               Increasing : constant Boolean := Steinhart_Hart_Is_Increasing (Params);
-               Low        : Dimensionless := Minimum_Ln_R;
-               High       : Dimensionless := Maximum_Ln_R;
+               Branch     : constant Steinhart_Hart_Branch := Covering_Steinhart_Hart_Branch (Params);
+               Increasing : constant Boolean := Branch.Increasing;
+               Low        : Dimensionless := Branch.Low;
+               High       : Dimensionless := Branch.High;
             begin
-               --  Validation guarantees one root in this interval. Bisection avoids dividing by either coefficient
-               --  and remains stable when B or C is zero or very small.
+               --  Validation guarantees that the model is strictly monotonic on this branch and produces every
+               --  configured temperature there, so the branch holds one root, and every configured temperature
+               --  takes its root from the same branch. Bisection avoids dividing by either coefficient and remains
+               --  stable when B or C is zero or very small.
                for I in 1 .. Dimensioned_Float'Machine_Mantissa + 8 loop
                   declare
                      Mid       : constant Dimensionless := Low + (High - Low) / 2.0;

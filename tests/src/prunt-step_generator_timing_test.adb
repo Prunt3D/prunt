@@ -19,6 +19,7 @@
 
 with Ada.Synchronous_Task_Control;
 with System.Multiprocessors;
+with Prunt.Input_Shapers.Shapers;
 with Prunt.Motion_Planner.Planner;
 with Prunt.Step_Generator;
 
@@ -620,6 +621,293 @@ package body Prunt.Step_Generator_Timing_Test is
             raise;
       end;
    end Test_Sub_Tick_Segments;
+
+   procedure Check_Dwell_Ending_On_A_Tick (T : in out Trendy_Test.Operation'Class; Shaped, Then_Move : Boolean) is
+      --  With Then_Move, a move follows the dwell in the same block, so the dwell ends on a tick inside the block.
+   begin
+      declare
+         type Motor_Name is (X_Motor);
+         type Motor_Position is array (Motor_Name) of Dimensionless;
+         type Motor_Position_Map is array (Axis_Name, Motor_Name) of Curvature;
+         type Motor_Delta_Limits is array (Motor_Name) of Dimensionless;
+
+         Tick      : constant Time := 0.000_05 * s;
+         --  The simulator's tick. A stationary G4 S0.00005 there is one tick of dwell with no motion, so the clock's
+         --  first step from zero lands exactly on the block's end.
+         Feedrate  : constant Velocity := 10.0 * mm / s;
+         Start_Pos : constant Position := [others => 0.0 * mm];
+         Move_End  : constant Position := [X_Axis => 1.0 * mm, others => 0.0 * mm];
+
+         package Planner is new
+           Motion_Planner.Planner
+             (Motor_Name                        => Motor_Name,
+              Motor_Position_Map                => Motor_Position_Map,
+              Motor_Delta_Limits                => Motor_Delta_Limits,
+              Maximum_Deltas_Per_Command        => [others => 1.0],
+              Flush_Resetting_Data_Type         => Boolean,
+              Flush_Resetting_Data_Type_Default => False,
+              Corner_Extra_Data_Type            => Boolean,
+              Home_Move_Minimum_Coast_Time      => 0.005 * s,
+              Home_Move_Maximum_Tail_Time       => 1.0 * s,
+              Interpolation_Time                => Tick,
+              Max_Corners                       => 10,
+              Max_Corners_Extra_Data_Count      => 10,
+              Max_Corners_Extra_Data_Storage    => 1_024,
+              Input_Queue_Length                => 10,
+              Allow_Blended_Entry               => Block_Allows_Blended_Entry);
+
+         package Pause_Planner is new
+           Motion_Planner.Planner
+             (Motor_Name                        => Motor_Name,
+              Motor_Position_Map                => Motor_Position_Map,
+              Motor_Delta_Limits                => Motor_Delta_Limits,
+              Maximum_Deltas_Per_Command        => [others => 1.0],
+              Flush_Resetting_Data_Type         => Boolean,
+              Flush_Resetting_Data_Type_Default => False,
+              Corner_Extra_Data_Type            => Boolean,
+              Home_Move_Minimum_Coast_Time      => 0.005 * s,
+              Home_Move_Maximum_Tail_Time       => 1.0 * s,
+              Interpolation_Time                => Tick,
+              Max_Corners                       => 10,
+              Max_Corners_Extra_Data_Count      => 10,
+              Max_Corners_Extra_Data_Storage    => 1_024,
+              Input_Queue_Length                => 10,
+              Allow_Blended_Entry               => Block_Allows_Blended_Entry);
+
+         Commands   : Natural := 0;
+         Safe_Stops : Natural := 0;
+         Last_Safe  : Boolean := False;
+         Moved      : Boolean := False;
+         Standstill : Natural := 0;
+         --  Commands at Start_Pos before the first one elsewhere.
+         Finish_Pos : Position := [others => 0.0 * mm];
+         Timed_Out  : Boolean := False;
+
+         Commands_At_Finish   : Natural := 0;
+         Safe_Stops_At_Finish : Natural := 0;
+         Last_Safe_At_Finish  : Boolean := False;
+         --  The counts when Finish_Block runs, so that a command queued after it does not count towards the block.
+
+         protected Completion is
+            procedure Finish;
+            entry Wait;
+         private
+            Done : Boolean := False;
+         end Completion;
+
+         protected body Completion is
+            procedure Finish is
+            begin
+               Done := True;
+            end Finish;
+
+            entry Wait when Done is
+            begin
+               null;
+            end Wait;
+         end Completion;
+
+         function Affects_Axis (Transform : Boolean; Motor : Motor_Name; Axis : Axis_Name) return Boolean is
+            pragma Unreferenced (Transform, Motor);
+         begin
+            return Axis = X_Axis;
+         end Affects_Axis;
+
+         function To_Motor (Pos : Position; Transform : Boolean) return Motor_Position is
+            pragma Unreferenced (Transform);
+         begin
+            return [X_Motor => Pos (X_Axis) / mm];
+         end To_Motor;
+
+         procedure Enqueue_Command
+           (Pos             : Position;
+            Motor_Pos       : Motor_Position;
+            Index           : Command_Index;
+            Safe_Stop_After : Boolean;
+            Vel_Ratio       : Dimensionless)
+         is
+            pragma Unreferenced (Motor_Pos, Index, Vel_Ratio);
+         begin
+            Commands := @ + 1;
+            if Pos /= Start_Pos then
+               Moved := True;
+            elsif not Moved then
+               Standstill := @ + 1;
+            end if;
+            Last_Safe := Safe_Stop_After;
+            if Safe_Stop_After then
+               Safe_Stops := @ + 1;
+            end if;
+         end Enqueue_Command;
+
+         function Extrusion_Is_Allowed return Boolean
+         is (True);
+
+         function Is_Pause_Plan_Done (Data : Boolean) return Boolean
+         is (Data);
+
+         function Live_Scales (Data : Boolean with Unreferenced) return Boolean is (True);
+
+         function Pin_Motor (Data, Transform : Boolean; Motor : Motor_Name) return Boolean is
+            pragma Unreferenced (Data, Transform, Motor);
+         begin
+            return False;
+         end Pin_Motor;
+
+         procedure Finish_Block (Data : Boolean; Pos : Position; Motor_Pos : Motor_Position; Index : Command_Index) is
+            pragma Unreferenced (Data, Motor_Pos, Index);
+         begin
+            Finish_Pos := Pos;
+            Commands_At_Finish := Commands;
+            Safe_Stops_At_Finish := Safe_Stops;
+            Last_Safe_At_Finish := Last_Safe;
+            Completion.Finish;
+         end Finish_Block;
+
+         procedure Finish_Pause_Block
+           (Data : Boolean; Pos : Position; Motor_Pos : Motor_Position; Index : Command_Index)
+         is null;
+         procedure Handle_Pause (Pos : Position; Index : Command_Index) is null;
+         procedure Handle_Resume (Pos : Position; Index : Command_Index) is null;
+         procedure Setup_Loop_Move (Data : Boolean) is null;
+         procedure Start_Block (Data : Boolean; Index : Command_Index) is null;
+         procedure Start_Corner (Index : Command_Index; Data : Boolean) is null;
+         procedure Wait_Until_Idle (Index : Command_Index) is null;
+
+         package Stepgen is new
+           Step_Generator
+             (Planner                      => Planner,
+              Pause_Planner                => Pause_Planner,
+              Motor_Name                   => Motor_Name,
+              Motor_Position               => Motor_Position,
+              Kinematic_Transform          => Boolean,
+              Setup_Loop_Move              => Setup_Loop_Move,
+              Pin_Motor_To_Block_Start     => Pin_Motor,
+              Block_Uses_Live_Scales       => Live_Scales,
+              Transform_To_Motor_Position  => To_Motor,
+              Transform_Motor_Affects_Axis => Affects_Axis,
+              Motor_Delta_Limits           => Motor_Delta_Limits,
+              Maximum_Deltas_Per_Command   => [others => 1.0],
+              Start_Planner_Block          => Start_Block,
+              Start_Pause_Planner_Block    => Start_Block,
+              Enqueue_Command              => Enqueue_Command,
+              Extrusion_Is_Allowed         => Extrusion_Is_Allowed,
+              Start_Corner                 => Start_Corner,
+              Start_Pause_Corner           => Start_Corner,
+              Finish_Planner_Block         => Finish_Block,
+              Finish_Pause_Planner_Block   => Finish_Pause_Block,
+              Is_Pause_Plan_Done           => Is_Pause_Plan_Done,
+              Handle_Pause                 => Handle_Pause,
+              Handle_Resume                => Handle_Resume,
+              Wait_Until_Idle              => Wait_Until_Idle,
+              Interpolation_Time           => Tick,
+              Runner_CPU                   => System.Multiprocessors.Not_A_Specific_CPU);
+
+         Shapers   : constant Input_Shapers.Axial_Shaper_Parameters :=
+           [X_Axis =>
+              (if Shaped
+               then
+                 (Kind                         => Input_Shapers.Zero_Vibration,
+                  Zero_Vibration_Frequency     => 50.0 * hertz,
+                  Zero_Vibration_Damping_Ratio => 0.1,
+                  Zero_Vibration_Deriviatives  => 1)
+               else (Kind => Input_Shapers.No_Shaper)),
+            others => (Kind => Input_Shapers.No_Shaper)];
+         Params    : constant Motion_Planner.Kinematic_Parameters :=
+           (Tangential_Velocity_Max  => Feedrate,
+            Axial_Velocity_Maxes     => [others => Feedrate],
+            Axial_Acceleration_Maxes => [others => 100.0 * mm / s**2],
+            Axial_Jerk_Maxes         => [others => 10_000.0 * mm / s**3],
+            Axial_Snap_Maxes         => [others => 1.0E7 * mm / s**4],
+            Axial_Crackle_Maxes      => [others => 1.0E11 * mm / s**5],
+            Axial_Shapers            => Shapers,
+            others                   => <>);
+         Motor_Map : constant Motor_Position_Map :=
+           [for Axis in Axis_Name => [X_Motor => (if Axis = X_Axis then 1.0 / mm else 0.0 / mm)]];
+
+         Extra_End_Steps   : constant Input_Shapers.Cycle_Count :=
+           Input_Shapers.Shapers.Extra_End_Steps_Required (Input_Shapers.Shapers.Create (Shapers, Tick, Start_Pos));
+         Expected_Commands : constant Natural := 2 + Natural (Input_Shapers.Cycle_Count'Max (0, Extra_End_Steps));
+         --  One command at the dwell's start, then the stopped endpoint one tick later followed by the shaper drain.
+
+         Runners_Stopped : Boolean := False;
+
+         procedure Stop_Runners is
+         begin
+            if Runners_Stopped then
+               return;
+            end if;
+            Runners_Stopped := True;
+            Stepgen.Reset;
+            Planner.Reset;
+            Pause_Planner.Reset;
+            abort Stepgen.Runner, Planner.Runner, Pause_Planner.Runner;
+         end Stop_Runners;
+      begin
+         Planner.Runner.Setup (Params, Motor_Map);
+         Pause_Planner.Runner.Setup (Params, Motor_Map);
+         --  The dwell module's corner: the current position again, with the requested dwell after it.
+         Planner.Enqueue_Move (Start_Pos, Feedrate, Dwell_After => Tick, Ignore_Bounds => True);
+         if Then_Move then
+            Planner.Enqueue_Move (Move_End, Feedrate, Ignore_Bounds => True);
+         end if;
+         Planner.Enqueue_Flush (False);
+         Stepgen.Runner.Setup (False, Start_Pos, True);
+         select
+            Completion.Wait;
+         or
+            delay 30.0;
+            Timed_Out := True;
+         end select;
+         Stop_Runners;
+
+         T.Assert (not Timed_Out, "Timed out executing the dwell; commands=" & Commands'Image);
+         if Then_Move then
+            T.Assert (Finish_Pos = Move_End, "The block ends at the move's end; finish=" & Finish_Pos'Image);
+            --  The command at the dwell's end is the move's first, at the move's start. Without advancing the clock
+            --  past a command at a segment's end, the move would queue that instant again: a tick standing still.
+            T.Assert
+              (Standstill = 2,
+               "The dwell's start and its end are each queued once before the move; standstill commands="
+               & Standstill'Image);
+         else
+            T.Assert (Finish_Pos = Start_Pos, "The dwell block ends where it started; finish=" & Finish_Pos'Image);
+            T.Assert (not Moved, "A stationary dwell never commands another position");
+            T.Assert
+              (Commands_At_Finish = Expected_Commands,
+               "The dwell's start, its stopped endpoint and the shaper drain are queued before Finish_Block; commands="
+               & Commands_At_Finish'Image
+               & ", expected="
+               & Expected_Commands'Image);
+         end if;
+         T.Assert
+           (Last_Safe_At_Finish and then Safe_Stops_At_Finish = 1,
+            "The block's last command is its only safe stop before Finish_Block; safe stops="
+            & Safe_Stops_At_Finish'Image);
+      exception
+         when others =>
+            Stop_Runners;
+            raise;
+      end;
+   end Check_Dwell_Ending_On_A_Tick;
+
+   procedure Test_Dwell_Ending_On_A_Tick (T : in out Trendy_Test.Operation'Class) is
+   begin
+      T.Register;
+      Check_Dwell_Ending_On_A_Tick (T, Shaped => False, Then_Move => False);
+   end Test_Dwell_Ending_On_A_Tick;
+
+   procedure Test_Shaped_Dwell_Ending_On_A_Tick (T : in out Trendy_Test.Operation'Class) is
+   begin
+      T.Register;
+      Check_Dwell_Ending_On_A_Tick (T, Shaped => True, Then_Move => False);
+   end Test_Shaped_Dwell_Ending_On_A_Tick;
+
+   procedure Test_Dwell_Ending_On_A_Tick_Before_A_Move (T : in out Trendy_Test.Operation'Class) is
+   begin
+      T.Register;
+      Check_Dwell_Ending_On_A_Tick (T, Shaped => False, Then_Move => True);
+   end Test_Dwell_Ending_On_A_Tick_Before_A_Move;
 
    procedure Test_Pause_Waits_For_Pinned_Block (T : in out Trendy_Test.Operation'Class) is
    begin
@@ -1506,6 +1794,9 @@ package body Prunt.Step_Generator_Timing_Test is
 
    function All_Tests return Trendy_Test.Test_Group
    is ([Test_Sub_Tick_Segments'Access,
+        Test_Dwell_Ending_On_A_Tick'Access,
+        Test_Shaped_Dwell_Ending_On_A_Tick'Access,
+        Test_Dwell_Ending_On_A_Tick_Before_A_Move'Access,
         Test_Pause_During_Resume_Slew'Access,
         Test_Reset_During_Resume_Slew'Access,
         Test_Pause_Waits_For_Pinned_Block'Access,

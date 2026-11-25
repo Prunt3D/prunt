@@ -231,6 +231,11 @@ package body Prunt.Default_Modules.Input_Shapers is
 
       Payload := JSON_Result.Value;
 
+      --  Read accepts any JSON value, but the object accessors below require an object.
+      if Payload.Kind /= JSON.JSON_Object_Type then
+         raise Gcode_Bad_Inputs_Error with "JSON must be an object.";
+      end if;
+
       if not Payload.Has_Field ("Kind") then
          raise Gcode_Bad_Inputs_Error with "Kind field is missing from JSON.";
       end if;

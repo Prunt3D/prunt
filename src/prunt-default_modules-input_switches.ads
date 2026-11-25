@@ -98,7 +98,11 @@ private
    with Annotate => (Prunt_Config, User_Config);
 
    type User_Config_Input_Switch_Array is array (Input_Switch_Name) of User_Config_Input_Switch
-   with Annotate => (Prunt_Config, Tabbed), Annotate => (Prunt_Config, User_Config);
+   with
+     Annotate => (Prunt_Config, Tabbed),
+     Annotate => (Prunt_Config, Present_When, "Input_Switch_Hardware (Index_?).Visible_To_User"),
+     Annotate => (Prunt_Config, User_Config);
+   --  Switches hidden from the user have no configuration and keep the default, disabled, settings.
 
    type User_Config is record
       Switches : User_Config_Input_Switch_Array := [others => <>] with

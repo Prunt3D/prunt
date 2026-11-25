@@ -129,6 +129,7 @@ package Prunt.Config is
       --  Path (array of strings, ending in "Selected" for a variant controller), and Values (array of strings). The
       --  property is presented only when the value at Path in the configuration of module Owner is one of Values.
       --  Values is empty when an override fixes the controller to a value which is not one of the condition's values.
+      --  Board_Documentation (string) is included only as described for Get_Schema_String.
       Description  : Virtual_String;
       Category     : Config_Category;
       Experimental : Boolean := False;
@@ -424,8 +425,17 @@ package Prunt.Config is
    --  The returned Config_Data object provides access to the live configuration for the specified module. Changes
    --  made via this object are local to the live configuration until Save is called.
 
-   function Get_Schema_String (This : Config_File) return Virtual_String;
+   function Get_Schema_String
+     (This                : Config_File;
+      Board_Documentation : access function (Key : Virtual_String) return Virtual_String := null)
+      return Virtual_String;
    --  Returns the JSON string representation of the configuration schema.
+   --
+   --  When Board_Documentation is not null the schema is generated again, and each property for which it returns a
+   --  nonempty string includes that string as Board_Documentation. Key is the property's module name followed by the
+   --  property's path in that module's configuration, separated by "$": a variant's options are below its Children
+   --  field, as in the configuration format, so "Fans$Fans$FAN_1" is the fan FAN_1 in the Fans module and
+   --  "Fans$Fans$FAN_1$Control_Method$Kind$Children$Always_On" is one of that fan's control methods.
 
    function Get_Data_String (This : Config_File) return Virtual_String;
    --  Returns the JSON string representation of the stored configuration.
@@ -518,9 +528,13 @@ private
    --  Build a module configuration object populated with every default in Schema.
 
    function Generate_Schemas_String
-     (Schemas : Config_Schema_Maps.Map; Overrides : Config_Override_Vectors.Vector := []) return Virtual_String;
+     (Schemas             : Config_Schema_Maps.Map;
+      Overrides           : Config_Override_Vectors.Vector := [];
+      Board_Documentation : access function (Key : Virtual_String) return Virtual_String := null)
+      return Virtual_String;
    --  Serialize Schemas, without the fields hidden by Overrides (see Prune_Overrides_From_Schemas), in the JSON format
-   --  consumed by the configuration user interface. Overrides must already have passed Validate_Overrides.
+   --  consumed by the configuration user interface. Overrides must already have passed Validate_Overrides. See
+   --  Get_Schema_String for Board_Documentation.
    --
    --  Presentation conditions are validated against the complete Schemas. A condition whose controller is hidden by
    --  an override is resolved against the value which the overrides fix for that controller: the property has no

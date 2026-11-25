@@ -427,6 +427,11 @@ type FieldRenderOptions = {
     redundantTitleContext?: string | null;
 };
 
+// The key Get_Board_Specific_Documentation receives for the option at path ['Config', module, 'Config', ...].
+function boardDocumentationKey(path: string[]): string {
+    return [path[1], ...path.slice(3)].join('$');
+}
+
 function getOnlyChildName(schema: any): string | null {
     if (!schema?.Children) return null;
     const childNames = Object.keys(schema.Children);
@@ -460,9 +465,12 @@ function createField(
     fieldDiv.className = 'form-group';
     fieldDiv.dataset.path = JSON.stringify(path);
     let hasContent = false;
-    if (schema.Kind !== 'Sequence') {
+    const boardDocumentation = typeof schema.Board_Documentation === 'string' ? schema.Board_Documentation : '';
+    // Search finds settings rather than the groups of them, except a group that has documentation from the board.
+    if (schema.Kind !== 'Sequence' || boardDocumentation) {
         fieldDiv.dataset.searchLabel = translateConfigLabel(path, name || path[path.length - 1]);
-        fieldDiv.dataset.searchDescription = translateConfigDescription(path, schema.Description || '');
+        const searchDescription = [translateConfigDescription(path, schema.Description || ''), boardDocumentation];
+        fieldDiv.dataset.searchDescription = searchDescription.filter(Boolean).join(' ');
         fieldDiv.dataset.searchBreadcrumb = configBreadcrumb(path);
     }
 
@@ -487,11 +495,20 @@ function createField(
         hasContent = true;
     }
 
+    // Supplied by the board rather than Prunt, so it has no translation.
+    if (renderDescription(fieldDiv, boardDocumentation)) hasContent = true;
+
     if (devMode && path && path.length > 0) {
         const pathDesc = document.createElement('p');
         pathDesc.className = 'description dev-mode-path';
         pathDesc.innerText = JSON.stringify(path).replace(/,/g, ', ');
         fieldDiv.appendChild(pathDesc);
+        const keyDesc = document.createElement('p');
+        keyDesc.className = 'description dev-mode-path';
+        keyDesc.innerText = t('ui.config.boardDocumentationKey', 'Board documentation key: {key}', {
+            key: boardDocumentationKey(path)
+        });
+        fieldDiv.appendChild(keyDesc);
         hasContent = true;
     }
 

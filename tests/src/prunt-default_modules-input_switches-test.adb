@@ -84,7 +84,58 @@ package body Prunt.Default_Modules.Input_Switches.Test is
       State_Reads.Reset (Mode => Succeed);
    end Test_Updater_Release;
 
+   procedure Test_Hidden_Switches (T : in out Trendy_Test.Operation'Class) is
+      Schemas   : constant Config.Config_Schema_Maps.Map := ["Input Switches" => Device.Config_Schema];
+      Schema    : constant Config.Config_Property_Maps.Map := Build_Schema;
+      Tabs      : constant Config.Config_Property_Parameters_Sequence :=
+        Config.Config_Property_Parameters_Sequence (Schema ("Switches"));
+      File_Name : constant String := Next_Test_Filename;
+
+      function Visible (Switch : Input_Switch_Name) return Boolean
+      is (Input_Switch_Hardware (Switch).Visible_To_User);
+
+      function Saved_Config return User_Config;
+      --  Reopen the configuration file and read it back, as a restart does.
+
+      function Saved_Config return User_Config is
+         File : constant Config.Config_File := Config.Create (File_Name, Schemas);
+      begin
+         return Config_Data_To_User_Config (File.Get_Data ("Input Switches"));
+      end Saved_Config;
+   begin
+      T.Register (Parallelize => False);
+
+      for S in Input_Switch_Name loop
+         T.Assert
+           (Tabs.Children.Contains (+S'Image) = Visible (S),
+            "Exactly the switches visible to the user have a configuration tab: " & S'Image);
+      end loop;
+
+      --  Settings for a hidden switch, such as a stale live configuration, are not saved.
+      declare
+         File : constant Config.Config_File := Config.Create (File_Name, Schemas);
+         Data : Config.Config_Data := File.Get_Data ("Input Switches");
+      begin
+         User_Config_To_Config_Data (Data, (Switches => [others => (Enabled => True, Kind => Normally_Closed)]));
+         Config.Save (Data);
+      end;
+
+      declare
+         Loaded : constant User_Config := Saved_Config;
+      begin
+         for S in Input_Switch_Name loop
+            T.Assert
+              (Loaded.Switches (S).Enabled = Visible (S),
+               "Saving enables a visible switch and leaves a hidden one disabled: " & S'Image);
+         end loop;
+      end;
+   end Test_Hidden_Switches;
+
    function All_Tests return Trendy_Test.Test_Group
-   is (Trendy_Test.Test_Group'[1 => Test_Updater_Release'Unrestricted_Access]);
+   is (Trendy_Test.Test_Group'
+         [Test_Updater_Release'Unrestricted_Access, Test_Hidden_Switches'Unrestricted_Access]);
+
+   function Visibility_Tests return Trendy_Test.Test_Group
+   is (Trendy_Test.Test_Group'[1 => Test_Hidden_Switches'Unrestricted_Access]);
 
 end Prunt.Default_Modules.Input_Switches.Test;

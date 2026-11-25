@@ -480,6 +480,13 @@ procedure Tests is
        (Input_Switch_Hardware =>
           [others => (Visible_To_User => True, Get_State => Get_Fault_Injected_Switch_State'Unrestricted_Access)]);
    package Input_Switches_Module_Test is new Fault_Injected_Input_Switches.Test (Input_Switch_Reads);
+   package Hidden_Input_Switches is new
+     Machine_Idle_Timeout_Test_Default_Modules.Input_Switches
+       (Input_Switch_Hardware => [others => (Visible_To_User => False, Get_State => null)]);
+   --  Hardware whose only switch is hidden from the user, such as a TMC DIAG0 input.
+   Hidden_Input_Switch_Reads : Prunt.Worker_Release_Test_Support.Read_Fault;
+   --  Unused: only the visibility tests, which read no switch states, run for Hidden_Input_Switches.
+   package Hidden_Input_Switches_Test is new Hidden_Input_Switches.Test (Hidden_Input_Switch_Reads);
    package Homing_Module is new
      Machine_Idle_Timeout_Test_Default_Modules.Homing
        (Config_Saving_Module   => Machine_Idle_Timeout_Test_Config_Saving,
@@ -591,6 +598,7 @@ begin
    Trendy_Test.Register (Thermistors_Module_Test.All_Tests);
    Trendy_Test.Register (Tachometers_Module_Test.All_Tests);
    Trendy_Test.Register (Input_Switches_Module_Test.All_Tests);
+   Trendy_Test.Register (Hidden_Input_Switches_Test.Visibility_Tests);
    Trendy_Test.Register (Homing_Test.All_Tests);
    Trendy_Test.Register (No_Input_Switch_Homing_Test.All_Tests);
    Trendy_Test.Register (Prunt.Wizards.Test.All_Tests);

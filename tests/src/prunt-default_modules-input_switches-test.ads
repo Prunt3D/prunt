@@ -28,4 +28,8 @@ package Prunt.Default_Modules.Input_Switches.Test is
    function All_Tests return Trendy_Test.Test_Group;
    --  Return input switch module tests.
 
+   function Visibility_Tests return Trendy_Test.Test_Group;
+   --  Return the tests of which switches the configuration presents. They read no switch states, so they also suit
+   --  hardware whose switches are all hidden.
+
 end Prunt.Default_Modules.Input_Switches.Test;

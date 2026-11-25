@@ -51,8 +51,13 @@ package Prunt.Thermistors is
 
    function Steinhart_Hart_Model_Is_Valid (Params : Thermistor_Parameters) return Boolean
    with Pre => Params.Kind = Steinhart_Hart_Kind;
-   --  Return whether the model is single-valued and produces a supported resistance throughout its configured
-   --  temperature interval.
+   --  Return whether an interval of supported resistances, on which the model is strictly monotonic, produces every
+   --  temperature in the configured interval. Temperature_To_Resistance gives resistances in that interval.
+   --
+   --  When B and C have opposite signs the model turns back at ln(R) = ±(-B / (3 * C)) ** 0.5, so a temperature may
+   --  have up to three resistances. The interval is then the one between the turning points, since there the B term
+   --  dominates as it does for a real thermistor. The intervals outside them run the other way, and are never used:
+   --  otherwise changing only the configured temperatures could reverse the curve.
 
    function Callendar_Van_Dusen_Model_Is_Valid (Params : Thermistor_Parameters) return Boolean
    with Pre => Params.Kind = Callendar_Van_Dusen_Kind;
@@ -82,18 +87,23 @@ private
    function Steinhart_Hart_Value (Params : Thermistor_Parameters; Ln_R : Dimensionless) return Dimensionless
    with Pre => Params.Kind = Steinhart_Hart_Kind;
 
-   function Steinhart_Hart_Is_Increasing (Params : Thermistor_Parameters) return Boolean
-   with Pre => Params.Kind = Steinhart_Hart_Kind;
+   type Steinhart_Hart_Branch is record
+      Exists     : Boolean := False;
+      Increasing : Boolean := False;
+      Low        : Dimensionless := 0.0;
+      High       : Dimensionless := 0.0;
+   end record;
+   --  An interval Low .. High of ln(R) on which the Steinhart-Hart model is strictly monotonic, increasing if
+   --  Increasing is set.
 
-   function Steinhart_Hart_Is_Decreasing (Params : Thermistor_Parameters) return Boolean
-   with Pre => Params.Kind = Steinhart_Hart_Kind;
-
-   function Temperature_Is_In_Steinhart_Hart_Range (Params : Thermistor_Parameters; Temp : Temperature) return Boolean
+   function Covering_Steinhart_Hart_Branch (Params : Thermistor_Parameters) return Steinhart_Hart_Branch
    with
      Pre =>
        Params.Kind = Steinhart_Hart_Kind
-       and then Temp > Absolute_Zero
-       and then (Steinhart_Hart_Is_Increasing (Params) or else Steinhart_Hart_Is_Decreasing (Params));
+       and then Params.Minimum_Temperature > Absolute_Zero
+       and then Params.Maximum_Temperature > Params.Minimum_Temperature;
+   --  Return the interval described for Steinhart_Hart_Model_Is_Valid, with Exists set, or a result with Exists clear
+   --  if there is none.
 
    function Callendar_Van_Dusen_Value (Params : Thermistor_Parameters; Temp : Temperature) return Resistance
    with Pre => Params.Kind = Callendar_Van_Dusen_Kind;

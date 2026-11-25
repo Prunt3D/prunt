@@ -77,4 +77,15 @@ package body Prunt.Worker_Release_Test_Support is
       end select;
    end Read_Seen;
 
+   package body Flush_Recording is
+      overriding
+      procedure Flush
+        (This        : Recording_Planner;
+         Extra_Data  : Extra_Block_Resetting_Data'Class := Extra_Block_Resetting_Data'(null record);
+         Live_Scales : Boolean := True) is
+      begin
+         This.Flushed.Replace_Element (Extra_Data);
+      end Flush;
+   end Flush_Recording;
+
 end Prunt.Worker_Release_Test_Support;

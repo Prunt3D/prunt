@@ -17,15 +17,12 @@
 --  SOFTWARE.
 --------------------------------------------------
 
-with Ada.Numerics.Generic_Elementary_Functions;
 with System.Assertions;
 with Trendy_Test; use Trendy_Test;
 
 package body Prunt.Thermistors.Test is
 
    pragma Extensions_Allowed (On);
-
-   package Math is new Ada.Numerics.Generic_Elementary_Functions (Dimensioned_Float);
 
    procedure Test_Thermistor (T : in out Trendy_Test.Operation'Class) is
       Minimum_Test_Temperature : constant Integer := (if Params.Kind = Callendar_Van_Dusen_Kind then -200 else -250);
@@ -70,9 +67,12 @@ package body Prunt.Thermistors.Test is
    begin
       for I in 1 .. 100 loop
          Body_Val       : constant Dimensionless :=
-           Params.SH_A + Params.SH_B * Math.Log (R_Guess) + Params.SH_C * Math.Log (R_Guess)**3 - 1.0 / Temp_K;
+           Params.SH_A
+           + Params.SH_B * Dimensioned_Float_Math.Log (R_Guess)
+           + Params.SH_C * Dimensioned_Float_Math.Log (R_Guess)**3
+           - 1.0 / Temp_K;
          Derivative_Val : constant Dimensionless :=
-           (Params.SH_B + 3.0 * Params.SH_C * Math.Log (R_Guess)**2) / R_Guess;
+           (Params.SH_B + 3.0 * Params.SH_C * Dimensioned_Float_Math.Log (R_Guess)**2) / R_Guess;
 
          R_Guess := Dimensionless'Max (1.0E-9, R_Guess - Body_Val / Derivative_Val);
       end loop;
@@ -317,13 +317,46 @@ package body Prunt.Thermistors.Test is
          Minimum_Temperature => 20.0 * celsius,
          Maximum_Temperature => 30.0 * celsius);
 
-      Non_Monotonic : constant Thermistor_Parameters :=
+      --  The model turns back at ln(R) = ±1, where 1/T = Inv_T ± 2.0E-4. Between the turning points it decreases and
+      --  covers 24 to 26 °C, with 1 ohm at 25 °C. Outside them it increases.
+      Middle_Branch : constant Thermistor_Parameters :=
         (Kind                => Steinhart_Hart_Kind,
          SH_A                => Inv_T,
          SH_B                => -3.0E-4,
          SH_C                => 1.0E-4,
          Minimum_Temperature => 24.0 * celsius,
          Maximum_Temperature => 26.0 * celsius);
+
+      --  As Middle_Branch, but no branch covers 0 to 50 °C.
+      Non_Monotonic : constant Thermistor_Parameters :=
+        (Middle_Branch with delta Minimum_Temperature => 0.0 * celsius, Maximum_Temperature => 50.0 * celsius);
+
+      --  The model turns back at ln(R) = ±(1.0E-12 / 1.5E-6) ** 0.5, which is below 0.001, so only the branch above
+      --  the turning points covers 20 to 30 °C. That branch runs the other way from the middle one, so it is not used.
+      Upper_Outer_Branch : constant Thermistor_Parameters :=
+        (Kind                => Steinhart_Hart_Kind,
+         SH_A                => Inv_T + 1.0E-12 * Expected_X - 5.0E-7 * Expected_X**3,
+         SH_B                => -1.0E-12,
+         SH_C                => 5.0E-7,
+         Minimum_Temperature => 20.0 * celsius,
+         Maximum_Temperature => 30.0 * celsius);
+
+      --  Upper_Outer_Branch reflected about ln(R) = 0, so only the branch below the turning points covers 20 to 30 °C.
+      Lower_Outer_Branch : constant Thermistor_Parameters :=
+        (Upper_Outer_Branch with delta SH_B => 1.0E-12, SH_C => -5.0E-7);
+
+      --  A fit with C negative whose middle branch covers 20 to 300 °C, with about 147 kohm at 25 °C, but turns back
+      --  at about 16.4 °C. From 0 °C only the branch below the turning points covers the range, and it would give
+      --  about 8.5E-13 ohm at 25 °C, with resistance rising with temperature.
+      Negative_C_Fit           : constant Thermistor_Parameters :=
+        (Kind                => Steinhart_Hart_Kind,
+         SH_A                => 2.0E-4,
+         SH_B                => 3.5E-4,
+         SH_C                => -6.0E-7,
+         Minimum_Temperature => 20.0 * celsius,
+         Maximum_Temperature => 300.0 * celsius);
+      Negative_C_Fit_From_Zero : constant Thermistor_Parameters :=
+        (Negative_C_Fit with delta Minimum_Temperature => 0.0 * celsius);
 
       Out_Of_Range : constant Thermistor_Parameters :=
         (Kind                => Steinhart_Hart_Kind,
@@ -341,7 +374,7 @@ package body Prunt.Thermistors.Test is
          Minimum_Temperature => Absolute_Zero,
          Maximum_Temperature => 0.0 * celsius);
 
-      Expected_Resistance : constant Resistance := Math.Exp (Expected_X) * ohm;
+      Expected_Resistance : constant Resistance := Dimensioned_Float_Math.Exp (Expected_X) * ohm;
    begin
       T.Register;
 
@@ -362,10 +395,56 @@ package body Prunt.Thermistors.Test is
       T.Assert
         (abs (Temperature_To_Resistance (Decreasing, Temp) - Expected_Resistance) < Expected_Resistance * 1.0E-12);
       T.Assert (not Steinhart_Hart_Model_Is_Valid (Degenerate));
+      T.Assert (Steinhart_Hart_Model_Is_Valid (Middle_Branch));
+      T.Assert (abs (Temperature_To_Resistance (Middle_Branch, Temp) - 1.0 * ohm) < 1.0E-12 * ohm);
+      T.Assert (not Steinhart_Hart_Model_Is_Valid (Upper_Outer_Branch), "the branch above the turns must be unused");
+      T.Assert (not Steinhart_Hart_Model_Is_Valid (Lower_Outer_Branch), "the branch below the turns must be unused");
+      T.Assert (Steinhart_Hart_Model_Is_Valid (Negative_C_Fit));
+      T.Assert
+        (Temperature_To_Resistance (Negative_C_Fit, Temp) > 1.4E5 * ohm
+         and then Temperature_To_Resistance (Negative_C_Fit, Temp) < 1.5E5 * ohm,
+         "a fit with C negative must take resistances from the middle branch");
+      T.Assert
+        (not Steinhart_Hart_Model_Is_Valid (Negative_C_Fit_From_Zero),
+         "changing only the configured temperatures must not move the curve to a branch that runs the other way");
       T.Assert (not Steinhart_Hart_Model_Is_Valid (Non_Monotonic));
       T.Assert (not Steinhart_Hart_Model_Is_Valid (Out_Of_Range));
       T.Assert (not Steinhart_Hart_Model_Is_Valid (At_Absolute_Zero));
    end Test_Steinhart_Hart_Custom_Validation;
+
+   procedure Test_Steinhart_Hart_Negative_C (T : in out Trendy_Test.Operation'Class) is
+      --  A three-point fit of a Beta 3950 100k sensor with 2% error on the 280 °C point. The model turns back at
+      --  ln(R) = ±74.6, far outside the resistances it gives between 0 and 300 °C, so it is monotonic there.
+      Params : constant Thermistor_Parameters :=
+        (Kind                => Steinhart_Hart_Kind,
+         SH_A                => 4.1354E-4,
+         SH_B                => 2.5745E-4,
+         SH_C                => -1.5438E-8,
+         Minimum_Temperature => 0.0 * celsius,
+         Maximum_Temperature => 300.0 * celsius);
+
+      Previous_Resistance : Resistance := Maximum_Supported_Resistance;
+   begin
+      T.Register;
+
+      T.Assert (Steinhart_Hart_Model_Is_Valid (Params));
+
+      for I in 0 .. 300 loop
+         Temp       : constant Temperature := Dimensionless (I) * celsius;
+         Inv_T      : constant Dimensionless := 1.0 / ((Temp - Absolute_Zero) / celsius);
+         Calculated : constant Resistance := Temperature_To_Resistance (Params, Temp);
+         Ln_R       : constant Dimensionless := Dimensioned_Float_Math.Log (Calculated / ohm);
+
+         T.Assert
+           (Ln_R > 0.0 and then Ln_R < 20.0,
+            "Resistance at" & Dimensionless'Image (Temp / celsius) & " degC is on the wrong branch.");
+         T.Assert (abs (Steinhart_Hart_Value (Params, Ln_R) - Inv_T) < Inv_T * 1.0E-12);
+         T.Assert (Calculated < Previous_Resistance);
+         Previous_Resistance := Calculated;
+      end loop;
+
+      T.Assert (abs (Temperature_To_Resistance (Params, 25.0 * celsius) - 100_000.0 * ohm) < 100.0 * ohm);
+   end Test_Steinhart_Hart_Negative_C;
 
    function All_Tests return Trendy_Test.Test_Group is
    begin
@@ -382,6 +461,7 @@ package body Prunt.Thermistors.Test is
          Test_PT_1000_PT_392'Access,
          Test_Callendar_Van_Dusen_Custom_Validation'Access,
          Test_Steinhart_Hart_Custom_Validation'Access,
+         Test_Steinhart_Hart_Negative_C'Access,
          Test_Disabled'Access];
    end All_Tests;
 

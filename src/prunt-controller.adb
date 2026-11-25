@@ -3389,7 +3389,7 @@ package body Prunt.Controller is
 
    function Get_Config_Schema_String return Virtual_String is
    begin
-      return Active_Config_File.Get_Schema_String;
+      return Config_Schema_String;
    end Get_Config_Schema_String;
 
    procedure Reset_Live_Config_To_Stored is

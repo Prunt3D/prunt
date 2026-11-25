@@ -37,8 +37,10 @@ package body Prunt.Default_Modules.Motion.Test is
    procedure Test_Near_Tolerance_Arc_Bounds (T : in out Trendy_Test.Operation'Class);
    procedure Test_Park_Position_Keeps_Unhomed_Axes (T : in out Trendy_Test.Operation'Class);
    procedure Test_Pause_Park_Moves_Ready_Groups (T : in out Trendy_Test.Operation'Class);
+   procedure Test_Replace_G0_With_G1 (T : in out Trendy_Test.Operation'Class);
    procedure Test_Retract_Checks_Homing (T : in out Trendy_Test.Operation'Class);
    procedure Test_Saved_Position_Restores_Logical_E (T : in out Trendy_Test.Operation'Class);
+   procedure Test_Saved_Position_Z_Hop (T : in out Trendy_Test.Operation'Class);
    procedure Test_Volumetric_Arcs_And_Guards (T : in out Trendy_Test.Operation'Class);
    procedure Test_Volumetric_Inch_Units_And_Retract (T : in out Trendy_Test.Operation'Class);
    procedure Test_Volumetric_Linear_Moves (T : in out Trendy_Test.Operation'Class);
@@ -994,6 +996,43 @@ package body Prunt.Default_Modules.Motion.Test is
       T.Assert (Data.Count = 0, "a park that moves nothing must queue no corners");
    end Test_Pause_Park_Moves_Ready_Groups;
 
+   procedure Test_Replace_G0_With_G1 (T : in out Trendy_Test.Operation'Class) is
+      Device   : constant Module := (My_Modules.Module with null record);
+      Status   : constant Status_Manager.Status_Data_Collection :=
+        Status_Manager.Build_Collection (["Motion" => Device.Status_Schema]);
+      Settings : User_Config;
+      Data     : aliased Mock_Planner_Data;
+      Planner  : constant Mock_Planner := (Data => Data'Unchecked_Access);
+      Instance : My_Modules.Module_Instance_Shared_Pointers.Ref;
+
+      function Last_Feedrate_Is (Feedrate : Velocity) return Boolean;
+
+      function Last_Feedrate_Is (Feedrate : Velocity) return Boolean
+      is (abs (Data.Feedrate - Feedrate) < 1.0E-10 * mm / s);
+   begin
+      T.Register;
+      Instance := Create_Instance (Settings, Status.Get_Emitter ("Motion"));
+      Dispatch_Command (Instance, Planner, "G1 X1 F600");
+      Dispatch_Command (Instance, Planner, "G0 X2");
+      T.Assert (Data.Feedrate = Velocity'Last, "by default, G0 without F moves at the maximum feedrate");
+      Dispatch_Command (Instance, Planner, "G0 X3 F1200");
+      T.Assert (Last_Feedrate_Is (20.0 * mm / s), "G0 with F moves at that feedrate");
+      Dispatch_Command (Instance, Planner, "G1 X4");
+      T.Assert (Last_Feedrate_Is (10.0 * mm / s), "by default, G0 does not store F");
+
+      Settings.Motion_Gcode.Replace_G0_With_G1 := True;
+      Data := (others => <>);
+      Instance := Create_Instance (Settings, Status.Get_Emitter ("Motion"));
+      Dispatch_Command (Instance, Planner, "G1 X1 F600");
+      Dispatch_Command (Instance, Planner, "G0 X2");
+      T.Assert (Last_Feedrate_Is (10.0 * mm / s), "a replaced G0 without F moves at the stored feedrate");
+      Dispatch_Command (Instance, Planner, "G0 X3 F1200");
+      T.Assert (Last_Feedrate_Is (20.0 * mm / s));
+      Dispatch_Command (Instance, Planner, "G1 X4");
+      T.Assert (Last_Feedrate_Is (20.0 * mm / s), "a replaced G0 stores F");
+      T.Assert (Data.Pos (X_Axis) = 4.0 * mm);
+   end Test_Replace_G0_With_G1;
+
    procedure Test_Retract_Checks_Homing (T : in out Trendy_Test.Operation'Class) is
       Device   : constant Module := (My_Modules.Module with null record);
       Status   : constant Status_Manager.Status_Data_Collection :=
@@ -1114,6 +1153,72 @@ package body Prunt.Default_Modules.Motion.Test is
         (abs (Data.Pos (E_Axis) - 15.0 * mm - 10.0 / Ada.Numerics.Pi * mm) < 1.0E-10 * mm,
          "G61 restores logical volumetric E saved under a flow scale");
    end Test_Saved_Position_Restores_Logical_E;
+
+   procedure Test_Saved_Position_Z_Hop (T : in out Trendy_Test.Operation'Class) is
+      Device   : constant Module := (My_Modules.Module with null record);
+      Status   : constant Status_Manager.Status_Data_Collection :=
+        Status_Manager.Build_Collection (["Motion" => Device.Status_Schema]);
+      Settings : User_Config;
+      Data     : aliased Mock_Planner_Data;
+      Planner  : constant Mock_Planner := (Data => Data'Unchecked_Access);
+      Instance : constant My_Modules.Module_Instance_Shared_Pointers.Ref :=
+        Create_Instance (Settings, Status.Get_Emitter ("Motion"));
+   begin
+      T.Register;
+      Dispatch_Command (Instance, Planner, "G1 X10 Z5 F600");
+      Dispatch_Command (Instance, Planner, "G60 S0");
+      Dispatch_Command (Instance, Planner, "M207 S1 F600 Z1");
+      Dispatch_Command (Instance, Planner, "G10");
+      Dispatch_Command (Instance, Planner, "G1 X20 Y5");
+      T.Assert (Data.Pos (Z_Axis) = 6.0 * mm);
+
+      --  Z at the workspace limit catches a hop added to an axis that is not restored.
+      Data.Bounds.Upper_Z := 6.0 * mm;
+      Dispatch_Command (Instance, Planner, "G61 E");
+      Dispatch_Command (Instance, Planner, "G61 X Y");
+      Dispatch_Command (Instance, Planner, "G61 X Y");
+      T.Assert
+        (Data.Pos = [X_Axis => 10.0 * mm, Y_Axis => 0.0 * mm, Z_Axis => 6.0 * mm, E_Axis => -1.0 * mm],
+         "G61 without Z does not move Z while hopped");
+      Data.Bounds.Upper_Z := 1000.0 * mm;
+
+      Dispatch_Command (Instance, Planner, "G1 Z9");
+      Dispatch_Command (Instance, Planner, "G61 Z");
+      T.Assert (Data.Pos (Z_Axis) = 6.0 * mm, "G61 Z keeps the current hop on top of the saved Z");
+      Dispatch_Command (Instance, Planner, "G11");
+      T.Assert (Data.Pos (Z_Axis) = 5.0 * mm, "G11 after G61 lowers Z to the saved height");
+
+      Dispatch_Command (Instance, Planner, "G10");
+      Dispatch_Command (Instance, Planner, "G60 S1");
+      Dispatch_Command (Instance, Planner, "G1 Z10");
+      Dispatch_Command (Instance, Planner, "G61 S1");
+      T.Assert (Data.Pos (Z_Axis) = 6.0 * mm, "a position saved while hopped is restored with the hop applied once");
+      Dispatch_Command (Instance, Planner, "G11");
+      T.Assert (Data.Pos (Z_Axis) = 5.0 * mm);
+
+      Dispatch_Command (Instance, Planner, "G1 Z8");
+      Dispatch_Command (Instance, Planner, "G61 S1 Z");
+      T.Assert (Data.Pos (Z_Axis) = 5.0 * mm, "a position saved while hopped is restored without the hop after G11");
+
+      --  G11 lowers a restored Z by the hop, so a Z which only the hop keeps inside the workspace is rejected.
+      Data.Bounds.Lower_Z := 0.0 * mm;
+      Dispatch_Command (Instance, Planner, "G1 Z0");
+      Dispatch_Command (Instance, Planner, "G10");
+      Dispatch_Command (Instance, Planner, "G60 S2");
+      declare
+         Rejected : Boolean := False;
+      begin
+         begin
+            Dispatch_Command (Instance, Planner, "G61 S2 Z-0.5");
+         exception
+            when Gcode_Bad_Inputs_Error =>
+               Rejected := True;
+         end;
+         T.Assert (Rejected, "G61 checks a restored Z without the hop");
+      end;
+      Dispatch_Command (Instance, Planner, "G11");
+      T.Assert (Data.Pos (Z_Axis) = 0.0 * mm, "G11 recovers after the rejected restore");
+   end Test_Saved_Position_Z_Hop;
 
    procedure Test_Volumetric_Arcs_And_Guards (T : in out Trendy_Test.Operation'Class) is
       Device   : constant Module := (My_Modules.Module with null record);
@@ -1512,6 +1617,10 @@ package body Prunt.Default_Modules.Motion.Test is
       Queued := Data.Count;
       T.Assert (Rejected ("G61 S0 X1000 F600"), "restore offsets are checked");
       T.Assert (Data.Count = Queued);
+      T.Assert (not Rejected ("G92 E2"));
+      T.Assert (Rejected ("G61 S0 X1000 E"));
+      T.Assert (not Rejected ("G1 E3"));
+      T.Assert (Data.Pos (E_Axis) = 1.0 * mm, "a rejected restore of E leaves the E offset alone");
    end Test_Workspace_Bounds;
 
    function All_Tests return Trendy_Test.Test_Group
@@ -1525,8 +1634,10 @@ package body Prunt.Default_Modules.Motion.Test is
           Test_Near_Tolerance_Arc_Bounds'Unrestricted_Access,
           Test_Park_Position_Keeps_Unhomed_Axes'Unrestricted_Access,
           Test_Pause_Park_Moves_Ready_Groups'Unrestricted_Access,
+          Test_Replace_G0_With_G1'Unrestricted_Access,
           Test_Retract_Checks_Homing'Unrestricted_Access,
           Test_Saved_Position_Restores_Logical_E'Unrestricted_Access,
+          Test_Saved_Position_Z_Hop'Unrestricted_Access,
           Test_Volumetric_Arcs_And_Guards'Unrestricted_Access,
           Test_Volumetric_Inch_Units_And_Retract'Unrestricted_Access,
           Test_Volumetric_Linear_Moves'Unrestricted_Access,
