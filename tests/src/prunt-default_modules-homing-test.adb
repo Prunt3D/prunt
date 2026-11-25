@@ -38,7 +38,7 @@ package body Prunt.Default_Modules.Homing.Test is
       Pos                : Position := [others => 0.0 * mm];
       Feedrate           : Velocity := 0.0 * mm / s;
       Event              : Event_Kind := No_Event;
-      Maximum_Loop_Count : Loop_Move_Count := 0;
+      Maximum_Travel     : Length := 0.0 * mm;
       Live_Scales        : Boolean := True;
       --  For a flush, whether it lets the live feedrate and flow scales apply to its block.
    end record;
@@ -88,19 +88,19 @@ package body Prunt.Default_Modules.Homing.Test is
 
    overriding
    function Flush_Loop_Move
-     (This               : Recording_Planner;
-      Stop_Conditions    : My_Modules.Loop_Move_Stop_Condition_Array;
-      Maximum_Loop_Count : Loop_Move_Count;
-      Extra_Data         : Extra_Block_Resetting_Data'Class := Extra_Block_Resetting_Data'(null record))
+     (This            : Recording_Planner;
+      Stop_Conditions : My_Modules.Loop_Move_Stop_Condition_Array;
+      Maximum_Travel  : Length;
+      Extra_Data      : Extra_Block_Resetting_Data'Class := Extra_Block_Resetting_Data'(null record))
       return Position_Offset;
 
    overriding
    function Flush_Motor_Loop_Move
-     (This               : Recording_Planner;
-      Motor              : Motor_Name;
-      Stop_Condition     : My_Modules.Loop_Move_Stop_Condition;
-      Maximum_Loop_Count : Loop_Move_Count;
-      Extra_Data         : Extra_Block_Resetting_Data'Class := Extra_Block_Resetting_Data'(null record))
+     (This           : Recording_Planner;
+      Motor          : Motor_Name;
+      Stop_Condition : My_Modules.Loop_Move_Stop_Condition;
+      Maximum_Travel : Length;
+      Extra_Data     : Extra_Block_Resetting_Data'Class := Extra_Block_Resetting_Data'(null record))
       return Position_Offset
    is (raise Program_Error with "Single-axis homing does not queue motor loop moves.");
 
@@ -182,10 +182,10 @@ package body Prunt.Default_Modules.Homing.Test is
 
    overriding
    function Flush_Loop_Move
-     (This               : Recording_Planner;
-      Stop_Conditions    : My_Modules.Loop_Move_Stop_Condition_Array;
-      Maximum_Loop_Count : Loop_Move_Count;
-      Extra_Data         : Extra_Block_Resetting_Data'Class := Extra_Block_Resetting_Data'(null record))
+     (This            : Recording_Planner;
+      Stop_Conditions : My_Modules.Loop_Move_Stop_Condition_Array;
+      Maximum_Travel  : Length;
+      Extra_Data      : Extra_Block_Resetting_Data'Class := Extra_Block_Resetting_Data'(null record))
       return Position_Offset
    is
       pragma Unreferenced (Stop_Conditions);
@@ -194,7 +194,7 @@ package body Prunt.Default_Modules.Homing.Test is
         (Operation'(Kind               => Loop_Operation,
           Pos                => This.Data.Pos,
           Event              => Event_Of (Extra_Data),
-          Maximum_Loop_Count => Maximum_Loop_Count,
+          Maximum_Travel     => Maximum_Travel,
           others             => <>));
       return [others => 0.0 * mm];
    end Flush_Loop_Move;
@@ -211,13 +211,13 @@ package body Prunt.Default_Modules.Homing.Test is
       raise Program_Error with "Homing does not queue motor moves.";
    end Flush_Motor_Move;
 
-   Fast_Loop_Count : constant Loop_Move_Count := 111;
-   Slow_Loop_Count : constant Loop_Move_Count := 222;
+   Fast_Travel : constant Length := 111.0 * mm;
+   Slow_Travel : constant Length := 222.0 * mm;
 
    procedure Queue_Passes
      (Data : in out Recording; Method : User_Config_Homing_To_Detector; Initially_Active : Boolean);
-   --  Queue the X passes of Method with the default motion settings, a fast setup of Fast_Loop_Count loops and a slow
-   --  setup of Slow_Loop_Count loops, recording them in Data.
+   --  Queue the X passes of Method with the default motion settings, a fast setup that may travel Fast_Travel and a
+   --  slow setup that may travel Slow_Travel, recording them in Data.
 
    procedure Queue_Passes
      (Data : in out Recording; Method : User_Config_Homing_To_Detector; Initially_Active : Boolean)
@@ -231,8 +231,8 @@ package body Prunt.Default_Modules.Homing.Test is
          Axis                 => X_Axis,
          Method               => Method,
          Motion               => (others => <>),
-         Fast_Setup           => (Stop_Conditions => [others => <>], Maximum_Loop_Count => Fast_Loop_Count),
-         Slow_Setup           => (Stop_Conditions => [others => <>], Maximum_Loop_Count => Slow_Loop_Count),
+         Fast_Setup           => (Stop_Conditions => [others => <>], Maximum_Travel => Fast_Travel),
+         Slow_Setup           => (Stop_Conditions => [others => <>], Maximum_Travel => Slow_Travel),
          Any_Initially_Active => Initially_Active);
       Data := Stored;
    end Queue_Passes;
@@ -244,15 +244,15 @@ package body Prunt.Default_Modules.Homing.Test is
       X        : Length;
       Event    : Event_Kind := No_Event;
       Feedrate : Velocity := 0.0 * mm / s;
-      Loops    : Loop_Move_Count := 0) return Boolean
+      Travel   : Length := 0.0 * mm) return Boolean
    is (Index <= Natural (Data.Operations.Length)
        and then Data.Operations (Index).Kind = Kind
        and then abs (Data.Operations (Index).Pos (X_Axis) - X) < 1.0E-9 * mm
        and then Data.Operations (Index).Event = Event
        and then (Kind /= Corner_Operation or else Data.Operations (Index).Feedrate = Feedrate)
-       and then (Kind /= Loop_Operation or else Data.Operations (Index).Maximum_Loop_Count = Loops));
+       and then (Kind /= Loop_Operation or else Data.Operations (Index).Maximum_Travel = Travel));
    --  Return whether operation Index of Data is a Kind operation at X with Event, and for a corner at Feedrate, and for
-   --  a loop move with a maximum of Loops loops.
+   --  a loop move that may travel Travel.
 
    Defaults : constant User_Config_Homing_Motion := (others => <>);
 
@@ -286,7 +286,7 @@ package body Prunt.Default_Modules.Homing.Test is
         (Is_Operation (Data, 2, Corner_Operation, -1.0 * mm, Feedrate => Defaults.Fast_Approach_Velocity),
          "The pass moves towards the detector at the fast approach velocity");
       T.Assert
-        (Is_Operation (Data, 3, Loop_Operation, -1.0 * mm, Finish_Event, Loops => Fast_Loop_Count),
+        (Is_Operation (Data, 3, Loop_Operation, -1.0 * mm, Finish_Event, Travel => Fast_Travel),
          "The fast pass is the last pass, so it finishes homing the axis");
       T.Assert
         (Is_Operation (Data, 4, Resolve_Operation, 3.0 * mm), "The stop of the pass is the home position");
@@ -317,7 +317,7 @@ package body Prunt.Default_Modules.Homing.Test is
         (Is_Operation (Data, 4, Corner_Operation, 1.0 * mm, Feedrate => Defaults.Fast_Approach_Velocity),
          "The single pass then approaches at the fast velocity");
       T.Assert
-        (Is_Operation (Data, 5, Loop_Operation, 1.0 * mm, Finish_Event, Loops => Fast_Loop_Count),
+        (Is_Operation (Data, 5, Loop_Operation, 1.0 * mm, Finish_Event, Travel => Fast_Travel),
          "The fast pass finishes homing the axis");
       T.Assert (Is_Operation (Data, 6, Resolve_Operation, 0.0 * mm), "The stop of the pass is the home position");
    end Test_StallGuard_Initially_Active;
@@ -340,7 +340,7 @@ package body Prunt.Default_Modules.Homing.Test is
         (Is_Operation (Data, 2, Corner_Operation, 1.0 * mm, Feedrate => Defaults.Fast_Approach_Velocity),
          "The fast pass moves towards positive infinity");
       T.Assert
-        (Is_Operation (Data, 3, Loop_Operation, 1.0 * mm, Loop_Move_Event, Loops => Fast_Loop_Count),
+        (Is_Operation (Data, 3, Loop_Operation, 1.0 * mm, Loop_Move_Event, Travel => Fast_Travel),
          "The fast pass does not finish homing");
       T.Assert (Is_Operation (Data, 4, Resolve_Operation, 200.0 * mm), "The fast pass stops at the home position");
       T.Assert
@@ -354,7 +354,7 @@ package body Prunt.Default_Modules.Homing.Test is
         (Is_Operation (Data, 7, Corner_Operation, 199.0 * mm, Feedrate => Defaults.Slow_Approach_Velocity),
          "The second pass approaches at the slow velocity");
       T.Assert
-        (Is_Operation (Data, 8, Loop_Operation, 199.0 * mm, Finish_Event, Loops => Slow_Loop_Count),
+        (Is_Operation (Data, 8, Loop_Operation, 199.0 * mm, Finish_Event, Travel => Slow_Travel),
          "The slow pass uses the slow setup and finishes homing the axis");
       T.Assert (Is_Operation (Data, 9, Resolve_Operation, 200.0 * mm), "The slow pass stops at the home position");
    end Test_Input_Switch_Two_Passes;

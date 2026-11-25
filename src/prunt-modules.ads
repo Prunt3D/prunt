@@ -46,21 +46,24 @@ package Prunt.Modules is
    --  Optional planner capability for modules which generate hardware loop moves.
 
    function Flush_Loop_Move
-     (This               : Loop_Move_Planner_Interface;
-      Stop_Conditions    : Loop_Move_Stop_Condition_Array;
-      Maximum_Loop_Count : Loop_Move_Count;
-      Extra_Data         : Extra_Block_Resetting_Data'Class := Extra_Block_Resetting_Data'(null record))
+     (This            : Loop_Move_Planner_Interface;
+      Stop_Conditions : Loop_Move_Stop_Condition_Array;
+      Maximum_Travel  : Length;
+      Extra_Data      : Extra_Block_Resetting_Data'Class := Extra_Block_Resetting_Data'(null record))
       return Position_Offset
    is abstract;
    --  Finish the current block as a loop move and return its retained-tail Cartesian offset. A condition is used only
-   --  when the corresponding motor has a nonzero loop-command offset.
+   --  when the corresponding motor has a nonzero loop-command offset. The hardware repeats the loop command
+   --  Loop_Repetitions (Maximum_Travel, Step) times at most, where Step is how far the repeated command moves, so the
+   --  loop covers Maximum_Travel at whatever speed the planner gives it, before the hardware reports that no condition
+   --  was met.
 
    function Flush_Motor_Loop_Move
-     (This               : Loop_Move_Planner_Interface;
-      Motor              : Motor_Name;
-      Stop_Condition     : Loop_Move_Stop_Condition;
-      Maximum_Loop_Count : Loop_Move_Count;
-      Extra_Data         : Extra_Block_Resetting_Data'Class := Extra_Block_Resetting_Data'(null record))
+     (This           : Loop_Move_Planner_Interface;
+      Motor          : Motor_Name;
+      Stop_Condition : Loop_Move_Stop_Condition;
+      Maximum_Travel : Length;
+      Extra_Data     : Extra_Block_Resetting_Data'Class := Extra_Block_Resetting_Data'(null record))
       return Position_Offset
    is abstract;
    --  Finish the current block as a loop move in which only the selected motor group executes the planned transformed
@@ -69,7 +72,7 @@ package Prunt.Modules is
    --  multiple Cartesian axes. For delta kinematics the group contains every motor assigned to Motor's tower; the
    --  independent extruder forms a group by itself. An unused Motor is rejected. Stop_Condition applies to every motor
    --  in the group. All motors outside the group are held at their block-start positions throughout the move and its
-   --  retained tail.
+   --  retained tail. Maximum_Travel is as for Flush_Loop_Move, measured along the planned Cartesian path.
 
    procedure Flush_Motor_Move
      (This        : Loop_Move_Planner_Interface;

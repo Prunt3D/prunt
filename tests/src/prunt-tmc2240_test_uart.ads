@@ -17,16 +17,25 @@
 --  SOFTWARE.
 --------------------------------------------------
 
+with Ada.Exceptions;
 with Prunt.TMC_Types.TMC2240;
+with Prunt.Worker_Release_Test_Support;
 
 package Prunt.TMC2240_Test_UART is
    --  A simulated TMC2240 register file shared by every motor that uses these callbacks. Calls must not overlap.
 
+   Reads : Worker_Release_Test_Support.Read_Fault;
+   --  Every read passes through Reads first, so a test can stall reads or fail them as a board would.
+
    procedure Reset;
-   --  Forget all register contents and pending readback faults.
+   --  Forget all register contents, pending readback faults and reported errors, and let Reads succeed.
 
    procedure Drop_Next_Readback (Register : TMC_Types.TMC2240.UART_Register_Address);
    --  Report the next read of Register as missing. Writes still update the register.
+
+   procedure Corrupt_Next_Readback (Register : TMC_Types.TMC2240.UART_Register_Address; Keep_CRC_Valid : Boolean);
+   --  Give the reply to the next read of Register the unassigned register address 16#6E#, with a CRC that matches the
+   --  corrupted frame if Keep_CRC_Valid and the CRC of the original frame otherwise.
 
    procedure Set_Supply_Voltage (Reading : TMC_Types.TMC2240.ADC_V_Supply_Volts_Type);
    --  Report Reading from ADC_VSUPPLY_AIN until the next Reset. Until then that register has no reply.
@@ -63,5 +72,15 @@ package Prunt.TMC2240_Test_UART is
 
    function Last_Capture_Query return TMC_Types.TMC2240.UART_Query_Message;
    --  Return the read that the last capture repeats.
+
+   procedure Record_Reported_Error (Occurrence : Ada.Exceptions.Exception_Occurrence);
+   --  Record an error that the module reports as recoverable. Pass this as Report_Recoverable_Error.
+
+   function Reported_Error_Count return Natural;
+   --  Return how many errors have been recorded since the last Reset.
+
+   function Last_Reported_Error_Message return String
+   with Pre => Reported_Error_Count > 0;
+   --  Return the message of the last recorded error.
 
 end Prunt.TMC2240_Test_UART;

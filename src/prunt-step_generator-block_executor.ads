@@ -36,8 +36,11 @@ private generic
        (Resetting_Data : Active_Planner.Flush_Resetting_Data_Type; Last_Command_Index : Command_Index);
    --  Runs before the continuous run's first corner data, at a safe stop.
 
-   with procedure Setup_Loop_Move_Callback (Resetting_Data : Active_Planner.Flush_Resetting_Data_Type);
-   --  Configure the repeated command immediately before it is enqueued.
+   with
+     procedure Setup_Loop_Move_Callback
+       (Resetting_Data : Active_Planner.Flush_Resetting_Data_Type; Repeated_Step : Length);
+   --  Configure the repeated command immediately before it is enqueued. Repeated_Step is how far it moves along the
+   --  planned Cartesian path.
 
    with
      function Pin_Motor_To_Block_Start_Callback

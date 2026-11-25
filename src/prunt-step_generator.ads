@@ -32,8 +32,9 @@ generic
 
    type Kinematic_Transform is private;
 
-   with procedure Setup_Loop_Move (Resetting_Data : Planner.Flush_Resetting_Data_Type);
-   --  Configure the hardware immediately before the repeated command is enqueued.
+   with procedure Setup_Loop_Move (Resetting_Data : Planner.Flush_Resetting_Data_Type; Repeated_Step : Length);
+   --  Configure the hardware immediately before the repeated command is enqueued. Repeated_Step is how far that
+   --  command moves along the planned Cartesian path, which is always more than zero.
 
    with
      function Pin_Motor_To_Block_Start

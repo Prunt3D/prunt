@@ -56,17 +56,14 @@ package body Prunt.Default_Modules.Homing is
    end Detector_Stop_State;
 
    function Required_Loop_Count (Maximum_Travel : Length; Approach_Velocity : Velocity) return Dimensionless
-   is (Dimensionless'Max
-         (1.0, Dimensionless'Ceiling (Maximum_Travel / (Approach_Velocity * Interpolation_Time) + 2.0)));
+   is (Loop_Repetitions (Maximum_Travel, Approach_Velocity * Interpolation_Time));
 
-   function Loop_Count_For (Maximum_Travel : Length; Approach_Velocity : Velocity) return Loop_Move_Count is
-      Count : constant Dimensionless := Required_Loop_Count (Maximum_Travel, Approach_Velocity);
+   procedure Check_Loop_Count (Maximum_Travel : Length; Approach_Velocity : Velocity) is
    begin
-      if Count > Dimensionless (Loop_Move_Count'Last) then
+      if Required_Loop_Count (Maximum_Travel, Approach_Velocity) > Dimensionless (Loop_Move_Count'Last) then
          raise Constraint_Error with "The configured homing move exceeds the hardware loop-count range.";
       end if;
-      return Loop_Move_Count (Count);
-   end Loop_Count_For;
+   end Check_Loop_Count;
 
    function Inside_Workspace_Position (Params : Motion_Planner.Kinematic_Parameters) return Position;
    --  Return a position inside the workspace of Params, unless the workspace is empty: every axis at its lower bound,
@@ -384,6 +381,9 @@ package body Prunt.Default_Modules.Homing is
       procedure Validate_Loop_Count (Maximum_Travel : Length; Approach_Velocity : Velocity; Path : Config.Config_Path)
       is
       begin
+         --  The planner never runs a pass faster than Approach_Velocity, so a pass needs at least this many
+         --  repetitions. It needs more when the planner slows the pass to stop within Maximum_Overtravel, which is
+         --  only known once the pass is planned, so the controller checks the count again when it runs the pass.
          if Required_Loop_Count (Maximum_Travel, Approach_Velocity) > Dimensionless (Loop_Move_Count'Last) then
             Report_Config_Error
               (Path, "This homing move requires more repeated commands than the hardware loop-count limit permits.");
@@ -992,8 +992,8 @@ package body Prunt.Default_Modules.Homing is
       Axis                 : Axis_Name;
       Method               : User_Config_Homing_To_Detector;
       Motion               : User_Config_Homing_Motion;
-      Fast_Setup           : Loop_Move_Setup;
-      Slow_Setup           : Loop_Move_Setup;
+      Fast_Setup           : Pass_Setup;
+      Slow_Setup           : Pass_Setup;
       Any_Initially_Active : Boolean)
    is
       Loop_Move_Planner : My_Modules.Loop_Move_Planner_Interface'Class renames
@@ -1005,7 +1005,7 @@ package body Prunt.Default_Modules.Homing is
       is (if Method.Move_Towards_Negative_Infinity then -Distance else Distance);
 
       procedure Approach
-        (Velocity : Prunt.Velocity; Setup : Loop_Move_Setup; Extra_Data : Extra_Block_Resetting_Data'Class);
+        (Velocity : Prunt.Velocity; Setup : Pass_Setup; Extra_Data : Extra_Block_Resetting_Data'Class);
       --  Queue a pass towards the detector and resolve its stop at the home position.
 
       procedure Back_Off (Origin : Position);
@@ -1013,7 +1013,7 @@ package body Prunt.Default_Modules.Homing is
       --  detector.
 
       procedure Approach
-        (Velocity : Prunt.Velocity; Setup : Loop_Move_Setup; Extra_Data : Extra_Block_Resetting_Data'Class) is
+        (Velocity : Prunt.Velocity; Setup : Pass_Setup; Extra_Data : Extra_Block_Resetting_Data'Class) is
       begin
          Planner.Add_Corner
            ([Planner.Get_Last_Position with delta
@@ -1025,9 +1025,9 @@ package body Prunt.Default_Modules.Homing is
          declare
             Tail_Offset : constant Position_Offset :=
               Loop_Move_Planner.Flush_Loop_Move
-                (Stop_Conditions    => Setup.Stop_Conditions,
-                 Maximum_Loop_Count => Setup.Maximum_Loop_Count,
-                 Extra_Data         => Extra_Data);
+                (Stop_Conditions => Setup.Stop_Conditions,
+                 Maximum_Travel  => Setup.Maximum_Travel,
+                 Extra_Data      => Extra_Data);
          begin
             Planner.Resolve_Homing_Move (Home_Position + Tail_Offset);
          end;
@@ -1098,27 +1098,27 @@ package body Prunt.Default_Modules.Homing is
         [for A in Axis_Name => (if Requested_Axes (A) or else not Planner.Axis_Is_Homed (A) then Pending else Done)];
 
       function Flush_Configured_Loop_Move
-        (Setup : Loop_Move_Setup; Extra_Data : Extra_Block_Resetting_Data'Class) return Position_Offset;
+        (Setup : Pass_Setup; Extra_Data : Extra_Block_Resetting_Data'Class) return Position_Offset;
 
       function Flush_Configured_Motor_Loop_Move
-        (Motor : Motor_Name; Setup : Loop_Move_Setup; Extra_Data : Extra_Block_Resetting_Data'Class)
+        (Motor : Motor_Name; Setup : Pass_Setup; Extra_Data : Extra_Block_Resetting_Data'Class)
          return Position_Offset;
 
       function Flush_Configured_Loop_Move
-        (Setup : Loop_Move_Setup; Extra_Data : Extra_Block_Resetting_Data'Class) return Position_Offset
+        (Setup : Pass_Setup; Extra_Data : Extra_Block_Resetting_Data'Class) return Position_Offset
       is (Loop_Move_Planner.Flush_Loop_Move
-            (Stop_Conditions    => Setup.Stop_Conditions,
-             Maximum_Loop_Count => Setup.Maximum_Loop_Count,
-             Extra_Data         => Extra_Data));
+            (Stop_Conditions => Setup.Stop_Conditions,
+             Maximum_Travel  => Setup.Maximum_Travel,
+             Extra_Data      => Extra_Data));
 
       function Flush_Configured_Motor_Loop_Move
-        (Motor : Motor_Name; Setup : Loop_Move_Setup; Extra_Data : Extra_Block_Resetting_Data'Class)
+        (Motor : Motor_Name; Setup : Pass_Setup; Extra_Data : Extra_Block_Resetting_Data'Class)
          return Position_Offset
       is (Loop_Move_Planner.Flush_Motor_Loop_Move
-            (Motor              => Motor,
-             Stop_Condition     => Setup.Stop_Conditions (Motor),
-             Maximum_Loop_Count => Setup.Maximum_Loop_Count,
-             Extra_Data         => Extra_Data));
+            (Motor          => Motor,
+             Stop_Condition => Setup.Stop_Conditions (Motor),
+             Maximum_Travel => Setup.Maximum_Travel,
+             Extra_Data     => Extra_Data));
 
       procedure Abandon_Homing;
 
@@ -1177,15 +1177,13 @@ package body Prunt.Default_Modules.Homing is
 
          function Setup_For
            (Detector : User_Config_Homing_Detector; Maximum_Travel : Length; Approach_Velocity : Velocity)
-            return Loop_Move_Setup;
+            return Pass_Setup;
 
          function Setup_For
            (Detector : User_Config_Homing_Detector; Maximum_Travel : Length; Approach_Velocity : Velocity)
-            return Loop_Move_Setup
+            return Pass_Setup
          is
-            Maximum_Cycles : constant Loop_Move_Count := Loop_Count_For (Maximum_Travel, Approach_Velocity);
-            Result         : Loop_Move_Setup :=
-              (Stop_Conditions => [others => <>], Maximum_Loop_Count => Maximum_Cycles);
+            Result : Pass_Setup := (Stop_Conditions => [others => <>], Maximum_Travel => Maximum_Travel);
 
             procedure Add_Stop_Condition (Switch : Input_Switch_Name);
 
@@ -1203,6 +1201,7 @@ package body Prunt.Default_Modules.Homing is
                end loop;
             end Add_Stop_Condition;
          begin
+            Check_Loop_Count (Maximum_Travel, Approach_Velocity);
             case Detector.Kind is
                when Disabled                  =>
                   raise Constraint_Error with "Detector-based homing requires a configured detector.";
@@ -1299,9 +1298,9 @@ package body Prunt.Default_Modules.Homing is
                   Method               : User_Config_Homing_To_Detector renames
                     Axis_Config.Homing_Method.Home_To_Detector;
                   Motion               : User_Config_Homing_Motion renames Axis_Config.Motion;
-                  Fast_Setup           : constant Loop_Move_Setup :=
+                  Fast_Setup           : constant Pass_Setup :=
                     Setup_For (Method.Detector, Motion.Fast_Maximum_Travel, Motion.Fast_Approach_Velocity);
-                  Slow_Setup           : constant Loop_Move_Setup :=
+                  Slow_Setup           : constant Pass_Setup :=
                     (if Uses_Slow_Approach (Method.Detector)
                      then Setup_For (Method.Detector, 2.0 * Motion.Backoff_Distance, Motion.Slow_Approach_Velocity)
                      else Fast_Setup);
@@ -1356,7 +1355,7 @@ package body Prunt.Default_Modules.Homing is
       procedure Home_Delta_Group is
          Delta_Config : User_Config_Linear_Delta_Homing renames Config.Homing.Linear_Delta_Homing;
 
-         function Setup_For (Maximum_Travel : Length; Approach_Velocity : Velocity) return Loop_Move_Setup;
+         function Setup_For (Maximum_Travel : Length; Approach_Velocity : Velocity) return Pass_Setup;
 
          function Detector (Tower : Delta_Tower_Name) return User_Config_Homing_Detector
          is (case Tower is
@@ -1414,11 +1413,10 @@ package body Prunt.Default_Modules.Homing is
                  Other_Tower /= Tower and then Detector_Switch (Other_Tower) = Switch);
          end Switch_Is_Shared;
 
-         function Setup_For (Maximum_Travel : Length; Approach_Velocity : Velocity) return Loop_Move_Setup is
-            Maximum_Cycles : constant Loop_Move_Count := Loop_Count_For (Maximum_Travel, Approach_Velocity);
-            Result         : Loop_Move_Setup :=
-              (Stop_Conditions => [others => <>], Maximum_Loop_Count => Maximum_Cycles);
+         function Setup_For (Maximum_Travel : Length; Approach_Velocity : Velocity) return Pass_Setup is
+            Result : Pass_Setup := (Stop_Conditions => [others => <>], Maximum_Travel => Maximum_Travel);
          begin
+            Check_Loop_Count (Maximum_Travel, Approach_Velocity);
             for Tower in Delta_Tower_Name loop
                declare
                   Switch : constant Input_Switch_Name := Detector_Switch (Tower);
@@ -1438,10 +1436,10 @@ package body Prunt.Default_Modules.Homing is
             return Result;
          end Setup_For;
 
-         Fast_Setup           : constant Loop_Move_Setup :=
+         Fast_Setup           : constant Pass_Setup :=
            Setup_For (Delta_Config.Motion.Fast_Maximum_Travel, Delta_Config.Motion.Fast_Approach_Velocity);
          Slow_Maximum_Travel  : constant Length := 2.0 * Delta_Config.Motion.Backoff_Distance;
-         Slow_Setup           : constant Loop_Move_Setup :=
+         Slow_Setup           : constant Pass_Setup :=
            Setup_For (Slow_Maximum_Travel, Delta_Config.Motion.Slow_Approach_Velocity);
          Home_Z               : constant Length := Delta_Config.Home_Z;
          Home_Position        : constant Position :=
@@ -1452,13 +1450,13 @@ package body Prunt.Default_Modules.Homing is
          Initial_Position     : constant Position := [Home_Position with delta Z_Axis => 0.0 * mm];
          Any_Initially_Active : Boolean := False;
 
-         procedure Back_Off_And_Check_Released (Setup : Loop_Move_Setup);
-         procedure Back_Off_Tower_And_Check_Released (Tower : Delta_Tower_Name; Setup : Loop_Move_Setup);
-         procedure Perform_Pass (Setup : Loop_Move_Setup; Approach_Velocity : Velocity);
+         procedure Back_Off_And_Check_Released (Setup : Pass_Setup);
+         procedure Back_Off_Tower_And_Check_Released (Tower : Delta_Tower_Name; Setup : Pass_Setup);
+         procedure Perform_Pass (Setup : Pass_Setup; Approach_Velocity : Velocity);
          procedure Perform_Motor_Pass
-           (Tower : Delta_Tower_Name; Setup : Loop_Move_Setup; Approach_Velocity : Velocity);
+           (Tower : Delta_Tower_Name; Setup : Pass_Setup; Approach_Velocity : Velocity);
 
-         procedure Back_Off_And_Check_Released (Setup : Loop_Move_Setup) is
+         procedure Back_Off_And_Check_Released (Setup : Pass_Setup) is
          begin
             Planner.Add_Corner
               ([Planner.Get_Last_Position with delta
@@ -1471,7 +1469,7 @@ package body Prunt.Default_Modules.Homing is
                Live_Scales => False);
          end Back_Off_And_Check_Released;
 
-         procedure Back_Off_Tower_And_Check_Released (Tower : Delta_Tower_Name; Setup : Loop_Move_Setup) is
+         procedure Back_Off_Tower_And_Check_Released (Tower : Delta_Tower_Name; Setup : Pass_Setup) is
          begin
             Planner.Add_Corner
               ([Planner.Get_Last_Position with delta
@@ -1487,7 +1485,7 @@ package body Prunt.Default_Modules.Homing is
                Live_Scales => False);
          end Back_Off_Tower_And_Check_Released;
 
-         procedure Perform_Pass (Setup : Loop_Move_Setup; Approach_Velocity : Velocity) is
+         procedure Perform_Pass (Setup : Pass_Setup; Approach_Velocity : Velocity) is
             Tail_Offset : Position_Offset;
          begin
             Planner.Add_Corner
@@ -1500,7 +1498,7 @@ package body Prunt.Default_Modules.Homing is
             Planner.Resolve_Homing_Move (Home_Position + Tail_Offset);
          end Perform_Pass;
 
-         procedure Perform_Motor_Pass (Tower : Delta_Tower_Name; Setup : Loop_Move_Setup; Approach_Velocity : Velocity)
+         procedure Perform_Motor_Pass (Tower : Delta_Tower_Name; Setup : Pass_Setup; Approach_Velocity : Velocity)
          is
             Motor       : constant Motor_Name := Representative_Motor (Tower);
             Tail_Offset : Position_Offset;
@@ -1565,7 +1563,7 @@ package body Prunt.Default_Modules.Homing is
                for Tower in Delta_Tower_Name loop
                   if Switch_Is_Shared (Tower) then
                      declare
-                        Individual_Setup : constant Loop_Move_Setup :=
+                        Individual_Setup : constant Pass_Setup :=
                           Setup_For
                             (Delta_Config.Motion.Fast_Maximum_Travel, Delta_Config.Motion.Slow_Approach_Velocity);
                      begin

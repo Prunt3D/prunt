@@ -113,7 +113,8 @@ private
       Event      : Driver_Event_Kind := Configure_Drivers;
       --  For Driver_Step. A Loop_Approach always ends its capture after the loop.
       Parameters : TMC.Homing_Driver_Parameters;
-      Loops      : Loop_Move_Count := 1;
+      Travel     : Length := 0.0 * mm;
+      --  How far a Loop_Approach may travel before the hardware reports that its detector never stopped it.
    end record;
 
    package Motion_Step_Vectors is new Ada.Containers.Vectors (Positive, Motion_Step);

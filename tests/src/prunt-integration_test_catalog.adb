@@ -98,6 +98,8 @@ package body Prunt.Integration_Test_Catalog is
        To_Unbounded_String ("integration_scenarios/delta_shared_homing_switch.json")),
       (To_Unbounded_String ("integration.homing_delta_workspace_above_zero"),
        To_Unbounded_String ("integration_scenarios/homing_delta_workspace_above_zero.json")),
+      (To_Unbounded_String ("integration.homing_delta_full_fast_travel"),
+       To_Unbounded_String ("integration_scenarios/homing_delta_full_fast_travel.json")),
       (To_Unbounded_String ("integration.emergency_stop_during_homing"),
        To_Unbounded_String ("integration_scenarios/emergency_stop_during_homing.json")),
       (To_Unbounded_String ("integration.homing_unhomed_axis_outside_workspace"),

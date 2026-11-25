@@ -27,8 +27,14 @@ package body Prunt.TMC2240_Test_UART is
    Written : Register_Flags := [others => False];
    Dropped : Register_Flags := [others => False];
 
+   Corrupted         : Register_Flags := [others => False];
+   Corrupt_CRC_Valid : Register_Flags := [others => False];
+
    Capturing     : Boolean := False;
    Capture_Query : UART_Query_Byte_Array := [others => 0];
+
+   Reported_Count : Natural := 0;
+   Last_Reported  : Ada.Exceptions.Exception_Occurrence;
 
    procedure Start_Capture (Message : UART_Query_Byte_Array; Steps_Per_Read : Positive) is
       pragma Unreferenced (Steps_Per_Read);
@@ -56,12 +62,33 @@ package body Prunt.TMC2240_Test_UART is
    begin
       Written := [others => False];
       Dropped := [others => False];
+      Corrupted := [others => False];
+      Reported_Count := 0;
+      Reads.Reset (Worker_Release_Test_Support.Succeed);
    end Reset;
+
+   procedure Record_Reported_Error (Occurrence : Ada.Exceptions.Exception_Occurrence) is
+   begin
+      Ada.Exceptions.Save_Occurrence (Last_Reported, Occurrence);
+      Reported_Count := @ + 1;
+   end Record_Reported_Error;
+
+   function Reported_Error_Count return Natural
+   is (Reported_Count);
+
+   function Last_Reported_Error_Message return String
+   is (Ada.Exceptions.Exception_Message (Last_Reported));
 
    procedure Drop_Next_Readback (Register : UART_Register_Address) is
    begin
       Dropped (Register) := True;
    end Drop_Next_Readback;
+
+   procedure Corrupt_Next_Readback (Register : UART_Register_Address; Keep_CRC_Valid : Boolean) is
+   begin
+      Corrupted (Register) := True;
+      Corrupt_CRC_Valid (Register) := Keep_CRC_Valid;
+   end Corrupt_Next_Readback;
 
    procedure Set_Supply_Voltage (Reading : ADC_V_Supply_Volts_Type) is
       Frame : constant UART_Data_Message :=
@@ -105,6 +132,7 @@ package body Prunt.TMC2240_Test_UART is
       Query : UART_Query_Message;
       Frame : UART_Data_Message;
    begin
+      Worker_Release_Test_Support.Read (Reads);
       Query.Bytes := Message;
       declare
          Register : constant UART_Register_Address := Query.Content.Register;
@@ -119,6 +147,14 @@ package body Prunt.TMC2240_Test_UART is
          Frame.Content.Node := 255;
          Frame.Content.Is_Write := TMC_Types.False;
          Frame.Content.CRC := Compute_CRC (Frame);
+         if Corrupted (Register) then
+            Corrupted (Register) := False;
+            --  Byte 6 holds the register address and the write flag, and byte 1 the CRC.
+            Frame.Bytes (6) := 16#6E#;
+            if Corrupt_CRC_Valid (Register) then
+               Frame.Bytes (1) := UART_Byte (Compute_CRC (Frame));
+            end if;
+         end if;
          Reply := Frame.Bytes;
          Receive_Failed := Dropped (Register);
          Dropped (Register) := False;

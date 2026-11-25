@@ -19,6 +19,7 @@
 
 pragma Extensions_Allowed (On);
 
+with Ada.Exceptions;
 with Ada.Tags;
 with Prunt.Config;
 with Prunt.Default_Modules.Motor_Drivers;
@@ -34,6 +35,10 @@ private with Prunt.Limited_Shared_Pointers;
 generic
    Motor_Hardware : My_Controller_Generic_Types.Motor_Hardware_Parameters_Array_Type;
    with package Motor_Drivers_Module is new Default_Modules.Motor_Drivers;
+   with procedure Report_Recoverable_Error (Occurrence : Ada.Exceptions.Exception_Occurrence);
+   --  Report a driver communication failure that ends the run as a recoverable error, so that Prunt can be reloaded
+   --  without a restart. The module then raises Hardware_Communication_Error, as a hardware callback does after
+   --  reporting a failure.
 package Prunt.Default_Modules.TMC2240_Drivers is
 
    type Homing_Detector_Kind is (No_Homing_Detector, StallGuard2_Homing_Detector, StallGuard4_Homing_Detector);
@@ -57,9 +62,14 @@ package Prunt.Default_Modules.TMC2240_Drivers is
 
    procedure Configure_Homing (This : in out Module_Instance_Interface; Parameters : Homing_Driver_Parameters)
    is abstract;
+   --  Save the motor's normal homing registers, unless they are already saved, and install the settings for the
+   --  StallGuard detector that Parameters selects. Does nothing if Parameters has no detector. If the driver does not
+   --  confirm a register access, report the failure as recoverable and raise Hardware_Communication_Error.
 
    procedure Restore_After_Homing (This : in out Module_Instance_Interface; Parameters : Homing_Driver_Parameters)
    is abstract;
+   --  Write back the registers that Configure_Homing saved for the motor, if any. Does nothing if Parameters has no
+   --  detector. Fails as Configure_Homing does if the driver does not confirm a register access.
 
    function StealthChop2_Is_Enabled_In_Config (This : Module_Instance_Interface; Motor : Motor_Name) return Boolean
    is abstract;
@@ -485,8 +495,10 @@ private
    function MRES_To_Dimensionless (MRES : TMC_Types.TMC2240.Microstep_Resolution_Type) return Dimensionless;
    --  Convert MRES to a microstep count.
 
-   procedure Disable_Hardware (Motor : Motor_Name);
-   --  Clear CHOPCONF.TOFF and validate the write after the UART manager has stopped.
+   procedure Disable_Hardware (Motor : Motor_Name; Configured : TMC_Types.TMC2240.CHOPCONF);
+   --  Write Configured, the CHOPCONF that the module configures for Motor, with TOFF cleared, and validate the write.
+   --  Call it after the UART manager has stopped. Nothing is read before the write, so a driver whose replies are
+   --  lost still receives it.
 
    procedure Write_And_Validate (Message : TMC_Types.TMC2240.UART_Data_Message; Motor : Motor_Name)
    with Pre => Motor_Hardware (Motor).Kind = TMC2240_UART_Kind;
@@ -496,6 +508,20 @@ private
      (Address : TMC_Types.TMC2240.UART_Register_Address; Motor : Motor_Name)
       return TMC_Types.TMC2240.UART_Data_Message;
    --  Read and validate a motor register.
+
+   function Has_Register
+     (Reply : TMC_Types.TMC2240.UART_Data_Message; Register : TMC_Types.TMC2240.UART_Register_Address) return Boolean
+   is (Reply.Content.Register'Valid and then Reply.Content.Register = Register);
+   --  Return whether Reply is a frame for Register. A corrupt frame can hold an unassigned register address, which is
+   --  not a valid discriminant of the typed frame, so check this before reading the register's data from Reply.
+
+   function Wire_Image (Bytes : TMC_Types.TMC2240.UART_Data_Byte_Array) return String;
+   --  Return Bytes in hexadecimal in the order they are sent, for logging a frame whose fields may not be valid.
+
+   procedure Report_UART_Failure (Occurrence : Ada.Exceptions.Exception_Occurrence)
+   with No_Return;
+   --  Report Occurrence, a TMC_UART_Error, with Report_Recoverable_Error and raise Hardware_Communication_Error. Use
+   --  this where a failed register access must end the run, which a TMC_UART_Error would otherwise make fatal.
 
    task type UART_Motor_Manager is
       entry Setup (Regs : TMC2240_Registers; Motor : Motor_Name; Status_Emitter : Status_Manager.Status_Emitter);
@@ -512,10 +538,13 @@ private
       --  the same thing. Specifically, if we had a discriminant then we would have to initialize these in the
       --  `Module_Instance` declaration, which is broken by the unfixed part of this bug:
       --  https://gcc.gnu.org/bugzilla/show_bug.cgi?id=124282
-      Kind    : Motor_Hardware_Kind := Basic_Motor_Kind;
-      Motor   : Motor_Name := Motor_Name'First;
-      Started : Boolean := False;
-      UART    : UART_Motor_Manager_Pointers.Ref := UART_Motor_Manager_Pointers.Null_Ref;
+      Kind     : Motor_Hardware_Kind := Basic_Motor_Kind;
+      Motor    : Motor_Name := Motor_Name'First;
+      Started  : Boolean := False;
+      UART     : UART_Motor_Manager_Pointers.Ref := UART_Motor_Manager_Pointers.Null_Ref;
+      CHOPCONF : TMC_Types.TMC2240.CHOPCONF;
+      --  The CHOPCONF that the module configures for Motor, which Finalize writes with TOFF cleared. Set before
+      --  Started.
    end record
    with
      Dynamic_Predicate =>
@@ -524,7 +553,8 @@ private
 
    overriding
    procedure Finalize (Object : in out TMC_Motor_Manager);
-   --  Stop the UART manager and disable the driver if the module was started.
+   --  Stop the UART manager and disable the driver if the module was started. A manager that does not stop within
+   --  Worker_Stop_Timeout is abandoned without disabling the driver, and Hardware_Communication_Error is raised.
 
    type Motor_Manager_Map is array (Motor_Name) of TMC_Motor_Manager;
 

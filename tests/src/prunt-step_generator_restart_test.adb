@@ -276,7 +276,7 @@ package body Prunt.Step_Generator_Restart_Test is
             return False;
          end Pin_Motor;
 
-         procedure Setup_Loop_Move (Data : Boolean) is null;
+         procedure Setup_Loop_Move (Data : Boolean; Repeated_Step : Length) is null;
          procedure Start_Block (Data : Boolean; Index : Command_Index) is null;
          procedure Start_Corner (Index : Command_Index; Data : Boolean) is null;
 
@@ -704,7 +704,7 @@ package body Prunt.Step_Generator_Restart_Test is
                return False;
             end Pin_Motor;
 
-            procedure Setup_Loop_Move (Resetting_Data : Boolean) is null;
+            procedure Setup_Loop_Move (Resetting_Data : Boolean; Repeated_Step : Length) is null;
             procedure Start_Block (Resetting_Data : Boolean; Index : Command_Index) is null;
             procedure Start_Corner (Index : Command_Index; Extra : Data) is null;
 
@@ -974,7 +974,7 @@ package body Prunt.Step_Generator_Restart_Test is
             return False;
          end Pin_Motor;
 
-         procedure Setup_Loop_Move (Data : Boolean) is null;
+         procedure Setup_Loop_Move (Data : Boolean; Repeated_Step : Length) is null;
          procedure Start_Block (Data : Boolean; Index : Command_Index) is null;
          procedure Start_Corner (Index : Command_Index; Data : Boolean) is null;
          procedure Wait_Until_Idle (Index : Command_Index) is null;
@@ -1345,7 +1345,7 @@ package body Prunt.Step_Generator_Restart_Test is
             return False;
          end Pin_Motor;
 
-         procedure Setup_Loop_Move (Data : Boolean) is null;
+         procedure Setup_Loop_Move (Data : Boolean; Repeated_Step : Length) is null;
          procedure Start_Block (Data : Boolean; Index : Command_Index) is null;
          procedure Start_Corner (Index : Command_Index; Data : Boolean) is null;
 

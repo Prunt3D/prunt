@@ -293,7 +293,7 @@ package body Prunt.Step_Generator_Shaping_Test is
             return False;
          end Pin_Motor;
 
-         procedure Setup_Loop_Move (Data : Boolean) is null;
+         procedure Setup_Loop_Move (Data : Boolean; Repeated_Step : Length) is null;
          procedure Start_Block (Data : Boolean; Index : Command_Index) is
             pragma Unreferenced (Data, Index);
          begin
@@ -643,7 +643,7 @@ package body Prunt.Step_Generator_Shaping_Test is
             return False;
          end Pin_Motor;
 
-         procedure Setup_Loop_Move (Data : Boolean) is null;
+         procedure Setup_Loop_Move (Data : Boolean; Repeated_Step : Length) is null;
          procedure Start_Block (Data : Boolean; Index : Command_Index) is null;
          procedure Start_Corner (Index : Command_Index; Data : Boolean) is null;
 

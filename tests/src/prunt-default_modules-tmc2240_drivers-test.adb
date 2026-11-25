@@ -18,9 +18,11 @@
 --------------------------------------------------
 
 with Ada.Exceptions;
+with Ada.Real_Time;
 with Ada.Strings.Fixed;
 with Ada.Strings.Unbounded;
 with Prunt.TMC2240_Test_UART;
+with Prunt.Worker_Release_Test_Support;
 with VSS.Strings.Conversions;
 
 package body Prunt.Default_Modules.TMC2240_Drivers.Test is
@@ -137,28 +139,35 @@ package body Prunt.Default_Modules.TMC2240_Drivers.Test is
       end loop;
    end Test_Constant_Off_Time_Offset_Range;
 
+   function Create_UART_Manager return UART_Motor_Manager;
+
+   function Create_UART_Manager return UART_Motor_Manager is
+   begin
+      return Result : UART_Motor_Manager;
+   end Create_UART_Manager;
+
    procedure Test_Disable_After_Manager_Termination (T : in out Trendy_Test.Operation'Class) is
-      Motor        : constant Motor_Name := Motor_Name'First;
-      Registers    : constant TMC2240_Registers :=
+      Motor              : constant Motor_Name := Motor_Name'First;
+      Disabled_In_Config : constant TMC2240_Registers :=
+        Generate_Default_Registers
+          (Config              => (IRUN => 0.5, others => <>),
+           Motor_Enabled       => False,
+           Report_Config_Error => Ignore_Config_Error'Access,
+           Motor               => Motor,
+           Distance_Per_Step   => 0.01 * mm);
+      Enabled_In_Config  : constant TMC2240_Registers :=
         Generate_Default_Registers
           (Config              => (IRUN => 0.5, others => <>),
            Motor_Enabled       => True,
            Report_Config_Error => Ignore_Config_Error'Access,
            Motor               => Motor,
            Distance_Per_Step   => 0.01 * mm);
-      Emitter      : Status_Manager.Status_Emitter;
-      Setup_Failed : Boolean := False;
-
-      function Create_UART_Manager return UART_Motor_Manager;
-
-      function Create_UART_Manager return UART_Motor_Manager is
-      begin
-         return Result : UART_Motor_Manager;
-      end Create_UART_Manager;
+      Emitter            : Status_Manager.Status_Emitter;
+      Enable_Failed      : Boolean := False;
    begin
-      T.Register;
+      T.Register (Parallelize => False);
       TMC2240_Test_UART.Reset;
-      T.Assert (Registers.CHOPCONF.TOFF /= Disable_Driver, "the default configuration enables the driver");
+      T.Assert (Enabled_In_Config.CHOPCONF.TOFF /= Disable_Driver, "the default configuration enables the driver");
 
       begin
          declare
@@ -167,24 +176,36 @@ package body Prunt.Default_Modules.TMC2240_Drivers.Test is
             Manager.Kind := TMC2240_UART_Kind;
             Manager.Motor := Motor;
             Manager.UART.Set (Create_UART_Manager'Access);
+            Manager.CHOPCONF := Disabled_In_Config.CHOPCONF;
             Manager.Started := True;
+            Manager.UART.Get.Setup (Disabled_In_Config, Motor, Emitter);
 
-            --  The enabling CHOPCONF write reaches the driver, but its readback is lost, so the error escapes the
-            --  Setup entry body and terminates the manager.
-            TMC2240_Test_UART.Drop_Next_Readback (CHOPCONF_Address);
+            --  Enabling a motor that the configuration disables is a programming error, which escapes the Enable entry
+            --  body and terminates the manager.
             begin
-               Manager.UART.Get.Setup (Registers, Motor, Emitter);
+               Manager.UART.Get.Enable;
             exception
-               when TMC_UART_Error =>
-                  Setup_Failed := True;
+               when Constraint_Error =>
+                  Enable_Failed := True;
             end;
 
-            T.Assert (Setup_Failed, "a missing CHOPCONF readback fails Setup");
-            T.Assert
-              (TMC2240_Test_UART.CHOPCONF.TOFF /= Disable_Driver, "the unconfirmed write left the driver enabled");
-            while not Manager.UART.Get.Element.all'Terminated loop
-               delay 0.001;
-            end loop;
+            T.Assert (Enable_Failed, "enabling a motor disabled in config fails");
+            declare
+               use type Ada.Real_Time.Time;
+               Deadline : constant Ada.Real_Time.Time := Ada.Real_Time.Clock + Ada.Real_Time.Seconds (30);
+            begin
+               while not Manager.UART.Get.Element.all'Terminated and then Ada.Real_Time.Clock < Deadline loop
+                  delay 0.001;
+               end loop;
+            end;
+            T.Assert (Manager.UART.Get.Element.all'Terminated, "the failed Enable terminates the manager");
+
+            --  Leave the driver enabled, as an earlier configuration might have, so that only cleanup can disable it.
+            Write_And_Validate
+              ((Bytes_Mode => False,
+                Content    =>
+                  (Register => CHOPCONF_Address, CHOPCONF_Data => Enabled_In_Config.CHOPCONF, others => <>)),
+               Motor);
          end;
       exception
          when E : Program_Error =>
@@ -196,6 +217,265 @@ package body Prunt.Default_Modules.TMC2240_Drivers.Test is
       T.Assert
         (TMC2240_Test_UART.CHOPCONF.TOFF = Disable_Driver, "cleanup disables the driver after the manager terminates");
    end Test_Disable_After_Manager_Termination;
+
+   procedure Test_UART_Failures_Are_Recoverable (T : in out Trendy_Test.Operation'Class) is
+      Motor     : constant Motor_Name := Motor_Name'First;
+      Registers : constant TMC2240_Registers :=
+        Generate_Default_Registers
+          (Config              => (IRUN => 0.5, others => <>),
+           Motor_Enabled       => True,
+           Report_Config_Error => Ignore_Config_Error'Access,
+           Motor               => Motor,
+           Distance_Per_Step   => 0.01 * mm);
+      Emitter   : Status_Manager.Status_Emitter;
+
+      type Failing_Entry is (Setup_Entry, Enable_Entry, Disable_Entry);
+
+      procedure Check (Failing : Failing_Entry);
+      --  Lose the CHOPCONF readback of the write that Failing makes and check that the error is reported as
+      --  recoverable, that the manager survives it, and that cleanup still disables the driver.
+
+      procedure Check (Failing : Failing_Entry) is
+         Name : constant String := Failing'Image;
+      begin
+         TMC2240_Test_UART.Reset;
+
+         begin
+            declare
+               Manager : TMC_Motor_Manager;
+            begin
+               Manager.Kind := TMC2240_UART_Kind;
+               Manager.Motor := Motor;
+               Manager.UART.Set (Create_UART_Manager'Access);
+               Manager.CHOPCONF := Registers.CHOPCONF;
+               Manager.Started := True;
+               if Failing /= Setup_Entry then
+                  Manager.UART.Get.Setup (Registers, Motor, Emitter);
+               end if;
+
+               TMC2240_Test_UART.Drop_Next_Readback (CHOPCONF_Address);
+               begin
+                  case Failing is
+                     when Setup_Entry   =>
+                        Manager.UART.Get.Setup (Registers, Motor, Emitter);
+
+                     when Enable_Entry  =>
+                        Manager.UART.Get.Enable;
+
+                     when Disable_Entry =>
+                        Manager.UART.Get.Disable;
+                  end case;
+                  T.Fail (Name & ": a missing CHOPCONF readback must fail the call");
+               exception
+                  when Hardware_Communication_Error =>
+                     null;
+                  when E : TMC_UART_Error | Tasking_Error =>
+                     T.Fail
+                       (Name
+                        & ": the caller must get Hardware_Communication_Error, got "
+                        & Ada.Exceptions.Exception_Name (E));
+               end;
+
+               T.Assert
+                 (TMC2240_Test_UART.Reported_Error_Count = 1,
+                  Name & ": the failure is reported once, got" & TMC2240_Test_UART.Reported_Error_Count'Image);
+               T.Assert
+                 (Ada.Strings.Fixed.Index
+                    (TMC2240_Test_UART.Last_Reported_Error_Message, "No response from motor driver")
+                  /= 0,
+                  Name & ": the report keeps the UART error: " & TMC2240_Test_UART.Last_Reported_Error_Message);
+
+               --  The manager survives the failure but rejects further operations without reporting them again.
+               begin
+                  Manager.UART.Get.Disable;
+                  T.Fail (Name & ": the manager must reject operations after a failure");
+               exception
+                  when Hardware_Communication_Error =>
+                     null;
+                  when Tasking_Error =>
+                     T.Fail (Name & ": the failure terminated the manager");
+               end;
+               T.Assert
+                 (TMC2240_Test_UART.Reported_Error_Count = 1,
+                  Name & ": a rejected operation does not report the failure again");
+            end;
+         exception
+            when E : Program_Error =>
+               T.Fail (Name & ": cleanup must not fail: " & Ada.Exceptions.Exception_Information (E));
+         end;
+
+         T.Assert (TMC2240_Test_UART.CHOPCONF.TOFF = Disable_Driver, Name & ": cleanup disables the driver");
+      end Check;
+   begin
+      T.Register (Parallelize => False);
+
+      for Failing in Failing_Entry loop
+         Check (Failing);
+      end loop;
+   end Test_UART_Failures_Are_Recoverable;
+
+   procedure Test_Disable_Without_Readback (T : in out Trendy_Test.Operation'Class) is
+      Motor          : constant Motor_Name := Motor_Name'First;
+      Registers      : constant TMC2240_Registers :=
+        Generate_Default_Registers
+          (Config              => (IRUN => 0.5, others => <>),
+           Motor_Enabled       => True,
+           Report_Config_Error => Ignore_Config_Error'Access,
+           Motor               => Motor,
+           Distance_Per_Step   => 0.01 * mm);
+      Emitter        : Status_Manager.Status_Emitter;
+      Cleanup_Failed : Boolean := False;
+   begin
+      T.Register (Parallelize => False);
+      TMC2240_Test_UART.Reset;
+
+      begin
+         declare
+            Manager : TMC_Motor_Manager;
+         begin
+            Manager.Kind := TMC2240_UART_Kind;
+            Manager.Motor := Motor;
+            Manager.UART.Set (Create_UART_Manager'Access);
+            Manager.CHOPCONF := Registers.CHOPCONF;
+            Manager.Started := True;
+            Manager.UART.Get.Setup (Registers, Motor, Emitter);
+            T.Assert (TMC2240_Test_UART.CHOPCONF.TOFF /= Disable_Driver, "setup enables the driver");
+
+            --  The driver still receives writes, but the next CHOPCONF reply is lost.
+            TMC2240_Test_UART.Drop_Next_Readback (CHOPCONF_Address);
+         end;
+      exception
+         when Program_Error =>
+            --  Finalize reports the unconfirmed disable, which is re-raised as Program_Error after leaving the block.
+            Cleanup_Failed := True;
+      end;
+
+      T.Assert (Cleanup_Failed, "cleanup reports a disable that the driver did not confirm");
+      T.Assert
+        (TMC2240_Test_UART.CHOPCONF.TOFF = Disable_Driver, "cleanup sends the disable even when replies are lost");
+   end Test_Disable_Without_Readback;
+
+   procedure Test_Stalled_Manager_Release (T : in out Trendy_Test.Operation'Class) is
+      Motor          : constant Motor_Name := Motor_Name'First;
+      Registers      : constant TMC2240_Registers :=
+        Generate_Default_Registers
+          (Config              => (IRUN => 0.5, others => <>),
+           Motor_Enabled       => True,
+           Report_Config_Error => Ignore_Config_Error'Access,
+           Motor               => Motor,
+           Distance_Per_Step   => 0.01 * mm);
+      Emitter        : Status_Manager.Status_Emitter;
+      Orphan         : UART_Motor_Manager_Pointers.Ref;
+      Read_Stalled   : Boolean := False;
+      Release_Failed : Boolean := False;
+      Disabled       : Boolean;
+   begin
+      T.Register (Parallelize => False);
+      TMC2240_Test_UART.Reset;
+
+      begin
+         declare
+            Manager : TMC_Motor_Manager;
+         begin
+            Manager.Kind := TMC2240_UART_Kind;
+            Manager.Motor := Motor;
+            Manager.UART.Set (Create_UART_Manager'Access);
+            Manager.CHOPCONF := Registers.CHOPCONF;
+            Manager.Started := True;
+            Manager.UART.Get.Setup (Registers, Motor, Emitter);
+
+            --  The first status poll gets stuck in its UART read.
+            TMC2240_Test_UART.Reads.Reset (Worker_Release_Test_Support.Stall);
+            Manager.UART.Get.Start_Polling;
+            Read_Stalled := Worker_Release_Test_Support.Read_Seen (TMC2240_Test_UART.Reads, Timeout => 30.0);
+            Orphan := Manager.UART;
+         end;
+      exception
+         when Program_Error =>
+            --  Finalize gives up on the manager, which is re-raised as Program_Error after leaving the block.
+            Release_Failed := True;
+      end;
+      Disabled := TMC2240_Test_UART.CHOPCONF.TOFF = Disable_Driver;
+
+      --  Let the abandoned manager finish its read and stop it, so that it cannot keep the test program running.
+      TMC2240_Test_UART.Reads.Reset (Worker_Release_Test_Support.Succeed);
+      select
+         Orphan.Get.Stop;
+      or
+         delay 30.0;
+      end select;
+      declare
+         use type Ada.Real_Time.Time;
+         Deadline : constant Ada.Real_Time.Time := Ada.Real_Time.Clock + Ada.Real_Time.Seconds (30);
+      begin
+         while not Orphan.Get.Element.all'Terminated and then Ada.Real_Time.Clock < Deadline loop
+            delay 0.001;
+         end loop;
+      end;
+
+      T.Assert (Read_Stalled, "the manager polls the driver");
+      T.Assert (Release_Failed, "release gives up on a manager stuck in a UART call");
+      T.Assert (Worker_Was_Abandoned, "giving up on the manager stops the controller from starting another run");
+      T.Assert (not Disabled, "release does not wait on the stuck UART to disable the driver");
+      T.Assert (Orphan.Get.Element.all'Terminated, "the abandoned manager stops once its read returns");
+   end Test_Stalled_Manager_Release;
+
+   procedure Test_Malformed_Replies_Are_UART_Errors (T : in out Trendy_Test.Operation'Class) is
+      Motor     : constant Motor_Name := Motor_Name'First;
+      Registers : constant TMC2240_Registers :=
+        Generate_Default_Registers
+          (Config              => (IRUN => 0.5, others => <>),
+           Motor_Enabled       => True,
+           Report_Config_Error => Ignore_Config_Error'Access,
+           Motor               => Motor,
+           Distance_Per_Step   => 0.01 * mm);
+      Write     : constant UART_Data_Message :=
+        (Bytes_Mode => False,
+         Content    => (Register => CHOPCONF_Address, CHOPCONF_Data => Registers.CHOPCONF, others => <>));
+
+      procedure Check (Name : String; Keep_CRC_Valid : Boolean);
+      --  Give a write's readback and then a read's reply an unassigned register address and check that both fail with
+      --  TMC_UART_Error, which the callers turn into recoverable errors.
+
+      procedure Check (Name : String; Keep_CRC_Valid : Boolean) is
+         Write_Rejected : Boolean := False;
+         Read_Rejected  : Boolean := False;
+      begin
+         TMC2240_Test_UART.Reset;
+         TMC2240_Test_UART.Corrupt_Next_Readback (CHOPCONF_Address, Keep_CRC_Valid);
+         begin
+            Write_And_Validate (Write, Motor);
+         exception
+            when TMC_UART_Error =>
+               Write_Rejected := True;
+         end;
+
+         TMC2240_Test_UART.Corrupt_Next_Readback (CHOPCONF_Address, Keep_CRC_Valid);
+         begin
+            declare
+               Reply : constant UART_Data_Message := Read (CHOPCONF_Address, Motor);
+               pragma Unreferenced (Reply);
+            begin
+               null;
+            end;
+         exception
+            when TMC_UART_Error =>
+               Read_Rejected := True;
+         end;
+
+         T.Assert (Write_Rejected, Name & ": a readback with an unassigned register address fails the write");
+         T.Assert (Read_Rejected, Name & ": a reply with an unassigned register address fails the read");
+      exception
+         when E : Constraint_Error =>
+            T.Fail
+              (Name & ": a malformed reply must raise TMC_UART_Error, got " & Ada.Exceptions.Exception_Message (E));
+      end Check;
+   begin
+      T.Register (Parallelize => False);
+
+      Check ("bad CRC", Keep_CRC_Valid => False);
+      Check ("matching CRC", Keep_CRC_Valid => True);
+   end Test_Malformed_Replies_Are_UART_Errors;
 
    procedure Test_Supply_Voltage_Check (T : in out Trendy_Test.Operation'Class) is
       Motor : constant Motor_Name := Motor_Name'First;
@@ -278,6 +558,68 @@ package body Prunt.Default_Modules.TMC2240_Drivers.Test is
       end;
    end Test_Supply_Voltage_Check;
 
+   function Normal_Registers (Config : User_Config_TMC2240) return Homing_Registers;
+   --  Return the homing registers as initialization leaves them for Config on the first motor.
+
+   function Normal_Registers (Config : User_Config_TMC2240) return Homing_Registers is
+      Defaults : constant TMC2240_Registers :=
+        Generate_Default_Registers
+          (Config              => Config,
+           Motor_Enabled       => True,
+           Report_Config_Error => Ignore_Config_Error'Access,
+           Motor               => Motor_Name'First,
+           Distance_Per_Step   => 0.01 * mm);
+   begin
+      return
+        (GCONF      => Defaults.GCONF,
+         IHOLD_IRUN => Defaults.IHOLD_IRUN,
+         TPWMTHRS   => Defaults.TPWMTHRS,
+         TCOOLTHRS  => Defaults.TCOOLTHRS,
+         THIGH      => Defaults.THIGH,
+         COOLCONF   =>
+           (SEMIN      => 0,
+            Reserved_1 => 0,
+            SEUP       => 0,
+            Reserved_2 => 0,
+            SEMAX      => 0,
+            Reserved_3 => 0,
+            SEDN       => 0,
+            SEIMIN     => 0,
+            SGT        => 5,
+            Reserved_4 => 0,
+            SFILT      => TMC_Types.False,
+            Reserved_5 => 0),
+         SG4_THRS   =>
+           (SG4_Thrs => 7, SG4_Filt_En => TMC_Types.False, SG_Angle_Offset => TMC_Types.False, Reserved_2 => 0));
+   end Normal_Registers;
+
+   function Create_Instance (Config : User_Config_TMC2240) return My_Modules.Module_Instance_Shared_Pointers.Ref;
+   --  Create an initialized but not started instance where every motor is an enabled TMC2240 motor with Config.
+
+   function Create_Instance (Config : User_Config_TMC2240) return My_Modules.Module_Instance_Shared_Pointers.Ref is
+      Motor_Drivers_Ref : constant My_Modules.Module_Instance_Shared_Pointers.Ref :=
+        Create_Motor_Drivers_Instance (Enabled => True);
+      Emitter           : Status_Manager.Status_Emitter;
+
+      function Create return My_Modules.Module_Instance_Parent'Class;
+
+      function Create return My_Modules.Module_Instance_Parent'Class is
+      begin
+         return Result : Module_Instance do
+            Result.Initialize
+              (Config_In                         =>
+                 (Motors => [others => (Fixed_Kind => TMC2240_UART_Kind, TMC2240_Parameters => Config)]),
+               Motor_Drivers_Module_Instance_Ref => Motor_Drivers_Ref,
+               Report_Config_Error               => Ignore_Config_Error'Access,
+               Status_Emitter_In                 => Emitter);
+         end return;
+      end Create;
+   begin
+      return Result : My_Modules.Module_Instance_Shared_Pointers.Ref do
+         Result.Set (Create'Access);
+      end return;
+   end Create_Instance;
+
    procedure Test_Homing_Keeps_StallGuard_Active (T : in out Trendy_Test.Operation'Class) is
       Motor : constant Motor_Name := Motor_Name'First;
 
@@ -285,41 +627,6 @@ package body Prunt.Default_Modules.TMC2240_Drivers.Test is
         (Kind => StallGuard4_Homing_Detector, Motor => Motor, Enable_Filter => True, SG4_Threshold => 100);
       SG2 : constant Homing_Driver_Parameters :=
         (Kind => StallGuard2_Homing_Detector, Motor => Motor, Enable_Filter => True, SG2_Threshold => -3);
-
-      function Normal_Registers (Config : User_Config_TMC2240) return Homing_Registers;
-      --  Return the homing registers as initialization leaves them for Config.
-
-      function Normal_Registers (Config : User_Config_TMC2240) return Homing_Registers is
-         Defaults : constant TMC2240_Registers :=
-           Generate_Default_Registers
-             (Config              => Config,
-              Motor_Enabled       => True,
-              Report_Config_Error => Ignore_Config_Error'Access,
-              Motor               => Motor,
-              Distance_Per_Step   => 0.01 * mm);
-      begin
-         return
-           (GCONF      => Defaults.GCONF,
-            IHOLD_IRUN => Defaults.IHOLD_IRUN,
-            TPWMTHRS   => Defaults.TPWMTHRS,
-            TCOOLTHRS  => Defaults.TCOOLTHRS,
-            THIGH      => Defaults.THIGH,
-            COOLCONF   =>
-              (SEMIN      => 0,
-               Reserved_1 => 0,
-               SEUP       => 0,
-               Reserved_2 => 0,
-               SEMAX      => 0,
-               Reserved_3 => 0,
-               SEDN       => 0,
-               SEIMIN     => 0,
-               SGT        => 5,
-               Reserved_4 => 0,
-               SFILT      => TMC_Types.False,
-               Reserved_5 => 0),
-            SG4_THRS   =>
-              (SG4_Thrs => 7, SG4_Filt_En => TMC_Types.False, SG_Angle_Offset => TMC_Types.False, Reserved_2 => 0));
-      end Normal_Registers;
 
       --  THIGH is 50 mm/s and TPWMTHRS is 20 mm/s, both well below a typical homing velocity.
       SpreadCycle_Normal : constant Homing_Registers :=
@@ -385,6 +692,149 @@ package body Prunt.Default_Modules.TMC2240_Drivers.Test is
          and then TMC2240_Test_UART.Last_Write (THIGH_Address).Content.THIGH_Data = Hybrid_Normal.THIGH,
          "restoring after homing writes the normal velocity thresholds back");
    end Test_Homing_Keeps_StallGuard_Active;
+
+   procedure Test_Homing_UART_Failures_Are_Recoverable (T : in out Trendy_Test.Operation'Class) is
+      Motor  : constant Motor_Name := Motor_Name'First;
+      SG2    : constant Homing_Driver_Parameters :=
+        (Kind => StallGuard2_Homing_Detector, Motor => Motor, Enable_Filter => False, SG2_Threshold => 0);
+      Config : constant User_Config_TMC2240 := (IRUN => 0.5, IRUN_During_Homing => 0.25, others => <>);
+   begin
+      T.Register (Parallelize => False);
+      TMC2240_Test_UART.Reset;
+
+      declare
+         Normal       : constant Homing_Registers := Normal_Registers (Config);
+         Instance_Ref : My_Modules.Module_Instance_Shared_Pointers.Ref;
+
+         procedure Expect_Reported_Failure (Name : String; Reports : Natural);
+         --  Check that the failed call reported its UART error, which brings the count of reported errors to Reports.
+
+         procedure Expect_Reported_Failure (Name : String; Reports : Natural) is
+         begin
+            T.Assert
+              (TMC2240_Test_UART.Reported_Error_Count = Reports,
+               Name
+               & ": expected"
+               & Reports'Image
+               & " reported errors, got"
+               & TMC2240_Test_UART.Reported_Error_Count'Image);
+            T.Assert
+              (Ada.Strings.Fixed.Index (TMC2240_Test_UART.Last_Reported_Error_Message, "No response from motor driver")
+               /= 0,
+               Name & ": the report keeps the UART error: " & TMC2240_Test_UART.Last_Reported_Error_Message);
+         end Expect_Reported_Failure;
+      begin
+         Instance_Ref := Create_Instance (Config);
+
+         --  The simulated driver has no registers yet, so saving the normal registers gets no reply.
+         begin
+            Module_Instance (Instance_Ref.Get.Element.all).Configure_Homing (SG2);
+            T.Fail ("configuring homing must fail when the driver does not answer");
+         exception
+            when Hardware_Communication_Error =>
+               Expect_Reported_Failure ("configure", 1);
+         end;
+
+         Write_Homing_Registers (Normal, Motor);
+         Module_Instance (Instance_Ref.Get.Element.all).Configure_Homing (SG2);
+         T.Assert
+           (TMC2240_Test_UART.Last_Write (GCONF_Address).Content.GCONF_Data.Diag0_Stall = TMC_Types.True,
+            "configuring homing succeeds once the driver answers");
+
+         TMC2240_Test_UART.Drop_Next_Readback (GCONF_Address);
+         begin
+            Module_Instance (Instance_Ref.Get.Element.all).Restore_After_Homing (SG2);
+            T.Fail ("restoring after homing must fail when a readback is lost");
+         exception
+            when Hardware_Communication_Error =>
+               Expect_Reported_Failure ("restore", 2);
+         end;
+
+         --  The failed restore keeps the saved registers, so cancellation restores them again.
+         TMC2240_Test_UART.Drop_Next_Readback (GCONF_Address);
+         begin
+            Module_Instance (Instance_Ref.Get.Element.all).Handle_Cancel (0, 0, [others => 0.0 * mm]);
+            T.Fail ("cancellation must fail when a restoring readback is lost");
+         exception
+            when Hardware_Communication_Error =>
+               Expect_Reported_Failure ("cancel", 3);
+         end;
+
+         Module_Instance (Instance_Ref.Get.Element.all).Handle_Cancel (0, 0, [others => 0.0 * mm]);
+         T.Assert (TMC2240_Test_UART.Reported_Error_Count = 3, "a successful cancellation reports nothing");
+         T.Assert
+           (TMC2240_Test_UART.Last_Write (GCONF_Address).Content.GCONF_Data = Normal.GCONF
+            and then TMC2240_Test_UART.Last_Write (IHOLD_IRUN_Address).Content.IHOLD_IRUN_Data = Normal.IHOLD_IRUN,
+            "cancellation writes the normal registers back");
+      end;
+   exception
+      when E : TMC_UART_Error =>
+         T.Fail
+           ("a UART error must reach the caller as Hardware_Communication_Error: "
+            & Ada.Exceptions.Exception_Message (E));
+   end Test_Homing_UART_Failures_Are_Recoverable;
+
+   procedure Test_StallGuard2_Requires_SpreadCycle (T : in out Trendy_Test.Operation'Class) is
+      Motor                    : constant Motor_Name := Motor_Name'First;
+      SG2                      : constant Homing_Driver_Parameters :=
+        (Kind => StallGuard2_Homing_Detector, Motor => Motor, Enable_Filter => False, SG2_Threshold => 0);
+      SpreadCycle_Config       : constant User_Config_TMC2240 :=
+        (IRUN => 0.5, IRUN_During_Homing => 0.25, others => <>);
+      Constant_Off_Time_Config : constant User_Config_TMC2240 :=
+        (IRUN               => 0.5,
+         IRUN_During_Homing => 0.25,
+         CHM                => (Kind => Constant_Off_Time, Constant_Off_Time => <>),
+         others             => <>);
+      Refused                  : Boolean := False;
+   begin
+      T.Register (Parallelize => False);
+      TMC2240_Test_UART.Reset;
+
+      declare
+         SpreadCycle_Ref       : constant My_Modules.Module_Instance_Shared_Pointers.Ref :=
+           Create_Instance (SpreadCycle_Config);
+         Constant_Off_Time_Ref : constant My_Modules.Module_Instance_Shared_Pointers.Ref :=
+           Create_Instance (Constant_Off_Time_Config);
+      begin
+         T.Assert
+           (Module_Instance (SpreadCycle_Ref.Get.Element.all).SpreadCycle_Is_Selected_In_Config (Motor)
+            and then
+              not Module_Instance (Constant_Off_Time_Ref.Get.Element.all).SpreadCycle_Is_Selected_In_Config (Motor),
+            "only a SpreadCycle CHM selects SpreadCycle");
+
+         --  The constant off-time chopper is all that clearing En_PWM_Mode would leave StallGuard2 with.
+         begin
+            Module_Instance (Constant_Off_Time_Ref.Get.Element.all).Configure_Homing (SG2);
+         exception
+            when Constraint_Error =>
+               Refused := True;
+         end;
+         T.Assert (Refused, "StallGuard2 homing is refused for a constant off-time chopper");
+         T.Assert (not TMC2240_Test_UART.Was_Written (GCONF_Address), "the refused homing writes no register");
+      end;
+   end Test_StallGuard2_Requires_SpreadCycle;
+
+   procedure Test_Release_Stops_StallGuard_Capture (T : in out Trendy_Test.Operation'Class) is
+      Motor  : constant Motor_Name := Motor_Name'First;
+      SG2    : constant Homing_Driver_Parameters :=
+        (Kind => StallGuard2_Homing_Detector, Motor => Motor, Enable_Filter => False, SG2_Threshold => 0);
+      Config : constant User_Config_TMC2240 := (IRUN => 0.5, IRUN_During_Homing => 0.25, others => <>);
+   begin
+      T.Register (Parallelize => False);
+      TMC2240_Test_UART.Reset;
+      Write_Homing_Registers (Normal_Registers (Config), Motor);
+
+      --  A run can end, and its modules be released, between the blocks that begin and end a capture.
+      declare
+         Instance_Ref : constant My_Modules.Module_Instance_Shared_Pointers.Ref := Create_Instance (Config);
+      begin
+         Module_Instance (Instance_Ref.Get.Element.all).Begin_StallGuard_Capture (SG2);
+         T.Assert (TMC2240_Test_UART.Capture_Running, "the capture starts");
+      end;
+
+      T.Assert
+        (not TMC2240_Test_UART.Capture_Running, "releasing the module stops a running capture, which holds the UART");
+   end Test_Release_Stops_StallGuard_Capture;
 
    procedure Test_StallGuard_Capture_Query (T : in out Trendy_Test.Operation'Class) is
       Motor : constant Motor_Name := Motor_Name'First;
@@ -470,12 +920,19 @@ package body Prunt.Default_Modules.TMC2240_Drivers.Test is
    function All_Tests return Trendy_Test.Test_Group
    is (Trendy_Test.Test_Group'
          [Test_Disable_After_Manager_Termination'Unrestricted_Access,
+          Test_UART_Failures_Are_Recoverable'Unrestricted_Access,
+          Test_Disable_Without_Readback'Unrestricted_Access,
+          Test_Stalled_Manager_Release'Unrestricted_Access,
+          Test_Malformed_Replies_Are_UART_Errors'Unrestricted_Access,
           Test_Excessive_Hysteresis_Reports_Config_Error'Unrestricted_Access,
           Test_Constant_Off_Time_Offset_Range'Unrestricted_Access,
           Test_Supply_Voltage_Check'Unrestricted_Access,
           Test_Homing_Keeps_StallGuard_Active'Unrestricted_Access,
+          Test_Homing_UART_Failures_Are_Recoverable'Unrestricted_Access,
           Test_Velocity_Thresholds_Use_256_Microsteps'Unrestricted_Access,
           Test_StallGuard_Capture_Query'Unrestricted_Access,
-          Test_StallGuard_Capture_Steps_Per_Read'Unrestricted_Access]);
+          Test_StallGuard_Capture_Steps_Per_Read'Unrestricted_Access,
+          Test_Release_Stops_StallGuard_Capture'Unrestricted_Access,
+          Test_StallGuard2_Requires_SpreadCycle'Unrestricted_Access]);
 
 end Prunt.Default_Modules.TMC2240_Drivers.Test;

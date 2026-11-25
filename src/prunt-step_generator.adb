@@ -514,7 +514,8 @@ package body Prunt.Step_Generator is
 
       procedure Ignore_Corner_ID_Publication (Corner_ID : Planner_Corner_ID);
 
-      procedure Reject_Pause_Loop_Move_Setup (Resetting_Data : Pause_Planner.Flush_Resetting_Data_Type);
+      procedure Reject_Pause_Loop_Move_Setup
+        (Resetting_Data : Pause_Planner.Flush_Resetting_Data_Type; Repeated_Step : Length);
 
       function No_Pause_Motor_Is_Pinned
         (Resetting_Data : Pause_Planner.Flush_Resetting_Data_Type; Transform : Kinematic_Transform; Motor : Motor_Name)
@@ -550,7 +551,8 @@ package body Prunt.Step_Generator is
       end Ignore_Corner_ID_Publication;
 
       procedure Reject_Pause_Loop_Move_Setup
-        (Resetting_Data : Pause_Planner.Flush_Resetting_Data_Type with Unreferenced) is
+        (Resetting_Data : Pause_Planner.Flush_Resetting_Data_Type with Unreferenced;
+         Repeated_Step  : Length with Unreferenced) is
       begin
          raise Program_Error with "Homing moves are not allowed in pause plans.";
       end Reject_Pause_Loop_Move_Setup;

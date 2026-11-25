@@ -1132,10 +1132,10 @@ package body Prunt.Controller is
 
    overriding
    function Flush_Loop_Move
-     (This               : Planner_Wrapper;
-      Stop_Conditions    : Stop_Condition_Array;
-      Maximum_Loop_Count : Loop_Move_Count;
-      Extra_Data         : Extra_Block_Resetting_Data'Class := Extra_Block_Resetting_Data'(null record))
+     (This            : Planner_Wrapper;
+      Stop_Conditions : Stop_Condition_Array;
+      Maximum_Travel  : Length;
+      Extra_Data      : Extra_Block_Resetting_Data'Class := Extra_Block_Resetting_Data'(null record))
       return Position_Offset is
    begin
       if This.Target = Pause_Planner_Target then
@@ -1145,7 +1145,7 @@ package body Prunt.Controller is
       declare
          Loop_Data : constant Loop_Move_Block_End_Data :=
            (Nested_Data => Extra_Block_Resetting_Data_Holders.To_Holder (Extra_Data),
-            Setup       => (Stop_Conditions => Stop_Conditions, Maximum_Loop_Count => Maximum_Loop_Count));
+            Request     => (Stop_Conditions => Stop_Conditions, Maximum_Travel => Maximum_Travel));
       begin
          if This.Target = Estimate_Planner_Target then
             return
@@ -1166,11 +1166,11 @@ package body Prunt.Controller is
 
    overriding
    function Flush_Motor_Loop_Move
-     (This               : Planner_Wrapper;
-      Motor              : Motor_Name;
-      Stop_Condition     : Generic_Types.Stop_Condition;
-      Maximum_Loop_Count : Loop_Move_Count;
-      Extra_Data         : Extra_Block_Resetting_Data'Class := Extra_Block_Resetting_Data'(null record))
+     (This           : Planner_Wrapper;
+      Motor          : Motor_Name;
+      Stop_Condition : Generic_Types.Stop_Condition;
+      Maximum_Travel : Length;
+      Extra_Data     : Extra_Block_Resetting_Data'Class := Extra_Block_Resetting_Data'(null record))
       return Position_Offset is
    begin
       if This.Target = Pause_Planner_Target then
@@ -1185,10 +1185,10 @@ package body Prunt.Controller is
       declare
          Loop_Data : constant Motor_Loop_Move_Block_End_Data :=
            (Nested_Data => Extra_Block_Resetting_Data_Holders.To_Holder (Extra_Data),
-            Setup       =>
-              (Stop_Conditions    =>
+            Request     =>
+              (Stop_Conditions =>
                  [others => (Input_Switch => Stop_Condition.Input_Switch, Stop_State => Stop_Condition.Stop_State)],
-               Maximum_Loop_Count => Maximum_Loop_Count),
+               Maximum_Travel  => Maximum_Travel),
             Motor       => Motor);
       begin
          if This.Target = Estimate_Planner_Target then
@@ -3088,6 +3088,11 @@ package body Prunt.Controller is
       end if;
    end Report_External_Error;
 
+   procedure Report_Recoverable_Module_Error (Occurrence : Ada.Exceptions.Exception_Occurrence) is
+   begin
+      Report_External_Error (Occurrence, Is_Fatal => False);
+   end Report_Recoverable_Module_Error;
+
    procedure Request_Machine_Idle_Timeout_Shutdown (Message : String) is
    begin
       begin
@@ -4078,16 +4083,34 @@ package body Prunt.Controller is
       return not Resetting_Data.Is_Empty and then Resetting_Data.Element in Pause_Plan_End_Event;
    end Is_Pause_Plan_Done;
 
-   procedure Setup_Loop_Move (Resetting_Data : Extra_Block_Resetting_Data_Holders.Holder) is
+   procedure Setup_Loop_Move (Resetting_Data : Extra_Block_Resetting_Data_Holders.Holder; Repeated_Step : Length) is
+      procedure Setup (Request : Loop_Move_Request);
+      --  Configure the hardware for Request.
+
+      procedure Setup (Request : Loop_Move_Request) is
+         --  The planner may slow a homing move well below its requested feedrate to stop it within its overtravel, so
+         --  the count comes from the step that is actually repeated rather than from the requested feedrate.
+         Repetitions : constant Dimensionless := Module_Types.Loop_Repetitions (Request.Maximum_Travel, Repeated_Step);
+      begin
+         if Repetitions > Dimensionless (Loop_Move_Count'Last) then
+            raise Constraint_Error
+              with
+                "A loop move was planned too slowly for the hardware loop-count range to cover its maximum travel of"
+                & Request.Maximum_Travel'Image
+                & ".";
+         end if;
+         Setup_For_Loop_Move
+           ((Stop_Conditions => Request.Stop_Conditions, Maximum_Loop_Count => Loop_Move_Count (Repetitions)));
+      end Setup;
    begin
       if Resetting_Data.Is_Empty then
          raise Program_Error with "Got a loop-move block that has no resetting data.";
       elsif Resetting_Data.Element in Gcode_Block_End_Data then
-         Setup_Loop_Move (Gcode_Block_End_Data (Resetting_Data.Element).Nested_Data);
+         Setup_Loop_Move (Gcode_Block_End_Data (Resetting_Data.Element).Nested_Data, Repeated_Step);
       elsif Resetting_Data.Element in Loop_Move_Block_End_Data then
-         Setup_For_Loop_Move (Loop_Move_Block_End_Data (Resetting_Data.Element).Setup);
+         Setup (Loop_Move_Block_End_Data (Resetting_Data.Element).Request);
       elsif Resetting_Data.Element in Motor_Loop_Move_Block_End_Data then
-         Setup_For_Loop_Move (Motor_Loop_Move_Block_End_Data (Resetting_Data.Element).Setup);
+         Setup (Motor_Loop_Move_Block_End_Data (Resetting_Data.Element).Request);
       else
          raise Program_Error with "Got a loop-move block without explicit loop parameters.";
       end if;

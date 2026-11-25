@@ -384,6 +384,9 @@ private
    procedure Request_Machine_Idle_Timeout_Shutdown (Message : String);
    --  Report a recoverable controller error after an M85 timeout.
 
+   procedure Report_Recoverable_Module_Error (Occurrence : Ada.Exceptions.Exception_Occurrence);
+   --  Report Occurrence as a recoverable controller error for a module that has detected a hardware failure itself.
+
    procedure Request_Smart_Plug_Shutdown;
    --  Leave the current block without allowing subsequent hardware commands to run.
 
@@ -448,8 +451,9 @@ private
            Motor_Drivers_Module => Motor_Drivers);
       package TMC2240_Drivers is new
         My_Default_Modules.TMC2240_Drivers
-          (Motor_Hardware       => Hardware.Motor_Hardware,
-           Motor_Drivers_Module => Motor_Drivers);
+          (Motor_Hardware           => Hardware.Motor_Hardware,
+           Motor_Drivers_Module     => Motor_Drivers,
+           Report_Recoverable_Error => Report_Recoverable_Module_Error);
       package Kinematics is new
         My_Default_Modules.Kinematics
           (Transforms           => Transforms,
@@ -805,14 +809,21 @@ private
    function Describe_Block_End (This : Gcode_Block_End_Data) return Block_End_Description
    is (Describe_Nested_Block_End (This.Nested_Data));
 
+   type Loop_Move_Request is record
+      Stop_Conditions : Stop_Condition_Array;
+      Maximum_Travel  : Length;
+   end record;
+   --  A module's loop move. Setup_Loop_Move turns it into the hardware's Loop_Move_Setup once the step generator knows
+   --  how far the command that the hardware repeats moves.
+
    type Loop_Move_Block_End_Data is new Module_Types.Extra_Block_Resetting_Data with record
       Nested_Data : Extra_Block_Resetting_Data_Holders.Holder;
-      Setup       : Loop_Move_Setup;
+      Request     : Loop_Move_Request;
    end record;
 
    type Motor_Loop_Move_Block_End_Data is new Module_Types.Extra_Block_Resetting_Data with record
       Nested_Data : Extra_Block_Resetting_Data_Holders.Holder;
-      Setup       : Loop_Move_Setup;
+      Request     : Loop_Move_Request;
       Motor       : Motor_Name;
    end record;
 
@@ -975,8 +986,10 @@ private
    function Is_Pause_Plan_Done (Resetting_Data : Extra_Block_Resetting_Data_Holders.Holder) return Boolean;
    --  Return True when Resetting_Data marks the terminal block of a generated pause or resume plan.
 
-   procedure Setup_Loop_Move (Resetting_Data : Extra_Block_Resetting_Data_Holders.Holder);
-   --  Configure the hardware from the loop-move block data.
+   procedure Setup_Loop_Move (Resetting_Data : Extra_Block_Resetting_Data_Holders.Holder; Repeated_Step : Length);
+   --  Configure the hardware from the loop-move block data, allowing the repetitions of a command that moves
+   --  Repeated_Step that cover the requested maximum travel. Raises Constraint_Error when they do not fit in a
+   --  Loop_Move_Count.
 
    function Pin_Motor_To_Block_Start
      (Resetting_Data : Extra_Block_Resetting_Data_Holders.Holder;
@@ -1541,20 +1554,20 @@ private
 
    overriding
    function Flush_Loop_Move
-     (This               : Planner_Wrapper;
-      Stop_Conditions    : Stop_Condition_Array;
-      Maximum_Loop_Count : Loop_Move_Count;
-      Extra_Data         : Extra_Block_Resetting_Data'Class := Extra_Block_Resetting_Data'(null record))
+     (This            : Planner_Wrapper;
+      Stop_Conditions : Stop_Condition_Array;
+      Maximum_Travel  : Length;
+      Extra_Data      : Extra_Block_Resetting_Data'Class := Extra_Block_Resetting_Data'(null record))
       return Position_Offset;
    --  Queue a primary-planner loop move.
 
    overriding
    function Flush_Motor_Loop_Move
-     (This               : Planner_Wrapper;
-      Motor              : Motor_Name;
-      Stop_Condition     : Generic_Types.Stop_Condition;
-      Maximum_Loop_Count : Loop_Move_Count;
-      Extra_Data         : Extra_Block_Resetting_Data'Class := Extra_Block_Resetting_Data'(null record))
+     (This           : Planner_Wrapper;
+      Motor          : Motor_Name;
+      Stop_Condition : Generic_Types.Stop_Condition;
+      Maximum_Travel : Length;
+      Extra_Data     : Extra_Block_Resetting_Data'Class := Extra_Block_Resetting_Data'(null record))
       return Position_Offset;
    --  Queue a primary-planner loop move for the selected motor's independently movable group.
 

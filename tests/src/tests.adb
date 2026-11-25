@@ -258,6 +258,7 @@ procedure Tests is
 
    package TMC2240_Test_Drivers is new
      Machine_Idle_Timeout_Test_Default_Modules.TMC2240_Drivers
+       (Motor_Hardware           =>
           [others =>
              (Kind                      => Prunt.TMC2240_UART_Kind,
               Maximum_Delta_Per_Command => 1.0,
@@ -269,6 +270,10 @@ procedure Tests is
               TMC2240_UART_Read         => Prunt.TMC2240_Test_UART.Read'Access,
               TMC2240_Start_Capture     => Prunt.TMC2240_Test_UART.Start_Capture'Access,
               TMC2240_Stop_Capture      => Stop_Test_Capture'Unrestricted_Access)],
+        Motor_Drivers_Module     => Excessive_Extrusion_Motor_Drivers,
+        Report_Recoverable_Error => Prunt.TMC2240_Test_UART.Record_Reported_Error);
+   package TMC2240_Drivers_Test is new
+     TMC2240_Test_Drivers.Test (Create_Motor_Drivers_Instance => Motor_Drivers_Test.Create_Unconfigured_Instance);
    package Excessive_Extrusion_Transforms is new
      Prunt.Kinematic_Transforms
        (Machine_Idle_Timeout_Test_Name,
@@ -533,6 +538,9 @@ procedure Tests is
         Motor_Drivers_Module => No_Input_Switch_Motor_Drivers);
    package No_Input_Switch_TMC2240_Drivers is new
      No_Input_Switch_Default_Modules.TMC2240_Drivers
+       (Motor_Hardware           => No_Input_Switch_Motor_Hardware,
+        Motor_Drivers_Module     => No_Input_Switch_Motor_Drivers,
+        Report_Recoverable_Error => Prunt.TMC2240_Test_UART.Record_Reported_Error);
    package No_Input_Switch_Transforms is new
      Prunt.Kinematic_Transforms (Machine_Idle_Timeout_Test_Name, No_Input_Switch_Controller_Types.Motor_Position);
    package No_Input_Switch_Kinematics is new

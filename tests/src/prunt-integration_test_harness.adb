@@ -162,6 +162,9 @@ package body Prunt.Integration_Test_Harness is
       --  Keep every later loop move repeating, as if its stop condition were never met, until Stop_Hardware.
       --  Clear ends this.
       function Holds_Loop_Moves return Boolean;
+      procedure Trigger_Next_Loop_Move_After (Travel : Length);
+      --  Meet the stop conditions of the next loop move once its repetitions have moved its motors Travel, instead of
+      --  after as many repetitions as the input switch's position plus one. Clear ends this.
       procedure Start_Held_Loop (Command : Queued_Command);
       --  Start repeating the loop move Command instead of executing it with its tail.
       function Held_Loop_Running return Boolean;
@@ -193,6 +196,8 @@ package body Prunt.Integration_Test_Harness is
       Samples                : Sample_Vectors.Vector;
       Events                 : Event_Vectors.Vector;
       Hold_Loops             : Boolean := False;
+      Next_Loop_Travel       : Length := 0.0 * mm;
+      --  Set by Trigger_Next_Loop_Move_After, zero otherwise.
       Held_Loop              : Boolean := False;
       Held_Loop_Delta        : Motor_Position := [others => 0.0];
       Stopped                : Boolean := False;
@@ -425,6 +430,7 @@ package body Prunt.Integration_Test_Harness is
          Samples.Clear;
          Events.Clear;
          Hold_Loops := False;
+         Next_Loop_Travel := 0.0 * mm;
          Held_Loop := False;
          Stopped := False;
       end Clear;
@@ -535,7 +541,14 @@ package body Prunt.Integration_Test_Harness is
                   Executed_Loops     : Loop_Move_Count;
                begin
                   Any_Moving_Motor := True;
-                  Trigger_Loop_Count := Loop_Move_Count (Input_Switch_Name'Pos (Condition.Input_Switch) + 1);
+                  Trigger_Loop_Count :=
+                    (if Next_Loop_Travel > 0.0 * mm
+                     then
+                       Loop_Move_Count
+                         (Dimensionless'Ceiling
+                            (Next_Loop_Travel
+                             / (abs (Command.Pos (Motor) - Last_Motor_Pos (Motor)) * Motor_Unit_Distance)))
+                     else Loop_Move_Count (Input_Switch_Name'Pos (Condition.Input_Switch) + 1));
                   Timed_Out := @ or Trigger_Loop_Count > Setup.Maximum_Loop_Count;
                   Executed_Loops := Loop_Move_Count'Min (Trigger_Loop_Count, Setup.Maximum_Loop_Count);
                   Executed_Command.Pos (Motor) :=
@@ -551,6 +564,7 @@ package body Prunt.Integration_Test_Harness is
          if not Any_Moving_Motor then
             raise Program_Error with "Loop move has no moving motor.";
          end if;
+         Next_Loop_Travel := 0.0 * mm;
 
          Record_Executed_Command (Executed_Command);
       end Record_Executed_Loop_Command;
@@ -620,6 +634,11 @@ package body Prunt.Integration_Test_Harness is
 
       function Holds_Loop_Moves return Boolean
       is (Hold_Loops);
+
+      procedure Trigger_Next_Loop_Move_After (Travel : Length) is
+      begin
+         Next_Loop_Travel := Travel;
+      end Trigger_Next_Loop_Move_After;
 
       procedure Start_Held_Loop (Command : Queued_Command) is
       begin
@@ -1636,6 +1655,9 @@ package body Prunt.Integration_Test_Harness is
          Run_Cancel_At (JSON_Time (Action.Get ("time_s")), Cancel);
       elsif Kind = "set_thermistor_temperature" then
          Thermistor_State.Set (JSON_Temperature (Action.Get ("temperature_c")));
+      elsif Kind = "trigger_next_loop_move_after" then
+         --  The next loop move stops once it has moved its motors this far, as a homing switch that far away would.
+         Machine.Trigger_Next_Loop_Move_After (JSON_Length (Action.Get ("travel_mm")));
       elsif Kind = "hold_loop_moves" then
          --  Keep every later loop move repeating, as a homing switch that never triggers would, until an emergency
          --  stop.

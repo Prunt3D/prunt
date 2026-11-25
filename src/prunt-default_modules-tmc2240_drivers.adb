@@ -137,7 +137,6 @@ package body Prunt.Default_Modules.TMC2240_Drivers is
 
    overriding
    procedure Finalize (Object : in out TMC_Motor_Manager) is
-      Stalled : Boolean := False;
    begin
       case Object.Kind is
          when TMC2240_UART_Kind =>
@@ -147,31 +146,25 @@ package body Prunt.Default_Modules.TMC2240_Drivers is
                      Object.UART.Get.Stop;
                   or
                      delay Worker_Stop_Timeout;
-                     --  Record the abandonment before the disable below, which may itself fail.
-                     Abandoned_Worker := True;
-                     Stalled := True;
+                     --  The manager is stuck in a UART call. A disable through the same UART would most likely wait
+                     --  forever too, and release could then never cut smart plug power or release the other modules,
+                     --  so leave the driver to that power cut or the next board reset.
+                     Abandon_Worker ("The TMC2240 UART manager for motor " & Object.Motor'Image);
                   end select;
                exception
                   when Tasking_Error =>
-                     --  An exception escaping an entry body, such as a TMC_UART_Error from an unconfirmed write,
-                     --  terminates the manager and is reported by the task termination handler. The manager no longer
-                     --  uses the UART, so the disable below must still be attempted.
+                     --  An exception escaping an entry body, such as the Constraint_Error from enabling a motor that
+                     --  the configuration disables, terminates the manager and is reported by the task termination
+                     --  handler. The manager no longer uses the UART, so the disable below must still be attempted.
                      null;
                end;
-               if not Stalled then
-                  while not Object.UART.Get.Element.all'Terminated loop
-                     delay 0.001;
-                  end loop;
-               end if;
+               while not Object.UART.Get.Element.all'Terminated loop
+                  delay 0.001;
+               end loop;
             end if;
             if Object.Started then
                Object.Started := False;
-               --  A stalled manager may still be in a UART call. Disabling the driver matters more than keeping the
-               --  UART to one caller, and the UART callbacks allow concurrent calls.
-               Disable_Hardware (Object.Motor);
-            end if;
-            if Stalled then
-               Abandon_Worker ("The TMC2240 UART manager for motor " & Object.Motor'Image);
+               Disable_Hardware (Object.Motor, Object.CHOPCONF);
             end if;
 
          when others            =>
@@ -590,7 +583,7 @@ package body Prunt.Default_Modules.TMC2240_Drivers is
             raise TMC_UART_Error with "Bad CRC from motor driver " & Motor'Image;
          elsif Reply.Content.Node /= 255 then
             raise TMC_UART_Error with "Bad node address from motor driver " & Motor'Image;
-         elsif Query.Content.Register /= Reply.Content.Register then
+         elsif not Has_Register (Reply, Query.Content.Register) then
             raise TMC_UART_Error
               with "Register address read from TMC stepper does not match sent data for stepper " & Motor'Image;
          elsif Query.Content.Register /= TMC_Types.TMC2240.GSTAT_Address
@@ -604,7 +597,7 @@ package body Prunt.Default_Modules.TMC2240_Drivers is
          when TMC_UART_Error =>
             My_Logger.Log ("Data from TMC2240 Write_And_Validate after error:");
             My_Logger.Log (+("Sent: " & Message_With_CRC.Content'Image));
-            My_Logger.Log (+("Received: " & Reply.Content'Image));
+            My_Logger.Log (+("Received: " & Wire_Image (Reply.Bytes)));
             raise;
       end;
    end Write_And_Validate;
@@ -635,7 +628,7 @@ package body Prunt.Default_Modules.TMC2240_Drivers is
             raise TMC_UART_Error with "Bad CRC from motor driver " & Motor'Image;
          elsif Reply.Content.Node /= 255 then
             raise TMC_UART_Error with "Bad node address from motor driver " & Motor'Image;
-         elsif Query.Content.Register /= Reply.Content.Register then
+         elsif not Has_Register (Reply, Address) then
             raise TMC_UART_Error
               with "Register address read from TMC stepper does not match sent data for stepper " & Motor'Image;
          end if;
@@ -643,6 +636,25 @@ package body Prunt.Default_Modules.TMC2240_Drivers is
          return Reply;
       end;
    end Read;
+
+   function Wire_Image (Bytes : TMC_Types.TMC2240.UART_Data_Byte_Array) return String is
+      Hex    : constant String := "0123456789ABCDEF";
+      Result : String (1 .. 3 * Bytes'Length - 1) := [others => ' '];
+      Next   : Positive := Result'First;
+   begin
+      for I in reverse Bytes'Range loop
+         Result (Next) := Hex (Hex'First + Natural (Bytes (I) / 16));
+         Result (Next + 1) := Hex (Hex'First + Natural (Bytes (I) mod 16));
+         Next := Next + 3;
+      end loop;
+      return Result;
+   end Wire_Image;
+
+   procedure Report_UART_Failure (Occurrence : Ada.Exceptions.Exception_Occurrence) is
+   begin
+      Report_Recoverable_Error (Occurrence);
+      raise Hardware_Communication_Error with Ada.Exceptions.Exception_Message (Occurrence);
+   end Report_UART_Failure;
 
    function StallGuard_Capture_Query
      (Parameters : Homing_Driver_Parameters) return TMC_Types.TMC2240.UART_Query_Message
@@ -732,13 +744,15 @@ package body Prunt.Default_Modules.TMC2240_Drivers is
       This.Manager.Get.Enable;
    end Enable_Motor;
 
-   procedure Disable_Hardware (Motor : Motor_Name) is
-      Register_Data : UART_Data_Message;
+   procedure Disable_Hardware (Motor : Motor_Name; Configured : TMC_Types.TMC2240.CHOPCONF) is
    begin
-      Register_Data := Read (CHOPCONF_Address, Motor);
-      Register_Data.Content.Is_Write := TMC_Types.True;
-      Register_Data.Content.CHOPCONF_Data.TOFF := Disable_Driver;
-      Write_And_Validate (Register_Data, Motor);
+      Write_And_Validate
+        ((Bytes_Mode => False,
+          Content    =>
+            (Register      => CHOPCONF_Address,
+             CHOPCONF_Data => (Configured with delta TOFF => Disable_Driver),
+             others        => <>)),
+         Motor);
    exception
       when TMC_UART_Error =>
          raise Hardware_Communication_Error with "Unable to confirm motor disable for " & Motor'Image;
@@ -784,47 +798,58 @@ package body Prunt.Default_Modules.TMC2240_Drivers is
                   raise Constraint_Error;
                end if;
 
-               Write_And_Validate
-                 ((Bytes_Mode => False,
-                   Content    => (Register => GCONF_Address, GCONF_Data => Regs.GCONF, others => <>)),
-                  Motor);
-               Write_And_Validate
-                 ((Bytes_Mode => False,
-                   Content    => (Register => DRV_CONF_Address, DRV_CONF_Data => Regs.DRV_CONF, others => <>)),
-                  Motor);
-               Write_And_Validate
-                 ((Bytes_Mode => False,
-                   Content    =>
-                     (Register => GLOBAL_SCALER_Address, GLOBAL_SCALER_Data => Regs.GLOBAL_SCALER, others => <>)),
-                  Motor);
-               Write_And_Validate
-                 ((Bytes_Mode => False,
-                   Content    => (Register => IHOLD_IRUN_Address, IHOLD_IRUN_Data => Regs.IHOLD_IRUN, others => <>)),
-                  Motor);
-               Write_And_Validate
-                 ((Bytes_Mode => False,
-                   Content    => (Register => TPOWERDOWN_Address, TPOWERDOWN_Data => Regs.TPOWERDOWN, others => <>)),
-                  Motor);
-               Write_And_Validate
-                 ((Bytes_Mode => False,
-                   Content    => (Register => TPWMTHRS_Address, TPWMTHRS_Data => Regs.TPWMTHRS, others => <>)),
-                  Motor);
-               Write_And_Validate
-                 ((Bytes_Mode => False,
-                   Content    => (Register => TCOOLTHRS_Address, TCOOLTHRS_Data => Regs.TCOOLTHRS, others => <>)),
-                  Motor);
-               Write_And_Validate
-                 ((Bytes_Mode => False,
-                   Content    => (Register => THIGH_Address, THIGH_Data => Regs.THIGH, others => <>)),
-                  Motor);
-               Write_And_Validate
-                 ((Bytes_Mode => False,
-                   Content    => (Register => PWMCONF_Address, PWMCONF_Data => Regs.PWMCONF, others => <>)),
-                  Motor);
-               Write_And_Validate
-                 ((Bytes_Mode => False,
-                   Content    => (Register => CHOPCONF_Address, CHOPCONF_Data => Regs.CHOPCONF, others => <>)),
-                  Motor);
+               --  A failed write leaves the driver's configuration unknown, so the run must end. An exception from an
+               --  accept body reaches this task as well as the caller, and a TMC_UART_Error would terminate the
+               --  manager and be fatal in the caller, so Report_UART_Failure replaces it. Enable and Disable do the
+               --  same.
+               begin
+                  Write_And_Validate
+                    ((Bytes_Mode => False,
+                      Content    => (Register => GCONF_Address, GCONF_Data => Regs.GCONF, others => <>)),
+                     Motor);
+                  Write_And_Validate
+                    ((Bytes_Mode => False,
+                      Content    => (Register => DRV_CONF_Address, DRV_CONF_Data => Regs.DRV_CONF, others => <>)),
+                     Motor);
+                  Write_And_Validate
+                    ((Bytes_Mode => False,
+                      Content    =>
+                        (Register => GLOBAL_SCALER_Address, GLOBAL_SCALER_Data => Regs.GLOBAL_SCALER, others => <>)),
+                     Motor);
+                  Write_And_Validate
+                    ((Bytes_Mode => False,
+                      Content    =>
+                        (Register => IHOLD_IRUN_Address, IHOLD_IRUN_Data => Regs.IHOLD_IRUN, others => <>)),
+                     Motor);
+                  Write_And_Validate
+                    ((Bytes_Mode => False,
+                      Content    =>
+                        (Register => TPOWERDOWN_Address, TPOWERDOWN_Data => Regs.TPOWERDOWN, others => <>)),
+                     Motor);
+                  Write_And_Validate
+                    ((Bytes_Mode => False,
+                      Content    => (Register => TPWMTHRS_Address, TPWMTHRS_Data => Regs.TPWMTHRS, others => <>)),
+                     Motor);
+                  Write_And_Validate
+                    ((Bytes_Mode => False,
+                      Content    => (Register => TCOOLTHRS_Address, TCOOLTHRS_Data => Regs.TCOOLTHRS, others => <>)),
+                     Motor);
+                  Write_And_Validate
+                    ((Bytes_Mode => False,
+                      Content    => (Register => THIGH_Address, THIGH_Data => Regs.THIGH, others => <>)),
+                     Motor);
+                  Write_And_Validate
+                    ((Bytes_Mode => False,
+                      Content    => (Register => PWMCONF_Address, PWMCONF_Data => Regs.PWMCONF, others => <>)),
+                     Motor);
+                  Write_And_Validate
+                    ((Bytes_Mode => False,
+                      Content    => (Register => CHOPCONF_Address, CHOPCONF_Data => Regs.CHOPCONF, others => <>)),
+                     Motor);
+               exception
+                  when E : TMC_UART_Error =>
+                     Report_UART_Failure (E);
+               end;
             end Setup;
          or
             accept Stop;
@@ -832,6 +857,7 @@ package body Prunt.Default_Modules.TMC2240_Drivers is
          end select;
       exception
          when Hardware_Communication_Error =>
+            --  As below, the failure has been reported and the caller has seen it too.
             Hardware_Failed := True;
       end;
 
@@ -854,6 +880,9 @@ package body Prunt.Default_Modules.TMC2240_Drivers is
                     ((Bytes_Mode => False,
                       Content    => (Register => CHOPCONF_Address, CHOPCONF_Data => My_Regs.CHOPCONF, others => <>)),
                      My_Motor);
+               exception
+                  when E : TMC_UART_Error =>
+                     Report_UART_Failure (E);
                end Enable;
             or
                accept Disable do
@@ -865,6 +894,9 @@ package body Prunt.Default_Modules.TMC2240_Drivers is
                          CHOPCONF_Data => (My_Regs.CHOPCONF with delta TOFF => Disable_Driver),
                          others        => <>)),
                      My_Motor);
+               exception
+                  when E : TMC_UART_Error =>
+                     Report_UART_Failure (E);
                end Disable;
             or
                accept Stop;
@@ -971,8 +1003,9 @@ package body Prunt.Default_Modules.TMC2240_Drivers is
             end select;
          exception
             when Hardware_Communication_Error =>
-               --  The adapter has reported the failure. Reject further operations but still accept Stop during
-               --  cleanup, without promoting a recoverable connection failure to an unhandled task exception.
+               --  The adapter or Report_UART_Failure has reported the failure. Reject further operations but still
+               --  accept Stop during cleanup, without promoting a recoverable connection failure to an unhandled task
+               --  exception.
                Hardware_Failed := True;
          end;
       end loop;
@@ -1022,6 +1055,7 @@ package body Prunt.Default_Modules.TMC2240_Drivers is
                        Report_Config_Error,
                        M,
                        Motor_Drivers_Module_Instance.Distance_Per_Unit (M));
+                  Managers (M).CHOPCONF := Registers (M).CHOPCONF;
 
                when others            =>
                   null;
@@ -1040,8 +1074,14 @@ package body Prunt.Default_Modules.TMC2240_Drivers is
          end loop;
 
          --  Check every driver before writing any registers, so chopper settings derived for the wrong voltage never
-         --  drive a motor. The manager tasks are still waiting for Setup, so nothing else is using the UART.
-         Check_Supply_Voltages (Config, Motor_Enabled);
+         --  drive a motor. The manager tasks are still waiting for Setup, so nothing else is using the UART. A driver
+         --  that does not answer, for example because its supply is off, must not make the error fatal.
+         begin
+            Check_Supply_Voltages (Config, Motor_Enabled);
+         exception
+            when E : TMC_UART_Error =>
+               Report_UART_Failure (E);
+         end;
 
          for M in Motor_Name loop
             case Managers (M).Kind is
@@ -1103,6 +1143,11 @@ package body Prunt.Default_Modules.TMC2240_Drivers is
                Parameters         => Parameters,
                IRUN_During_Homing => Config.Motors (Motor).TMC2240_Parameters.IRUN_During_Homing),
             Motor);
+      exception
+         when E : TMC_UART_Error =>
+            --  Saved_Homing only becomes valid once every read has succeeded, so a later restore writes back only
+            --  registers that were actually read.
+            Report_UART_Failure (E);
       end Configure_Homing;
 
       procedure Restore_After_Homing (Parameters : Homing_Driver_Parameters) is
@@ -1112,6 +1157,9 @@ package body Prunt.Default_Modules.TMC2240_Drivers is
          end if;
 
          Restore_Motor_After_Homing (Parameters.Motor);
+      exception
+         when E : TMC_UART_Error =>
+            Report_UART_Failure (E);
       end Restore_After_Homing;
 
       function StealthChop2_Is_Enabled_In_Config (Motor : Motor_Name) return Boolean is
@@ -1209,6 +1257,10 @@ package body Prunt.Default_Modules.TMC2240_Drivers is
          for Motor in Motor_Name loop
             Restore_Motor_After_Homing (Motor);
          end loop;
+      exception
+         when E : TMC_UART_Error =>
+            --  Releasing the module after the run ends disables every driver, including any left in homing mode.
+            Report_UART_Failure (E);
       end Handle_Cancel;
 
    end Module_Instance;

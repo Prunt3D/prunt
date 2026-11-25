@@ -353,12 +353,14 @@ private
       Backoff_Distance : Length range 0.000_001 * mm .. 1.0E100 * mm := 2.0 * mm;
       --  Distance moved away from the endstop to release it before the slow pass (and before the fast pass if the
       --  switch is already triggered when homing starts). If the detector is still triggered after backing off, homing
-      --  fails safely. StallGuard homing on Cartesian and CoreXY machines only uses this before the fast pass if the
-      --  stall signal is already active.
+      --  fails safely. The slow pass then searches up to twice this distance for the detector. StallGuard homing on
+      --  Cartesian and CoreXY machines only uses this before the fast pass if the stall signal is already active.
 
       Fast_Maximum_Travel : Length range 0.000_001 * mm .. 1.0E100 * mm := 400.0 * mm;
       --  Safety travel limit for the fast approach. Set slightly larger than your axis's full travel length; if the
       --  detector does not trigger within this distance, Prunt stops with a homing error instead of grinding forever.
+      --  The limit is a distance, so it holds however far Prunt caps the approach speed to stop within
+      --  `Maximum Overtravel`.
 
    end record
    with Annotate => (Prunt_Config, User_Config);
@@ -568,12 +570,18 @@ private
    --  Store the configuration in Data.
 
    function Required_Loop_Count (Maximum_Travel : Length; Approach_Velocity : Velocity) return Dimensionless;
-   --  Return the ceiling of Maximum_Travel divided by the distance covered per interpolation period, plus two guard
-   --  periods, with a minimum result of one.
+   --  Return the loop count that a pass of Maximum_Travel gets when it coasts at Approach_Velocity. As the planner may
+   --  coast a pass slower than it asks for, but never faster, this is the fewest repetitions the pass can need.
 
-   function Loop_Count_For (Maximum_Travel : Length; Approach_Velocity : Velocity) return Loop_Move_Count;
-   --  Convert Required_Loop_Count to the hardware loop-count type, raising Constraint_Error when it is not
-   --  representable.
+   procedure Check_Loop_Count (Maximum_Travel : Length; Approach_Velocity : Velocity);
+   --  Raise Constraint_Error when Required_Loop_Count is not a Loop_Move_Count. A pass that the planner slows needs
+   --  more repetitions still, which the controller checks when it runs the pass.
+
+   type Pass_Setup is record
+      Stop_Conditions : My_Modules.Loop_Move_Stop_Condition_Array := [others => <>];
+      Maximum_Travel  : Length := 0.0 * mm;
+   end record;
+   --  The stop conditions of a homing pass, and how far it may travel before the hardware reports a failed home.
 
    function Homing_Driver_Parameters_For
      (This : Module_Instance; Axis : Axis_Name; Motor : Motor_Name)
@@ -660,7 +668,7 @@ private
    type Check_Released_Event is new Extra_Block_Resetting_Data with record
       Module_Instance_Ref : My_Modules.Module_Instance_Shared_Pointers.Ref;
       Axis                : Axis_Name;
-      Loop_Setup          : Loop_Move_Setup;
+      Loop_Setup          : Pass_Setup;
    end record;
 
    overriding
@@ -673,7 +681,7 @@ private
 
    type Check_Motor_Released_Event is new Extra_Block_Resetting_Data with record
       Module_Instance_Ref : My_Modules.Module_Instance_Shared_Pointers.Ref;
-      Loop_Setup          : Loop_Move_Setup;
+      Loop_Setup          : Pass_Setup;
       Motor               : Motor_Name;
    end record;
 
@@ -725,8 +733,8 @@ private
       Axis                 : Axis_Name;
       Method               : User_Config_Homing_To_Detector;
       Motion               : User_Config_Homing_Motion;
-      Fast_Setup           : Loop_Move_Setup;
-      Slow_Setup           : Loop_Move_Setup;
+      Fast_Setup           : Pass_Setup;
+      Slow_Setup           : Pass_Setup;
       Any_Initially_Active : Boolean);
    --  Queue the detector passes of Home_To_Detector homing for Axis: the position reset that starts them, a backoff
    --  when Any_Initially_Active, the fast pass and, when Uses_Slow_Approach, the backoff, release check and slow pass.

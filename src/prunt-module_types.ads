@@ -30,6 +30,13 @@ package Prunt.Module_Types is
 
    type User_Config_Integer is range -1_000_000 .. 1_000_000 with Annotate => (Prunt_Config, User_Config);
 
+   function Loop_Repetitions (Maximum_Travel, Repeated_Step : Length) return Dimensionless
+   is (Dimensionless'Max (1.0, Dimensionless'Ceiling (Maximum_Travel / Repeated_Step + 2.0)))
+   with Pre => Repeated_Step > 0.0 * mm;
+   --  Return how many times the hardware may repeat a loop command that moves Repeated_Step, so that the loop move
+   --  covers Maximum_Travel: enough repetitions for Maximum_Travel and two more, and at least one. The result can be
+   --  larger than Loop_Move_Count'Last.
+
    type Planner_Interface is limited interface;
    --  Subprograms towards end of file.
 

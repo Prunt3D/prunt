@@ -20,9 +20,14 @@
 with Trendy_Test;
 
 generic
+   with
+     function Create_Motor_Drivers_Instance (Enabled : Boolean) return My_Modules.Module_Instance_Shared_Pointers.Ref;
+   --  Create a Motor Drivers instance where every motor has the given Enabled setting and no motor configuration has
+   --  been provided.
 package Prunt.Default_Modules.TMC2240_Drivers.Test is
 
    function All_Tests return Trendy_Test.Test_Group;
-   --  Return TMC2240 driver manager tests. Motor_Hardware must use Prunt.TMC2240_Test_UART for every motor.
+   --  Return TMC2240 driver manager tests. Motor_Hardware must use Prunt.TMC2240_Test_UART for every motor, and
+   --  Report_Recoverable_Error must be Prunt.TMC2240_Test_UART.Record_Reported_Error.
 
 end Prunt.Default_Modules.TMC2240_Drivers.Test;

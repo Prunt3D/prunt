@@ -149,9 +149,9 @@ package body Prunt.Default_Modules.StallGuard_Calibration is
                   declare
                      Tail : constant Position_Offset :=
                        Loop_Planner.Flush_Loop_Move
-                         (Stop_Conditions    => This.Stop_Conditions,
-                          Maximum_Loop_Count => Step.Loops,
-                          Extra_Data         =>
+                         (Stop_Conditions => This.Stop_Conditions,
+                          Maximum_Travel  => Step.Travel,
+                          Extra_Data      =>
                             Driver_Event'
                               (Instance_Ref => This.Instance_Ref,
                                TMC_Ref      => This.TMC_Ref,
@@ -290,12 +290,6 @@ package body Prunt.Default_Modules.StallGuard_Calibration is
            Config_Saving_Ref => This.Config_Saving_Ref,
            Stop_Conditions   => Stops,
            Steps             => []));
-
-      function Loops_For (Travel : Length; Approach : Velocity := Speed) return Loop_Move_Count
-      is (Loop_Move_Count
-            (Dimensionless'Max
-               (1.0, Dimensionless'Ceiling (Travel / (Approach * Homing_Module.Interpolation_Time) + 2.0))));
-      --  Return the loop count that homing gives a pass of Travel at Approach.
 
       function Driver_Action (Event : Driver_Event_Kind; Parameters : TMC.Homing_Driver_Parameters) return Motion_Step
       is ((Kind => Driver_Step, Event => Event, Parameters => Parameters, others => <>));
@@ -495,19 +489,13 @@ package body Prunt.Default_Modules.StallGuard_Calibration is
                Feedrate => Setup.Slow_Approach_Velocity,
                others   => <>));
          Script.Steps.Append (Driver_Action (Begin_Capture, Parameters));
-         --  To stop within Maximum_Overtravel, the planner may coast the approach well below Speed, and a loop count
-         --  does not follow it. Allow the loops of the fast pass of G28, as a failed G28 would run them, and no fewer
-         --  than Distance needs at Speed.
          Script.Steps.Append
            (Motion_Step'
               (Kind       => Loop_Approach,
                Distance   => Toward * Setup.Maximum_Overtravel,
                Feedrate   => Speed,
                Parameters => Parameters,
-               Loops      =>
-                 Loop_Move_Count'Max
-                   (Loops_For (Setup.Fast_Maximum_Travel, Setup.Fast_Approach_Velocity),
-                    Loops_For (Distance + Stall_Run)),
+               Travel     => Distance + Stall_Run,
                others     => <>));
          Run_Script (Script);
 

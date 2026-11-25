@@ -20,6 +20,7 @@
 with Ada.Synchronous_Task_Control;
 with System.Multiprocessors;
 with Prunt.Input_Shapers.Shapers;
+with Prunt.Module_Types;
 with Prunt.Motion_Planner.Planner;
 with Prunt.Step_Generator;
 
@@ -217,7 +218,7 @@ package body Prunt.Step_Generator_Timing_Test is
             return False;
          end Pin_Motor;
 
-         procedure Setup_Loop_Move (Data : Boolean) is null;
+         procedure Setup_Loop_Move (Data : Boolean; Repeated_Step : Length) is null;
          procedure Start_Block (Data : Boolean; Index : Command_Index) is null;
          procedure Start_Corner (Index : Command_Index; Data : Boolean) is null;
 
@@ -526,7 +527,7 @@ package body Prunt.Step_Generator_Timing_Test is
          is null;
          procedure Handle_Pause (Pos : Position; Index : Command_Index) is null;
          procedure Handle_Resume (Pos : Position; Index : Command_Index) is null;
-         procedure Setup_Loop_Move (Data : Boolean) is null;
+         procedure Setup_Loop_Move (Data : Boolean; Repeated_Step : Length) is null;
          procedure Start_Block (Data : Boolean; Index : Command_Index) is null;
          procedure Start_Corner (Index : Command_Index; Data : Boolean) is null;
          procedure Wait_Until_Idle (Index : Command_Index) is null;
@@ -769,7 +770,7 @@ package body Prunt.Step_Generator_Timing_Test is
          is null;
          procedure Handle_Pause (Pos : Position; Index : Command_Index) is null;
          procedure Handle_Resume (Pos : Position; Index : Command_Index) is null;
-         procedure Setup_Loop_Move (Data : Boolean) is null;
+         procedure Setup_Loop_Move (Data : Boolean; Repeated_Step : Length) is null;
          procedure Start_Block (Data : Boolean; Index : Command_Index) is null;
          procedure Start_Corner (Index : Command_Index; Data : Boolean) is null;
          procedure Wait_Until_Idle (Index : Command_Index) is null;
@@ -1087,7 +1088,7 @@ package body Prunt.Step_Generator_Timing_Test is
             return Data and then Motor = Pinned_Motor;
          end Pin_Motor;
 
-         procedure Setup_Loop_Move (Data : Boolean) is null;
+         procedure Setup_Loop_Move (Data : Boolean; Repeated_Step : Length) is null;
          procedure Start_Block (Data : Boolean; Index : Command_Index) is null;
          procedure Start_Corner (Index : Command_Index; Data : Boolean) is null;
          procedure Wait_Until_Idle (Index : Command_Index) is null;
@@ -1346,7 +1347,7 @@ package body Prunt.Step_Generator_Timing_Test is
             return Data and then Motor = Pinned_Motor;
          end Pin_Motor;
 
-         procedure Setup_Loop_Move (Data : Boolean) is null;
+         procedure Setup_Loop_Move (Data : Boolean; Repeated_Step : Length) is null;
          procedure Start_Block (Data : Boolean; Index : Command_Index) is null;
          procedure Start_Corner (Index : Command_Index; Data : Boolean) is null;
 
@@ -1640,7 +1641,7 @@ package body Prunt.Step_Generator_Timing_Test is
          return False;
       end Pin_Motor;
 
-      procedure Setup_Loop_Move (Data : Boolean) is null;
+      procedure Setup_Loop_Move (Data : Boolean; Repeated_Step : Length) is null;
       procedure Start_Block (Data : Boolean; Index : Command_Index) is null;
       procedure Start_Corner (Index : Command_Index; Data : Boolean) is null;
 
@@ -1792,6 +1793,227 @@ package body Prunt.Step_Generator_Timing_Test is
          & " mm");
    end Test_Live_Scales;
 
+   procedure Test_Lowered_Homing_Speed (T : in out Trendy_Test.Operation'Class) is
+   begin
+      --  Set up after Register, which ends the first call, so that no task outlives that call.
+      T.Register;
+
+      declare
+         type Motor_Name is (X_Motor);
+         type Motor_Position is array (Motor_Name) of Dimensionless;
+         type Motor_Position_Map is array (Axis_Name, Motor_Name) of Curvature;
+         type Motor_Delta_Limits is array (Motor_Name) of Dimensionless;
+
+         Tick           : constant Time := 0.001 * s;
+         Feedrate       : constant Velocity := 50.0 * mm / s;
+         Overtravel     : constant Length := 1.0 * mm;
+         Maximum_Travel : constant Length := 400.0 * mm;
+         --  The homing defaults. At the default 100 mm/s**2, a 1 mm pass is far too short to reach 50 mm/s and stop
+         --  again.
+
+         package Planner is new
+           Motion_Planner.Planner
+             (Motor_Name                        => Motor_Name,
+              Motor_Position_Map                => Motor_Position_Map,
+              Motor_Delta_Limits                => Motor_Delta_Limits,
+              Maximum_Deltas_Per_Command        => [others => 1.0],
+              Flush_Resetting_Data_Type         => Boolean,
+              Flush_Resetting_Data_Type_Default => False,
+              Corner_Extra_Data_Type            => Boolean,
+              Home_Move_Minimum_Coast_Time      => 0.005 * s,
+              Home_Move_Maximum_Tail_Time       => 1.0 * s,
+              Interpolation_Time                => Tick,
+              Max_Corners                       => 10,
+              Max_Corners_Extra_Data_Count      => 10,
+              Max_Corners_Extra_Data_Storage    => 1_024,
+              Input_Queue_Length                => 10,
+              Allow_Blended_Entry               => Block_Allows_Blended_Entry);
+
+         package Pause_Planner is new
+           Motion_Planner.Planner
+             (Motor_Name                        => Motor_Name,
+              Motor_Position_Map                => Motor_Position_Map,
+              Motor_Delta_Limits                => Motor_Delta_Limits,
+              Maximum_Deltas_Per_Command        => [others => 1.0],
+              Flush_Resetting_Data_Type         => Boolean,
+              Flush_Resetting_Data_Type_Default => False,
+              Corner_Extra_Data_Type            => Boolean,
+              Home_Move_Minimum_Coast_Time      => 0.005 * s,
+              Home_Move_Maximum_Tail_Time       => 1.0 * s,
+              Interpolation_Time                => Tick,
+              Max_Corners                       => 10,
+              Max_Corners_Extra_Data_Count      => 10,
+              Max_Corners_Extra_Data_Storage    => 1_024,
+              Input_Queue_Length                => 10,
+              Allow_Blended_Entry               => Block_Allows_Blended_Entry);
+
+         Loop_Setups   : Natural := 0;
+         Repeated_Step : Length := 0.0 * mm;
+         Timed_Out     : Boolean := False;
+
+         protected Completion is
+            procedure Finish;
+            entry Wait;
+         private
+            Done : Boolean := False;
+         end Completion;
+
+         protected body Completion is
+            procedure Finish is
+            begin
+               Done := True;
+            end Finish;
+
+            entry Wait when Done is
+            begin
+               null;
+            end Wait;
+         end Completion;
+
+         function Affects_Axis (Transform : Boolean; Motor : Motor_Name; Axis : Axis_Name) return Boolean is
+            pragma Unreferenced (Transform, Motor);
+         begin
+            return Axis = X_Axis;
+         end Affects_Axis;
+
+         procedure Enqueue_Command
+           (Pos             : Position;
+            Motor_Pos       : Motor_Position;
+            Index           : Command_Index;
+            Safe_Stop_After : Boolean;
+            Vel_Ratio       : Dimensionless)
+         is null;
+
+         function Extrusion_Is_Allowed return Boolean
+         is (True);
+
+         procedure Finish_Block (Data : Boolean; Pos : Position; Motor_Pos : Motor_Position; Index : Command_Index) is
+            pragma Unreferenced (Data, Pos, Motor_Pos, Index);
+         begin
+            Completion.Finish;
+         end Finish_Block;
+
+         procedure Finish_Pause_Block
+           (Data : Boolean; Pos : Position; Motor_Pos : Motor_Position; Index : Command_Index)
+         is null;
+
+         procedure Handle_Pause (Pos : Position; Index : Command_Index) is null;
+         procedure Handle_Resume (Pos : Position; Index : Command_Index) is null;
+
+         function Is_Pause_Plan_Done (Data : Boolean) return Boolean
+         is (Data);
+
+         function Live_Scales (Data : Boolean with Unreferenced) return Boolean
+         is (False);
+
+         function Pin_Motor (Data, Transform : Boolean; Motor : Motor_Name) return Boolean is
+            pragma Unreferenced (Data, Transform, Motor);
+         begin
+            return False;
+         end Pin_Motor;
+
+         procedure Setup_Loop_Move (Data : Boolean; Step : Length) is
+            pragma Unreferenced (Data);
+         begin
+            Loop_Setups := @ + 1;
+            Repeated_Step := Step;
+         end Setup_Loop_Move;
+
+         procedure Start_Block (Data : Boolean; Index : Command_Index) is null;
+         procedure Start_Corner (Index : Command_Index; Data : Boolean) is null;
+
+         function To_Motor (Pos : Position; Transform : Boolean) return Motor_Position is
+            pragma Unreferenced (Transform);
+         begin
+            return [X_Motor => Pos (X_Axis) / mm];
+         end To_Motor;
+
+         procedure Wait_Until_Idle (Index : Command_Index) is null;
+
+         package Stepgen is new
+           Step_Generator
+             (Planner                      => Planner,
+              Pause_Planner                => Pause_Planner,
+              Motor_Name                   => Motor_Name,
+              Motor_Position               => Motor_Position,
+              Kinematic_Transform          => Boolean,
+              Setup_Loop_Move              => Setup_Loop_Move,
+              Pin_Motor_To_Block_Start     => Pin_Motor,
+              Block_Uses_Live_Scales       => Live_Scales,
+              Transform_To_Motor_Position  => To_Motor,
+              Transform_Motor_Affects_Axis => Affects_Axis,
+              Motor_Delta_Limits           => Motor_Delta_Limits,
+              Maximum_Deltas_Per_Command   => [others => 1.0],
+              Start_Planner_Block          => Start_Block,
+              Start_Pause_Planner_Block    => Start_Block,
+              Enqueue_Command              => Enqueue_Command,
+              Extrusion_Is_Allowed         => Extrusion_Is_Allowed,
+              Start_Corner                 => Start_Corner,
+              Start_Pause_Corner           => Start_Corner,
+              Finish_Planner_Block         => Finish_Block,
+              Finish_Pause_Planner_Block   => Finish_Pause_Block,
+              Is_Pause_Plan_Done           => Is_Pause_Plan_Done,
+              Handle_Pause                 => Handle_Pause,
+              Handle_Resume                => Handle_Resume,
+              Wait_Until_Idle              => Wait_Until_Idle,
+              Interpolation_Time           => Tick,
+              Runner_CPU                   => System.Multiprocessors.Not_A_Specific_CPU);
+
+         Params    : constant Motion_Planner.Kinematic_Parameters :=
+           (Tangential_Velocity_Max  => Feedrate,
+            Axial_Velocity_Maxes     => [others => Feedrate],
+            Axial_Acceleration_Maxes => [others => 100.0 * mm / s**2],
+            Axial_Jerk_Maxes         => [others => 10_000.0 * mm / s**3],
+            Axial_Snap_Maxes         => [others => 1.0E7 * mm / s**4],
+            Axial_Crackle_Maxes      => [others => 1.0E11 * mm / s**5],
+            others                   => <>);
+         Motor_Map : constant Motor_Position_Map :=
+           [for Axis in Axis_Name => [X_Motor => (if Axis = X_Axis then 1.0 / mm else 0.0 / mm)]];
+         Tail      : Position_Offset;
+      begin
+         Planner.Runner.Setup (Params, Motor_Map);
+         Pause_Planner.Runner.Setup (Params, Motor_Map);
+         --  A fast homing pass: Overtravel towards the detector at the fast approach velocity, as a loop move.
+         Planner.Enqueue_Move ([X_Axis => Overtravel, others => 0.0 * mm], Feedrate, Ignore_Bounds => True);
+         Tail := Planner.Enqueue_Homing_Flush (False);
+         Planner.Resolve_Homing_Position ([X_Axis => Overtravel, others => 0.0 * mm] + Tail);
+         Stepgen.Runner.Setup (False, [others => 0.0 * mm], True);
+         select
+            Completion.Wait;
+         or
+            delay 60.0;
+            Timed_Out := True;
+         end select;
+
+         Stepgen.Reset;
+         Planner.Reset;
+         Pause_Planner.Reset;
+         abort Stepgen.Runner, Planner.Runner, Pause_Planner.Runner;
+
+         T.Assert (not Timed_Out, "The homing move finished");
+         T.Assert (Loop_Setups = 1, "The homing move has one loop command; loop setups:" & Loop_Setups'Image);
+         T.Assert
+           (Repeated_Step > 0.0 * mm and then Repeated_Step < 0.5 * Feedrate * Tick,
+            "The planner coasts the pass below half its requested feedrate; repeated step"
+            & Dimensionless'Image (Repeated_Step / mm)
+            & " mm");
+         T.Assert
+           (Module_Types.Loop_Repetitions (Maximum_Travel, Repeated_Step) * Repeated_Step >= Maximum_Travel,
+            "The loop count for the repeated step lets the pass travel its whole maximum travel");
+         T.Assert
+           (Module_Types.Loop_Repetitions (Maximum_Travel, Feedrate * Tick) * Repeated_Step < 0.5 * Maximum_Travel,
+            "A count for the requested feedrate would stop the pass short of its maximum travel");
+      exception
+         when others =>
+            --  Runners left alive would keep this call from returning.
+            Stepgen.Reset;
+            Planner.Reset;
+            Pause_Planner.Reset;
+            abort Stepgen.Runner, Planner.Runner, Pause_Planner.Runner;
+            raise;
+      end;
+   end Test_Lowered_Homing_Speed;
+
    function All_Tests return Trendy_Test.Test_Group
    is ([Test_Sub_Tick_Segments'Access,
         Test_Dwell_Ending_On_A_Tick'Access,
@@ -1801,6 +2023,7 @@ package body Prunt.Step_Generator_Timing_Test is
         Test_Reset_During_Resume_Slew'Access,
         Test_Pause_Waits_For_Pinned_Block'Access,
         Test_Halt_Stops_Pinned_Block'Access,
-        Test_Live_Scales'Access]);
+        Test_Live_Scales'Access,
+        Test_Lowered_Homing_Speed'Access]);
 
 end Prunt.Step_Generator_Timing_Test;

@@ -201,6 +201,7 @@ package body Prunt.Step_Generator.Block_Executor is
               Catch_Up_Axes => [others => False]);
          Motor_Pos  : Motor_Position := Transform_To_Motor_Position (Pos, Transform);
          Next_Index : constant Command_Index := Commands.Current_Command_Index + 1;
+         Step       : constant Length := abs (Pos - Commands.Last_Queued_Position);
       begin
          for Axis in Axis_Name loop
             if Fractions (Axis) < 1.0 then
@@ -214,7 +215,11 @@ package body Prunt.Step_Generator.Block_Executor is
             end if;
          end loop;
 
-         Setup_Loop_Move_Callback (Active_Planner.Flush_Resetting_Data (Block));
+         --  The hardware repeats this command's own step, whatever speed the planner chose for the homing move.
+         if Step <= 0.0 * mm then
+            raise Constraint_Error with "A loop command unexpectedly does not move.";
+         end if;
+         Setup_Loop_Move_Callback (Active_Planner.Flush_Resetting_Data (Block), Step);
          Enqueue_Command
            (Pos             => Pos,
             Motor_Pos       => Motor_Pos,
