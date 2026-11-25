@@ -4002,8 +4002,10 @@ package body Prunt.Config.Test is
          Sibling  : Config_Data_Paths.Vector;
          Message  : String);
       --  Starts from a stored config which selects Selected in "v" and overrides Path with Value. Checks that the
-      --  top-level field Hidden is removed from both the stored config and the schema, and that Sibling, which is
-      --  inside Hidden but not inside Path, cannot be set.
+      --  top-level field Hidden is removed from both the stored config and the schema, that Sibling, which is inside
+      --  Hidden but not inside Path, cannot be set, and that saving a change to "k" afterwards still works and leaves
+      --  Hidden out of the saved config. A write to Sibling which Set accepted would reach Save in the module's
+      --  update deltas, put Hidden back into the stored config, and fail every later Save of the module.
 
       procedure Check
         (Selected : String;
@@ -4049,6 +4051,21 @@ package body Prunt.Config.Test is
                when Constraint_Error =>
                   null;
             end;
+
+            T.Assert (Data.Is_Overridden (Sibling), Message & ": hidden field not reported as overridden");
+
+            Data.Set (Config_Data_Paths.Vector'([1 => "k"]), Long_Long_Integer'(7));
+            Data.Save;
+
+            declare
+               Saved_JSON      : constant JSON_Value := Module_M (Read (File.Get_Data_String));
+               Saved_Disk_JSON : constant JSON_Value := Module_M (Read_Test_File (Filename));
+            begin
+               T.Assert (Saved_JSON.Get ("k").Get = Long_Long_Integer'(7), Message & ": k not saved");
+               T.Assert (Saved_Disk_JSON.Get ("k").Get = Long_Long_Integer'(7), Message & ": k not written");
+               T.Assert (not Saved_JSON.Has_Field (Hidden), Message & ": save exposes override");
+               T.Assert (not Saved_Disk_JSON.Has_Field (Hidden), Message & ": saved file exposes override");
+            end;
          end;
       end Check;
    begin
@@ -4064,6 +4081,10 @@ package body Prunt.Config.Test is
          "v",
          ["v", "Selected"],
          "Children override");
+
+      --  Overriding a variant's Selected value hides its options too, so they cannot be set and then saved.
+      Check ("a", ["v", "Selected"], Create (+"b"), "v", ["v", "Children", "b", "y"], "Selected override");
+      Check ("b", ["v", "Selected"], Create (+"a"), "v", ["v", "Children", "a", "x"], "Selected override, stored");
 
       --  (b) Overriding the default or stored option must not leave Selected naming a missing option.
       Check ("a", ["v", "Children", "a"], Read ("{""x"": 9}"), "v", ["v", "Selected"], "Default option override");

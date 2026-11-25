@@ -28,7 +28,6 @@ with Prunt.Module_Types; use Prunt.Module_Types;
 with Prunt.Motion_Planner;
 with Prunt.Status_Manager;
 private with Prunt.Bounded_Indefinite_Queues;
-private with System.Storage_Elements;
 
 generic
    with package Config_Saving_Module is new Default_Modules.Config_Saving;
@@ -95,8 +94,6 @@ package Prunt.Default_Modules.Motion is
    --  Module_Instance of this package.
 
 private
-
-   use type System.Storage_Elements.Storage_Count;
 
    type User_Config_Pause_Park_Kind is (No_Park_Move, Relative_Park_Move, Absolute_Park_Move)
    with Annotate => (Prunt_Config, User_Config);
@@ -425,20 +422,6 @@ private
       Current_Z_Hop         : Length := 0.0 * mm;
    end record;
 
-   type Pending_State_Snapshot is record
-      Anchor_ID : Planner_Corner_ID := 0;
-      State     : Motion_State;
-   end record;
-
-   Pending_State_Queue_Storage_Size : constant System.Storage_Elements.Storage_Count :=
-     System.Storage_Elements.Storage_Count (Pending_State_Queue_Length)
-     * System.Storage_Elements.Storage_Count (Pending_State_Snapshot'Max_Size_In_Storage_Elements);
-
-   package Pending_State_Queues is new
-     Prunt.Bounded_Indefinite_Queues
-       (Element_Type => Pending_State_Snapshot,
-        Storage_Size => Pending_State_Queue_Storage_Size);
-
    type Stored_Position_Update_Event_Kind is
      (Save_Stored_Position, Delete_Stored_Position, Delete_All_Stored_Positions);
 
@@ -458,13 +441,11 @@ private
       end case;
    end record;
 
-   Pending_Stored_Position_Update_Queue_Storage_Size : constant System.Storage_Elements.Storage_Count :=
-     100 * System.Storage_Elements.Storage_Count (Stored_Position_Update_Event'Max_Size_In_Storage_Elements);
-
    package Pending_Stored_Position_Update_Queues is new
      Prunt.Bounded_Indefinite_Queues
-       (Element_Type => Stored_Position_Update_Event,
-        Storage_Size => Pending_Stored_Position_Update_Queue_Storage_Size);
+       (Element_Type     => Stored_Position_Update_Event,
+        Storage_Size     => 0,
+        Minimum_Capacity => 100);
 
    procedure Apply_Stored_Position_Update
      (Stored_Positions : in out Saved_Position_Array; Update : Stored_Position_Update_Event);
@@ -532,6 +513,28 @@ private
    --  Return how a move from Start_E to Target_E is queued to keep E within E_Rebase_Limit: a single piece with no
    --  resets if E rebasing is not allowed or the target is within the limit. Raise Gcode_Bad_Inputs_Error if the move
    --  would need more than Max_E_Rebase_Pieces pieces, so call this before changing state for the move.
+
+   type Pending_State_Snapshot is record
+      Anchor_ID : Planner_Corner_ID := 0;
+      State     : Motion_State;
+   end record;
+
+   Max_Pending_Snapshots_Per_Command : constant := 2 + Max_E_Rebase_Pieces;
+   --  The most snapshots one command makes room for with Ensure_Can_Queue_Planned_State: a move may queue a feedrate
+   --  change, a reset before each of its pieces and its final state.
+
+   subtype Pending_Snapshot_Count is Positive range 1 .. Max_Pending_Snapshots_Per_Command;
+
+   Pending_State_Queue_Capacity : constant Natural :=
+     Natural'Max (Natural (Pending_State_Queue_Length), Max_Pending_Snapshots_Per_Command);
+   --  The queue holds Pending_State_Queue_Length snapshots, but never fewer than one command makes room for, as a
+   --  command that does not fit in an empty queue would be rejected and retried forever.
+
+   package Pending_State_Queues is new
+     Prunt.Bounded_Indefinite_Queues
+       (Element_Type     => Pending_State_Snapshot,
+        Storage_Size     => 0,
+        Minimum_Capacity => Pending_State_Queue_Capacity);
 
    function Linear_Piece_End (Start, Target : Position; Piece, Pieces : Positive) return Position
    with Pre => Piece <= Pieces;
@@ -1378,10 +1381,12 @@ private
       --  would execute, from Helix_Piece_End, or as pieces of a line if the planner would execute the helix as a
       --  line. Validate each piece before changing state for the move.
 
-      procedure Ensure_Can_Queue_Planned_State (Planner : Planner_Interface'Class; Pending_Snapshots : Positive := 1);
+      procedure Ensure_Can_Queue_Planned_State
+        (Planner : Planner_Interface'Class; Pending_Snapshots : Pending_Snapshot_Count := 1);
       --  Use before touching planner state or module state other than Planned_State when the command may later queue
       --  Planned_State. If the pending state queue is full, this restores Planned_State to Last_Queued_State before
-      --  raising Gcode_Temporarily_Rejected_Error.
+      --  raising Gcode_Temporarily_Rejected_Error. An empty queue always has room for Pending_Snapshots snapshots, so
+      --  the command fits once the planner executes the corners that the queued snapshots wait for.
 
       procedure Maybe_Queue_Planned_State (Planner : Planner_Interface'Class);
       --  Queue Planned_State if it differs from Last_Queued_State. If the pending state queue is full, this restores

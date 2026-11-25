@@ -212,6 +212,10 @@ package Config_Types is
       --  [sub]type ... is [type_name | range `Min` .. `Max`] with
       --    [Annotate (Prunt_Config, Unit, "`Conversion_Unit`" [, "`Display_Unit`"]),]
       --    [Annotate (Prunt_Config, User_Config)]; --  Not required if units are specified.
+      --
+      --  Config data holds an integer as it is, so `Conversion_Unit` must be "" or "1" and only `Display_Unit` has an
+      --  effect. Any other conversion is a generation error, as dividing by it would lose every value which is not a
+      --  multiple of it. Unit.Conversion is therefore always "".
 
       Unit : Unit_Data;
    end record;

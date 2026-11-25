@@ -82,11 +82,12 @@ package body Prunt.Kinematic_Transforms is
       function Delta_To_Cartesian return Position;
 
       function Linear_To_Cartesian return Position is
-         Active     : Active_Axis_Array := [others => False];
-         Axis_Scale : Axis_Vector := [others => 0.0];
-         Matrix     : Axis_Matrix := [others => [others => 0.0]];
-         RHS        : Axis_Vector := [others => 0.0];
-         Result     : Position := [others => 0.0 * mm];
+         Active       : Active_Axis_Array := [others => False];
+         Axis_Scale   : Axis_Vector := [others => 0.0];
+         Matrix       : Axis_Matrix := [others => [others => 0.0]];
+         RHS          : Axis_Vector := [others => 0.0];
+         Matrix_Scale : Dimensionless := 0.0;
+         Result       : Position := [others => 0.0 * mm];
       begin
          --  Normalize each represented axis before forming the normal equations. This keeps axes with very different
          --  motor-unit scales from making an otherwise well-conditioned transform appear singular.
@@ -117,6 +118,15 @@ package body Prunt.Kinematic_Transforms is
             end if;
          end loop;
 
+         --  Rank deficiency leaves elimination pivots that are rounding noise of the original entries, so the
+         --  threshold must scale with the whole normalized matrix. A scale taken from the not-yet-eliminated
+         --  submatrix shrinks to the noise itself at the last pivot and would let that noise through as a divisor.
+         for Row in Axis_Name loop
+            for Column in Axis_Name loop
+               Matrix_Scale := Dimensionless'Max (Matrix_Scale, abs Matrix (Row, Column));
+            end loop;
+         end loop;
+
          --  Gauss-Jordan elimination solves the normalized least-squares system. Redundant motors are supported, but
          --  a motor map which couples represented axes without enough independent equations has no unique inverse.
          for Pivot_Column in Axis_Name loop
@@ -124,25 +134,18 @@ package body Prunt.Kinematic_Transforms is
                declare
                   Pivot_Row       : Axis_Name := Pivot_Column;
                   Pivot_Magnitude : Dimensionless := abs Matrix (Pivot_Column, Pivot_Column);
-                  Remaining_Scale : Dimensionless := 0.0;
                begin
                   for Candidate_Row in Axis_Name loop
-                     if Active (Candidate_Row) and then Axis_Name'Pos (Candidate_Row) >= Axis_Name'Pos (Pivot_Column)
+                     if Active (Candidate_Row)
+                       and then Axis_Name'Pos (Candidate_Row) > Axis_Name'Pos (Pivot_Column)
+                       and then abs Matrix (Candidate_Row, Pivot_Column) > Pivot_Magnitude
                      then
-                        for Column in Axis_Name loop
-                           if Active (Column) and then Axis_Name'Pos (Column) >= Axis_Name'Pos (Pivot_Column) then
-                              Remaining_Scale :=
-                                Dimensionless'Max (Remaining_Scale, abs Matrix (Candidate_Row, Column));
-                           end if;
-                        end loop;
-                        if abs Matrix (Candidate_Row, Pivot_Column) > Pivot_Magnitude then
-                           Pivot_Row := Candidate_Row;
-                           Pivot_Magnitude := abs Matrix (Candidate_Row, Pivot_Column);
-                        end if;
+                        Pivot_Row := Candidate_Row;
+                        Pivot_Magnitude := abs Matrix (Candidate_Row, Pivot_Column);
                      end if;
                   end loop;
 
-                  if Pivot_Magnitude <= 128.0 * Dimensionless'Model_Epsilon * Remaining_Scale then
+                  if Pivot_Magnitude <= 128.0 * Dimensionless'Model_Epsilon * Matrix_Scale then
                      raise Constraint_Error with "Linear motor map does not have a unique Cartesian inverse.";
                   end if;
 

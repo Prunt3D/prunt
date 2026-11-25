@@ -121,6 +121,17 @@ package body Prunt.Web_Server is
       return Source'Length >= Pattern'Length and then Ada.Strings.Fixed.Head (Source, Pattern'Length) = Pattern;
    end Starts_With;
 
+   function Is_UTF_8 (Item : String) return Boolean is
+      Ignored : Virtual_String;
+   begin
+      Ignored := Conversions.To_Virtual_String (Item);
+      return True;
+   exception
+      when Constraint_Error =>
+         --  VSS raises this for ill-formed UTF-8, in every build profile.
+         return False;
+   end Is_UTF_8;
+
    overriding
    procedure Read
      (Stream : in out Array_Stream_Type; Item : out Stream_Element_Array; Last : out Stream_Element_Offset) is
@@ -162,23 +173,31 @@ package body Prunt.Web_Server is
             return "[";
 
          when First_Entry | Continuing_Entries =>
-            if More_Entries (Source.Search) then
+            while More_Entries (Source.Search) loop
                Get_Next_Entry (Source.Search, Dir);
-               if Source.Step = First_Entry then
-                  Source.Step := Continuing_Entries;
-                  return
-                    Conversions.To_UTF_8_String
-                      (JSON.Escape_String (Conversions.To_Virtual_String (Simple_Name (Dir))));
-               else
-                  return
-                    ","
-                    & Conversions.To_UTF_8_String
-                        (JSON.Escape_String (Conversions.To_Virtual_String (Simple_Name (Dir))));
-               end if;
-            else
-               Source.Step := Finished;
-               return "]";
-            end if;
+               declare
+                  Name : constant String := Simple_Name (Dir);
+               begin
+                  --  A name that is not UTF-8 can not be put in the JSON array, and converting it would raise in the
+                  --  middle of the chunked body, which the HTTP library ends without the closing bracket. Such a file
+                  --  can only come from outside Prunt, since Do_Body refuses to create one, so it is left out.
+                  if Is_UTF_8 (Name) then
+                     declare
+                        Item : constant String := Conversions.To_UTF_8_String (JSON.Escape_String (+Name));
+                     begin
+                        if Source.Step = First_Entry then
+                           Source.Step := Continuing_Entries;
+                           return Item;
+                        else
+                           return "," & Item;
+                        end if;
+                     end;
+                  end if;
+               end;
+            end loop;
+
+            Source.Step := Finished;
+            return "]";
 
          when Finished                         =>
             return "";
@@ -1468,9 +1487,48 @@ package body Prunt.Web_Server is
          Save_Occurrence (Client, E);
    end Do_Post;
 
+   function Check_Upload_Request (Client : Prunt_Client) return Put_Fail_Reason_Kind is
+      Status : constant Status_Line := Get_Status_Line (Client);
+   begin
+      if Status.Kind /= File then
+         return Wrong_Request_Target_Kind;
+      elsif not Starts_With (Status.File, "uploads/") then
+         return Wrong_Directory_Kind;
+      elsif Starts_With (Ada.Characters.Handling.To_Lower (Get_Header (Client, Content_Type_Header)), "multipart") then
+         --  The HTTP server calls Do_Body and Body_Received for each part of a multipart body, so an upload would be
+         --  replaced by its first part before the rest of the request had been received.
+         return Multipart_Body_Kind;
+      elsif Kind ("uploads") /= Directory then
+         return Uploads_Not_Dir_Kind;
+      end if;
+
+      declare
+         File_Name : constant String :=
+           Status.File (Status.File'First + String'("uploads/")'Length .. Status.File'Last);
+         File_Path : constant String := Compose (Containing_Directory => "uploads", Name => File_Name);
+      begin
+         if not Is_UTF_8 (File_Name) then
+            --  The uploads listing could not name the file.
+            return File_Name_Not_UTF_8_Kind;
+         elsif Exists (File_Path) and then Kind (File_Path) /= Ordinary_File then
+            return File_Not_Regular_Kind;
+         else
+            return No_Failure_Kind;
+         end if;
+      end;
+   exception
+      when Ada.Directories.Name_Error =>
+         return File_Name_Malformed_Kind;
+   end Check_Upload_Request;
+
    overriding
    procedure Do_Put (Client : in out Prunt_Client) is
    begin
+      if Client.Content.Put_Fail_Reason = No_Failure_Kind and then Client.Content.Upload_Finish = No_Upload_Finish then
+         --  The HTTP server only calls Do_Body for a request with a body, so a PUT without one has not been checked.
+         Client.Content.Put_Fail_Reason := Check_Upload_Request (Client);
+      end if;
+
       case Client.Content.Put_Fail_Reason is
          when No_Failure_Kind           =>
             if Client.Content.Upload_Finish = No_Upload_Finish then
@@ -1521,6 +1579,9 @@ package body Prunt.Web_Server is
                "File name is malformed. Only regular files directly in the uploads directory may be accessed.",
                True);
 
+         when File_Name_Not_UTF_8_Kind  =>
+            Reply_Text (Client, 400, "Bad Request", "File name is not valid UTF-8.", True);
+
          when Wrong_Directory_Kind      =>
             Reply_Text (Client, 400, "Bad Request", "Files may only be uploaded to the uploads directory.", True);
 
@@ -1561,55 +1622,36 @@ package body Prunt.Web_Server is
          Receive_Body (Client, Client.Content.Post_Content'Access);
       elsif Client.Get_Method = HTTP_PUT then
          begin
-            Client.Content.Put_Fail_Reason := No_Failure_Kind;
-            if Status.Kind = File then
-               if not Starts_With (Status.File, "uploads/") then
-                  Client.Content.Put_Fail_Reason := Wrong_Directory_Kind;
-               elsif Starts_With
-                       (Ada.Characters.Handling.To_Lower (Get_Header (Client, Content_Type_Header)), "multipart")
-               then
-                  --  The HTTP server calls Do_Body and Body_Received for each part of a multipart body, so an upload
-                  --  would be replaced by its first part before the rest of the request had been received.
-                  Client.Content.Put_Fail_Reason := Multipart_Body_Kind;
-               elsif Kind ("uploads") /= Directory then
-                  Client.Content.Put_Fail_Reason := Uploads_Not_Dir_Kind;
-               else
-                  declare
-                     File_Name : constant String :=
-                       Status.File (Status.File'First + String'("uploads/")'Length .. Status.File'Last);
-                     File_Path : constant String := Compose (Containing_Directory => "uploads", Name => File_Name);
-                  begin
-                     if Exists (File_Path) and then Kind (File_Path) /= Ordinary_File then
-                        Client.Content.Put_Fail_Reason := File_Not_Regular_Kind;
-                     else
-                        Discard_Incomplete_Upload (Client);
-                        Stop_Waiting_For_Upload (Client);
+            Client.Content.Put_Fail_Reason := Check_Upload_Request (Client);
+            if Client.Content.Put_Fail_Reason = No_Failure_Kind then
+               declare
+                  File_Name : constant String :=
+                    Status.File (Status.File'First + String'("uploads/")'Length .. Status.File'Last);
+                  File_Path : constant String := Compose (Containing_Directory => "uploads", Name => File_Name);
+               begin
+                  Discard_Incomplete_Upload (Client);
+                  Stop_Waiting_For_Upload (Client);
 
-                        --  The body goes to a separate file so that an existing upload of the same name stays intact
-                        --  and nothing incomplete can be listed or run. Body_Received moves it into place.
-                        if not Exists (Incomplete_Uploads_Directory) then
-                           Create_Directory (Incomplete_Uploads_Directory);
-                        end if;
+                  --  The body goes to a separate file so that an existing upload of the same name stays intact and
+                  --  nothing incomplete can be listed or run. Body_Received moves it into place.
+                  if not Exists (Incomplete_Uploads_Directory) then
+                     Create_Directory (Incomplete_Uploads_Directory);
+                  end if;
 
-                        Last_Upload_Number := @ + 1;
-                        Client.Content.Upload_Destination_Path :=
-                          Ada.Strings.Unbounded.To_Unbounded_String (File_Path);
-                        Client.Content.Upload_Temporary_Path :=
-                          Ada.Strings.Unbounded.To_Unbounded_String
-                            (Compose
-                               (Containing_Directory => Incomplete_Uploads_Directory,
-                                Name                 => Trim (Last_Upload_Number'Image)));
-                        Create
-                          (Client.Content.File,
-                           Out_File,
-                           Ada.Strings.Unbounded.To_String (Client.Content.Upload_Temporary_Path));
+                  Last_Upload_Number := @ + 1;
+                  Client.Content.Upload_Destination_Path := Ada.Strings.Unbounded.To_Unbounded_String (File_Path);
+                  Client.Content.Upload_Temporary_Path :=
+                    Ada.Strings.Unbounded.To_Unbounded_String
+                      (Compose
+                         (Containing_Directory => Incomplete_Uploads_Directory,
+                          Name                 => Trim (Last_Upload_Number'Image)));
+                  Create
+                    (Client.Content.File,
+                     Out_File,
+                     Ada.Strings.Unbounded.To_String (Client.Content.Upload_Temporary_Path));
 
-                        Receive_Body (Client, Stream (Client.Content.File));
-                     end if;
-                  end;
-               end if;
-            else
-               Client.Content.Put_Fail_Reason := Wrong_Request_Target_Kind;
+                  Receive_Body (Client, Stream (Client.Content.File));
+               end;
             end if;
          exception
             when Ada.Directories.Name_Error =>

@@ -1040,7 +1040,8 @@ package body Prunt.Default_Modules.Motion is
          pragma Warnings (On, "*modified by call, but value might not be referenced");
       end Prepare_Config_For_Save;
 
-      procedure Ensure_Can_Queue_Planned_State (Planner : Planner_Interface'Class; Pending_Snapshots : Positive := 1)
+      procedure Ensure_Can_Queue_Planned_State
+        (Planner : Planner_Interface'Class; Pending_Snapshots : Pending_Snapshot_Count := 1)
       is
          Anchor_ID : Planner_Corner_ID;
       begin

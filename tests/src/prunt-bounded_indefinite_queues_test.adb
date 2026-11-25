@@ -83,6 +83,139 @@ package body Prunt.Bounded_Indefinite_Queues_Test is
       T.Assert (S = "New");
    end Test_Adjust;
 
+   procedure Test_Adjust_Aligned_Elements (T : in out Trendy_Test.Operation'Class) is
+      --  Adjust copies at the old head's offset, which only reproduces the old packing if both storage arrays sit at
+      --  the same offset from a 16-byte boundary. With 24-byte nodes, 16-byte aligned elements and storage starting 8
+      --  bytes past a boundary, the storage is 96 bytes. The first item takes 0 .. 40 and the second 40 .. 88, with
+      --  padding before its element. The third item's node wraps to 0 .. 24 and its element takes 24 .. 40. A copy
+      --  whose storage starts on a boundary puts the second item at 40 .. 80 and the third item's node at 0 .. 24, but
+      --  its element would then need 32 .. 48, overlapping the head node at 40.
+      --
+      --  Each queue is copied into one placed 8 bytes further from a boundary, and back, so one direction hits this
+      --  wherever the storage sits within a queue.
+      type Wide is record
+         V : Integer;
+      end record
+      with Alignment => Standard'Maximum_Alignment;
+
+      package Wide_Queues is new Prunt.Bounded_Indefinite_Queues (Element_Type => Wide, Storage_Size => 56);
+
+      type Plain_Holder is record
+         Q : Wide_Queues.Queue;
+      end record
+      with Alignment => Standard'Maximum_Alignment;
+
+      type Offset_Holder is record
+         Pad : Interfaces.Integer_64 := 0;
+         Q   : Wide_Queues.Queue;
+      end record
+      with Alignment => Standard'Maximum_Alignment;
+
+      procedure Check_Copy (Source, Copy : in out Wide_Queues.Queue) is
+         W : Wide;
+      begin
+         Source.Enqueue ((V => 1));
+         Source.Enqueue ((V => 2));
+         Source.Dequeue;
+         Source.Enqueue ((V => 3));
+
+         Copy := Source;
+
+         Copy.Dequeue (W);
+         T.Assert (W.V = 2);
+         Copy.Dequeue (W);
+         T.Assert (W.V = 3);
+         T.Assert (Copy.Is_Empty);
+
+         Source.Dequeue (W);
+         T.Assert (W.V = 2);
+         Source.Dequeue (W);
+         T.Assert (W.V = 3);
+      end Check_Copy;
+   begin
+      T.Register;
+
+      declare
+         Plain  : Plain_Holder;
+         Offset : Offset_Holder;
+      begin
+         Check_Copy (Source => Plain.Q, Copy => Offset.Q);
+      end;
+
+      declare
+         Plain  : Plain_Holder;
+         Offset : Offset_Holder;
+      begin
+         Check_Copy (Source => Offset.Q, Copy => Plain.Q);
+      end;
+   end Test_Adjust_Aligned_Elements;
+
+   procedure Test_Adjust_Over_Aligned_Elements (T : in out Trendy_Test.Operation'Class) is
+      --  As above, but with elements aligned beyond Standard'Maximum_Alignment, so storage that is only aligned to
+      --  Standard'Maximum_Alignment can still sit at different offsets from the elements' alignment boundaries. With
+      --  24-byte nodes and 32-byte elements aligned to 32 bytes the storage is 144 bytes. Copying the wrapped queue
+      --  between storage starting on a 32-byte boundary and storage starting 16 bytes past one used to leave no room
+      --  for the last element in one direction.
+      use System.Storage_Elements;
+
+      type Over_Aligned is array (1 .. 4) of Interfaces.Integer_64
+      with Alignment => 32;
+
+      package Over_Aligned_Queues is new
+        Prunt.Bounded_Indefinite_Queues (Element_Type => Over_Aligned, Storage_Size => 112);
+
+      type Plain_Holder is record
+         Q : Over_Aligned_Queues.Queue;
+      end record
+      with Alignment => 32;
+
+      type Offset_Holder is record
+         Pad : Storage_Array (1 .. 16) := [others => 0];
+         Q   : Over_Aligned_Queues.Queue;
+      end record
+      with Alignment => 32;
+
+      procedure Check_Copy (Source, Copy : in out Over_Aligned_Queues.Queue) is
+         W : Over_Aligned;
+      begin
+         T.Assert (Source'Address mod 32 /= Copy'Address mod 32, "The queues must be differently aligned");
+
+         Source.Enqueue ([others => 1]);
+         Source.Enqueue ([others => 2]);
+         Source.Dequeue;
+         Source.Enqueue ([others => 3]);
+
+         Copy := Source;
+
+         Copy.Dequeue (W);
+         T.Assert (W = [1 .. 4 => 2]);
+         Copy.Dequeue (W);
+         T.Assert (W = [1 .. 4 => 3]);
+         T.Assert (Copy.Is_Empty);
+
+         Source.Dequeue (W);
+         T.Assert (W = [1 .. 4 => 2]);
+         Source.Dequeue (W);
+         T.Assert (W = [1 .. 4 => 3]);
+      end Check_Copy;
+   begin
+      T.Register;
+
+      declare
+         Plain  : Plain_Holder;
+         Offset : Offset_Holder;
+      begin
+         Check_Copy (Source => Plain.Q, Copy => Offset.Q);
+      end;
+
+      declare
+         Plain  : Plain_Holder;
+         Offset : Offset_Holder;
+      begin
+         Check_Copy (Source => Offset.Q, Copy => Plain.Q);
+      end;
+   end Test_Adjust_Over_Aligned_Elements;
+
    procedure Test_Adjust_Wrap (T : in out Trendy_Test.Operation'Class) is
       package Small_Queues is new Prunt.Bounded_Indefinite_Queues (Element_Type => String, Storage_Size => 40);
    begin
@@ -615,6 +748,73 @@ package body Prunt.Bounded_Indefinite_Queues_Test is
       T.Assert (Counter.all = 4);
    end Test_Finalization;
 
+   procedure Test_Minimum_Capacity (T : in out Trendy_Test.Operation'Class) is
+      generic
+         type Item_Type is private;
+         Item : Item_Type;
+         Capacity : Positive;
+         Name : String;
+      procedure Check;
+
+      procedure Check is
+         package Capacity_Queues is new
+           Prunt.Bounded_Indefinite_Queues
+             (Element_Type     => Item_Type,
+              Storage_Size     => 0,
+              Minimum_Capacity => Capacity);
+
+         Q : Capacity_Queues.Queue;
+      begin
+         for Round in 1 .. 3 loop
+            T.Assert (Q.Can_Enqueue (Item, Capacity), Name & ": an empty queue has room for its capacity");
+            T.Assert (Q.Is_Empty);
+
+            for I in 1 .. Capacity loop
+               Q.Enqueue (Item);
+            end loop;
+
+            --  Leave the queue wrapped or partly drained before emptying it, which must restore the full capacity.
+            Q.Dequeue;
+            if Q.Can_Enqueue (Item) then
+               Q.Enqueue (Item);
+            end if;
+            Q.Clear;
+         end loop;
+      end Check;
+
+      type Byte_Item is record
+         V : Character := 'A';
+      end record;
+
+      type Float_Item is array (1 .. 6) of Long_Float;
+      --  A multiple of its alignment, like the motion module's pending state snapshots.
+
+      type Over_Aligned_Item is array (1 .. 3) of Interfaces.Integer_64
+      with Alignment => 32;
+
+      type Controlled_Item is new Ada.Finalization.Controlled with record
+         V : Integer := 1;
+      end record;
+      --  Allocated with a finalization header in front of the element.
+
+      procedure Check_Byte_1 is new Check (Byte_Item, (V => 'B'), 1, "Byte_Item, 1");
+      procedure Check_Byte_18 is new Check (Byte_Item, (V => 'B'), 18, "Byte_Item, 18");
+      procedure Check_Float_2 is new Check (Float_Item, [others => 1.0], 2, "Float_Item, 2");
+      procedure Check_Float_18 is new Check (Float_Item, [others => 1.0], 18, "Float_Item, 18");
+      procedure Check_Over_Aligned_5 is new Check (Over_Aligned_Item, [others => 1], 5, "Over_Aligned_Item, 5");
+      procedure Check_Controlled_7 is
+        new Check (Controlled_Item, (Ada.Finalization.Controlled with V => 2), 7, "Controlled_Item, 7");
+   begin
+      T.Register;
+
+      Check_Byte_1;
+      Check_Byte_18;
+      Check_Float_2;
+      Check_Float_18;
+      Check_Over_Aligned_5;
+      Check_Controlled_7;
+   end Test_Minimum_Capacity;
+
    procedure Test_Oversized_Allocation (T : in out Trendy_Test.Operation'Class) is
       package Tiny_Queues is new Prunt.Bounded_Indefinite_Queues (Element_Type => String, Storage_Size => 16);
    begin
@@ -706,6 +906,8 @@ package body Prunt.Bounded_Indefinite_Queues_Test is
    begin
       return
         [Test_Adjust'Access,
+         Test_Adjust_Aligned_Elements'Access,
+         Test_Adjust_Over_Aligned_Elements'Access,
          Test_Adjust_Wrap'Access,
          Test_Adjust_Wrapped_Head_Element'Access,
          Test_Adjust_Wrapped_Head_Element_At_End'Access,
@@ -720,6 +922,7 @@ package body Prunt.Bounded_Indefinite_Queues_Test is
          Test_Enqueue_And_Dequeue'Access,
          Test_Enqueue_Rolls_Back_Unexpected_Exception'Access,
          Test_Finalization'Access,
+         Test_Minimum_Capacity'Access,
          Test_Oversized_Allocation'Access,
          Test_Peek_Normal'Access,
          Test_Really_Oversized_Allocation'Access,

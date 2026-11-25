@@ -226,40 +226,56 @@ package body Config_Parser is
    end Get_Comments_Starting_After;
 
    function Get_Range (Decl : Base_Type_Decl) return Range_Spec is
+      function Recurse (Inner_Decl : Base_Type_Decl) return Range_Spec;
+
+      function Recurse_Indication (Inner_Decl : Base_Type_Decl; Indication : Subtype_Indication) return Range_Spec is
+         --  Indication is that of the subtype declaration or derived type definition Inner_Decl.
+         Constr : constant Constraint := Indication.F_Constraint;
+      begin
+         if not Constr.Is_Null and then Constr.Kind in Ada_Range_Constraint then
+            return Constr.As_Range_Constraint.F_Range;
+         end if;
+
+         declare
+            Parent_Basic : constant Basic_Decl := Indication.F_Name.P_Referenced_Decl;
+         begin
+            if Parent_Basic.Is_Null then
+               Raise_Error
+                 (Inner_Decl, "Parent of type could not be resolved. Resolution triggered from " & Decl.Image);
+            elsif Parent_Basic.Kind not in Ada_Base_Type_Decl then
+               Raise_Error
+                 (Inner_Decl,
+                  "Type does not resolve to a plain type declaration. Resolution triggered from " & Decl.Image);
+            end if;
+
+            return Recurse (Parent_Basic.As_Base_Type_Decl);
+         end;
+      end Recurse_Indication;
+
       function Recurse (Inner_Decl : Base_Type_Decl) return Range_Spec is
       begin
-         if Inner_Decl.Kind in Ada_Type_Decl then
-            if Inner_Decl.As_Type_Decl.F_Type_Def.Kind in Ada_Signed_Int_Type_Def then
-               return Inner_Decl.As_Type_Decl.F_Type_Def.As_Signed_Int_Type_Def.F_Range;
-            elsif Inner_Decl.As_Type_Decl.F_Type_Def.Kind in Ada_Floating_Point_Def then
-               return Inner_Decl.As_Type_Decl.F_Type_Def.As_Floating_Point_Def.F_Range;
-            else
-               return No_Range_Spec;
-            end if;
-         elsif Inner_Decl.Kind in Ada_Subtype_Decl then
+         if Inner_Decl.Kind in Ada_Type_Decl and then Inner_Decl.Unit = Inner_Decl.P_Standard_Unit then
+            --  Libadalang synthesizes the predefined types of Standard from the host's target information. The ranges
+            --  it gives the floating point types do not constrain them (RM 3.5.7), and those of the integer types are
+            --  literals for the host, so a type derived from one has a range only if it declares one. Subtypes of
+            --  Standard, such as Positive, are still followed, as their ranges are written in terms of Integer'Last.
+            return No_Range_Spec;
+         elsif Inner_Decl.Kind in Ada_Type_Decl then
             declare
-               Indication : constant Subtype_Indication := Inner_Decl.As_Subtype_Decl.F_Subtype;
-               Constr     : constant Constraint := Indication.F_Constraint;
+               Def : constant Type_Def := Inner_Decl.As_Type_Decl.F_Type_Def;
             begin
-               if not Constr.Is_Null and then Constr.Kind in Ada_Range_Constraint then
-                  return Constr.As_Range_Constraint.F_Range;
+               if Def.Kind in Ada_Signed_Int_Type_Def then
+                  return Def.As_Signed_Int_Type_Def.F_Range;
+               elsif Def.Kind in Ada_Floating_Point_Def then
+                  return Def.As_Floating_Point_Def.F_Range;
+               elsif Def.Kind in Ada_Derived_Type_Def then
+                  return Recurse_Indication (Inner_Decl, Def.As_Derived_Type_Def.F_Subtype_Indication);
+               else
+                  return No_Range_Spec;
                end if;
-
-               declare
-                  Parent_Basic : constant Basic_Decl := Indication.F_Name.P_Referenced_Decl;
-               begin
-                  if Parent_Basic.Is_Null then
-                     Raise_Error
-                       (Inner_Decl, "Parent of type could not be resolved. Resolution triggered from " & Decl.Image);
-                  elsif Parent_Basic.Kind not in Ada_Base_Type_Decl then
-                     Raise_Error
-                       (Inner_Decl,
-                        "Type does not resolve to a plain type declaration. Resolution triggered from " & Decl.Image);
-                  else
-                     return Get_Range (Parent_Basic.As_Base_Type_Decl);
-                  end if;
-               end;
             end;
+         elsif Inner_Decl.Kind in Ada_Subtype_Decl then
+            return Recurse_Indication (Inner_Decl, Inner_Decl.As_Subtype_Decl.F_Subtype);
          else
             Raise_Error
               (Inner_Decl,
@@ -800,7 +816,29 @@ package body Config_Parser is
                Assocs : constant Assoc_List := Assoc.F_Expr.As_Aggregate.F_Assocs;
             begin
                if Argument (Assocs, 1) = "Prunt_Config" and then Argument (Assocs, 2) = "Unit" then
-                  return (Integer_Kind, (Unit => Parse_Unit (Assocs)));
+                  declare
+                     Unit : constant Unit_Data := Parse_Unit (Assocs);
+                  begin
+                     --  Config data holds an integer as it is. Storing it divided by a conversion factor would lose
+                     --  every value which is not a multiple of the factor.
+                     if Unit.Conversion /= "" and then Unit.Conversion /= "1" then
+                        Raise_Error
+                          (Decl,
+                           "An integer type cannot have a unit conversion, only a display unit: the conversion must be"
+                           & " """" or ""1"", not """
+                           & Conversions.To_UTF_8_String (Unit.Conversion)
+                           & """.");
+                     end if;
+
+                     return
+                       (Integer_Kind,
+                        (Unit =>
+                           (Conversion => "",
+                            Display    =>
+                              (if Unit.Conversion = "1" and then not Has_Argument (Assocs, 4)
+                               then ""
+                               else Unit.Display))));
+                  end;
                end if;
             end;
          end loop;

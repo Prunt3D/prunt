@@ -46,8 +46,8 @@ package Prunt.Gcode_Arguments is
    --  - A real number with an optional decimal part.
    --  - A string surrounded by " or ' characters.
    --
-   --  Duplicate parameters are not allowed. Parameters may be in any order. Spaces are ignored. Anything after a ;
-   --  character is also ignored as a comment.
+   --  Duplicate parameters are not allowed. Parameters may be in any order. Spaces and tabs are ignored, as is a CR at
+   --  the end of the line, which a CRLF line ending leaves. Anything after a ; character is also ignored as a comment.
    --
    --  Raises Parse_Error if the line is malformed.
 

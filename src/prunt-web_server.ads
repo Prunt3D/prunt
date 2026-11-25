@@ -129,6 +129,9 @@ private
    function Starts_With (Source, Pattern : String) return Boolean;
    --  Return True when Pattern is a prefix of Source.
 
+   function Is_UTF_8 (Item : String) return Boolean;
+   --  Return True when Item is well-formed UTF-8, so that VSS can convert it to a Virtual_String.
+
    function Patch_Config_Values (Patch : String; Conflict : out Boolean) return Virtual_String;
    --  Apply a JSON configuration patch and return the resulting values, their revision, and any validation errors as
    --  JSON. Conflict is True when the patch named a base revision that is no longer stored, so nothing was applied.
@@ -212,6 +215,7 @@ private
       Uploads_Not_Dir_Kind,
       File_Not_Regular_Kind,
       File_Name_Malformed_Kind,
+      File_Name_Not_UTF_8_Kind,
       Wrong_Directory_Kind,
       Wrong_Request_Target_Kind,
       Multipart_Body_Kind,
@@ -236,7 +240,8 @@ private
 
    overriding
    function Get (Source : access Directory_Content) return String;
-   --  Emit the next chunk of a JSON array containing upload-directory entry names.
+   --  Emit the next chunk of a JSON array containing upload-directory entry names. Names that are not valid UTF-8 are
+   --  left out, so the array is always complete.
 
    overriding
    procedure Finalize (Source : in out Directory_Content);
@@ -565,10 +570,14 @@ private
    procedure Do_Post (Client : in out Prunt_Client);
    --  Dispatch controller actions and configuration or G-code submissions carried by a POST request.
 
+   function Check_Upload_Request (Client : Prunt_Client) return Put_Fail_Reason_Kind;
+   --  Return why the current PUT request of Client can not replace an upload, or No_Failure_Kind if it can.
+
    overriding
    procedure Do_Put (Client : in out Prunt_Client);
-   --  Reply to an upload PUT according to the validation or transfer result recorded while receiving its body, or
-   --  raise Content_Not_Ready so that the HTTP server calls this again while Upload_Finisher is still finishing it.
+   --  Reply to an upload PUT according to the validation or transfer result recorded while receiving its body, or to
+   --  Check_Upload_Request for a PUT without a body, or raise Content_Not_Ready so that the HTTP server calls this
+   --  again while Upload_Finisher is still finishing it.
 
    overriding
    procedure Do_Body (Client : in out Prunt_Client);

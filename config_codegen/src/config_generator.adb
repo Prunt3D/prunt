@@ -1064,6 +1064,9 @@ package body Config_Generator is
          Reader_Prefix : Virtual_String;
          Ada_Expr      : Virtual_String)
       is
+         --  Config_Data holds an integer as it is: the parser rejects a unit conversion on an integer type, so only
+         --  the display unit is used here.
+
          Path_Str : constant Virtual_String := Path_To_Vector_Access_String (Path);
          Min_Expr : constant Virtual_String := Expand_Index_Level (Outer.Min);
          Max_Expr : constant Virtual_String := Expand_Index_Level (Outer.Max);
@@ -1073,14 +1076,10 @@ package body Config_Generator is
             & Outer.Description
             & """, Default => "
             & Effective_Schema_Default (Outer, Outer.Default)
-            & Virtual_String'(if Integer_Val.Unit.Conversion /= "" then " / " else "")
-            & Integer_Val.Unit.Conversion
             & ", Min => "
             & Min_Expr
-            & (if Integer_Val.Unit.Conversion = "" then "" else " / " & Integer_Val.Unit.Conversion)
             & ", Max => "
             & Max_Expr
-            & (if Integer_Val.Unit.Conversion = "" then "" else " / " & Integer_Val.Unit.Conversion)
             & ", Unit => """
             & Effective_Display_Unit (Integer_Val.Unit, Outer.Unit)
             & """"
@@ -1098,7 +1097,6 @@ package body Config_Generator is
             & Path_Str
             & "], Long_Long_Integer ("
             & Ada_Expr
-            & (if Integer_Val.Unit.Conversion /= "" then " / " & Integer_Val.Unit.Conversion else "")
             & "));");
       end Handle_Integer;
 

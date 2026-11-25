@@ -44,8 +44,10 @@ private
 
    function Get_Range (Decl : Base_Type_Decl) return Range_Spec;
    --  Recursively gets the parent of the given type declaration and returns the range spec if any of the resolved
-   --  types contain an explicit range constraint, including the initial type. If no range spec is encountered then a
-   --  null node is returned.
+   --  types contain an explicit range constraint, including the initial type. Both subtypes and derived types are
+   --  followed to their parents, and the nearest range constraint is returned. If no range spec is encountered then a
+   --  null node is returned. The ranges of the type declarations in Standard, such as Integer and Long_Float, are not
+   --  used, so a type derived directly from one has a range only if it declares one.
    --
    --  Raises an exception if the type does not resolve to a Type_Decl or Subtype_Decl at any point during the search.
 

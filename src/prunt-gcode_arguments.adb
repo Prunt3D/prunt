@@ -19,6 +19,7 @@
 
 with Ada.Assertions;                  use Ada.Assertions;
 with VSS.Characters;                  use VSS.Characters;
+with VSS.Characters.Latin;
 with VSS.Strings.Character_Iterators; use VSS.Strings.Character_Iterators;
 with VSS.Strings.Conversions;         use VSS.Strings.Conversions;
 with VSS.Strings.Markers;             use VSS.Strings.Markers;
@@ -26,6 +27,11 @@ with VSS.Strings.Markers;             use VSS.Strings.Markers;
 package body Prunt.Gcode_Arguments is
 
    pragma Extensions_Allowed (On);
+
+   function Is_Whitespace (Item : Virtual_Character) return Boolean
+   is (Item.Get_General_Category = Space_Separator or else Item = Latin.Character_Tabulation);
+   --  Return whether Item is horizontal whitespace. Line breaks are not, so that a direct command holding several
+   --  lines is rejected rather than run as its first line with the rest taken as a comment.
 
    function Parse_Arguments (Line : Virtual_String) return Arguments is
       Args : Arguments_Array := [others => (Kind => Non_Existent_Kind, Consumed => False)];
@@ -133,7 +139,7 @@ package body Prunt.Gcode_Arguments is
             if not Iter.Forward then
                return;
             end if;
-            if Iter.Element.Get_General_Category /= Space_Separator then
+            if not Is_Whitespace (Iter.Element) then
                exit;
             end if;
          end loop;
@@ -156,7 +162,10 @@ package body Prunt.Gcode_Arguments is
       end Parse_Argument;
    begin
       while Iter.Forward and then Iter.Element /= ';' loop
-         if Iter.Element.Get_General_Category = Space_Separator then
+         if Is_Whitespace (Iter.Element) then
+            null;
+         elsif Iter.Element = Latin.Carriage_Return and then Iter.Character_Index = Line.Character_Length then
+            --  Get_Line leaves the CR of a CRLF line ending in the line.
             null;
          elsif Wide_Wide_Character (Iter.Element.Get_Simple_Uppercase_Mapping) in Arguments_Index'Range then
             declare

@@ -38,8 +38,7 @@ package body Prunt.Bounded_Indefinite_Queues is
          Free (New_Node);
          This.Subpool.Current_Free := Old_Current_Free;
          This.Subpool.Head_Address := Old_Head_Address;
-         --  TODO: Could the initializer for New_Item do something here with the queue which would cause these to be
-         --  the wrong values to restore? Do we even care about that possibility?
+         --  Copying New_Item can not have changed the queue, as Element_Type must not operate on it.
       end Roll_Back;
    begin
       pragma Abort_Defer;
@@ -214,18 +213,27 @@ package body Prunt.Bounded_Indefinite_Queues is
    procedure Maybe_Initialize (This : in out Queue) is
    begin
       if This.Subpool = null then
-         Prunt.Dummy_Allocator.Next_Allocation_Address := This.Storage (Rounded_Storage_Size + 1)'Address;
-         This.Subpool :=
-           new Queue_Elements_Subpool'
-             (Root_Subpool
-              with
-                Start_Address           => This.Storage'Address,
-                End_Address             => This.Storage (Rounded_Storage_Size)'Address,
-                Current_Free            => This.Storage'Address,
-                Head_Address            => System.Null_Address,
-                Last_Allocation_Address => System.Null_Address);
-         Set_Pool_Of_Subpool (This.Subpool.all'Unchecked_Access, Queue_Elements_Root_Pool);
-         Prunt.Dummy_Allocator.Next_Allocation_Address := System.Null_Address;
+         declare
+            Start : constant System.Address := Aligned_Address (This.Storage'Address, Capacity_Alignment);
+         begin
+            pragma Assert (Start - This.Storage'Address <= Storage_Start_Padding);
+
+            Prunt.Dummy_Allocator.Next_Allocation_Address :=
+              This.Storage (Storage_Start_Padding + Rounded_Storage_Size + 1)'Address;
+            pragma Assert (Prunt.Dummy_Allocator.Next_Allocation_Address mod Queue_Elements_Subpool'Alignment = 0);
+            --  Prunt.Dummy_Allocator returns this address without aligning it.
+            This.Subpool :=
+              new Queue_Elements_Subpool'
+                (Root_Subpool
+                 with
+                   Start_Address           => Start,
+                   End_Address             => Start + (Rounded_Storage_Size - 1),
+                   Current_Free            => Start,
+                   Head_Address            => System.Null_Address,
+                   Last_Allocation_Address => System.Null_Address);
+            Set_Pool_Of_Subpool (This.Subpool.all'Unchecked_Access, Queue_Elements_Root_Pool);
+            Prunt.Dummy_Allocator.Next_Allocation_Address := System.Null_Address;
+         end;
       end if;
    end Maybe_Initialize;
 

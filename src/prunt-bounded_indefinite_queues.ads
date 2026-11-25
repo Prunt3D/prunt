@@ -29,7 +29,19 @@ private with Prunt.Dummy_Allocator;
 
 generic
    type Element_Type (<>) is private;
+   --  Copying or finalizing an element must not operate on the queue that is copying or holding it. For example, a
+   --  copy made by Enqueue that enqueues to the same queue would queue its item ahead of the one being enqueued, whose
+   --  node already takes the storage in front of it, but the storage is only reused in queue order.
+
    Storage_Size : System.Storage_Elements.Storage_Count;
+   --  Storage for queued elements, in storage elements. Every queued element also takes a bookkeeping node and
+   --  alignment padding from this storage, so Storage_Size / Element_Type'Max_Size_In_Storage_Elements is not the
+   --  number of elements that fit. Use Minimum_Capacity to size a queue by element count.
+
+   Minimum_Capacity : Natural := 0;
+   --  Storage is added so that an empty queue can always hold this many elements, including their nodes and alignment
+   --  padding, when none needs more than Element_Type'Max_Size_In_Storage_Elements. This is meant for a definite
+   --  Element_Type, as that attribute is the size of every element of a definite type.
 package Prunt.Bounded_Indefinite_Queues is
 
    --  pragma Preelaborate (Bounded_Indefinite_Queues);
@@ -154,9 +166,38 @@ private
       --  the address stored in Next as the compiler is allowed to add padding or a header.
    end record;
 
+   Capacity_Alignment : constant Storage_Count :=
+     Storage_Count'Max (Standard'Maximum_Alignment, Element_Type'Alignment);
+   --  A multiple of the alignment of every node and element allocation, as alignments are powers of two.
+
+   Minimum_Capacity_Storage_Size : constant Storage_Count :=
+     (if Minimum_Capacity = 0
+      then 0
+      else
+        Capacity_Alignment
+        - 1
+        + Storage_Count (Minimum_Capacity)
+          * (Round_Up_Size (Node'Max_Size_In_Storage_Elements, Capacity_Alignment)
+             + Round_Up_Size (Element_Type'Max_Size_In_Storage_Elements, Capacity_Alignment)));
+   --  An empty queue allocates from the start of its storage without wrapping. Let P be the first multiple of
+   --  Capacity_Alignment at or after the start, which is at most Capacity_Alignment - 1 storage elements after it.
+   --  Each allocation then ends no later than P plus the size of every allocation so far rounded up to
+   --  Capacity_Alignment, as the allocation before it ended no later than such a multiple of Capacity_Alignment,
+   --  which is suitably aligned for it.
+   --
+   --  The element size is only evaluated when it is needed, as an indefinite Element_Type may have no useful maximum.
+
    Rounded_Storage_Size : constant Storage_Count :=
-     Round_Up_Size (Storage_Size, Standard'Maximum_Alignment)
-     + Round_Up_Size (Node'Max_Size_In_Storage_Elements, Standard'Maximum_Alignment);
+     Round_Up_Size
+       (Round_Up_Size (Storage_Size, Standard'Maximum_Alignment)
+        + Round_Up_Size (Node'Max_Size_In_Storage_Elements, Standard'Maximum_Alignment)
+        + Minimum_Capacity_Storage_Size,
+        Standard'Maximum_Alignment);
+   --  A multiple of Standard'Maximum_Alignment, so the subpool placed after this storage is as aligned as the storage.
+
+   Storage_Start_Padding : constant Storage_Count := Capacity_Alignment - Standard'Maximum_Alignment;
+   --  The storage used for allocations starts at the first multiple of Capacity_Alignment in Queue.Storage, which is
+   --  at most this far from its start as Queue.Storage is aligned to Standard'Maximum_Alignment.
 
    type Pooled_Subpool_Handle is access Queue_Elements_Subpool with Storage_Pool => Subpool_Support.Local_Dummy_Pool;
 
@@ -186,8 +227,13 @@ private
       --  The most recently enqueued node.
 
       Subpool : Pooled_Subpool_Handle := null;
-      Storage : aliased Storage_Array (1 .. Rounded_Storage_Size + Queue_Elements_Subpool_Storage_Size);
+      Storage : aliased Aligned_Storage_Array
+        (1 .. Storage_Start_Padding + Rounded_Storage_Size + Queue_Elements_Subpool_Storage_Size);
       --  We place the subpool after the element storage to guarantee that Subpool.Current_Free will never overflow.
+      --
+      --  The storage used for allocations starts at a multiple of Capacity_Alignment, so every queue's storage has the
+      --  same position relative to the boundaries of every allocation's alignment. Adjust copies at the old head's
+      --  offset, so the copy only reproduces the old packing if the alignment padding is the same.
    end record
    with Preelaborable_Initialization => Element_Type'Preelaborable_Initialization;
 

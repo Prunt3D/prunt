@@ -165,6 +165,51 @@ package body Prunt.Kinematic_Transforms_Test is
       T.Assert (Raised, "unreachable delta position must be rejected");
    end Test_Delta_Unreachable;
 
+   procedure Test_Linear_Rank_Deficient_Inverse (T : in out Trendy_Test.Operation'Class) is
+      procedure Check (Linear_Map : Motor_Position_Map; Message : String);
+
+      procedure Check (Linear_Map : Motor_Position_Map; Message : String) is
+         Transform : constant Kinematic_Transform := (Kind => Linear_Transform, Linear_Map => Linear_Map);
+         Motor_Pos : constant Test_Motor_Position :=
+           To_Motor_Position
+             ([X_Axis => 10.0 * mm, Y_Axis => 20.0 * mm, Z_Axis => 30.0 * mm, E_Axis => 40.0 * mm], Transform);
+         Raised    : Boolean := False;
+      begin
+         begin
+            declare
+               Ignore : constant Position := To_Cartesian_Position (Motor_Pos, Transform);
+            begin
+               pragma Unreferenced (Ignore);
+            end;
+         exception
+            when Constraint_Error =>
+               Raised := True;
+         end;
+         T.Assert (Raised, Message);
+      end Check;
+   begin
+      T.Register;
+      --  These maps are rank deficient in exact arithmetic, but their decimal coefficients are inexact, so the last
+      --  elimination pivot is rounding noise rather than an exact zero.
+      Check
+        ((X_Axis => (A_Motor => 0.1 / mm, A_Follower => 0.4 / mm, B_Motor => 0.7 / mm, others => 0.0 / mm),
+          Y_Axis => (A_Motor => 0.2 / mm, A_Follower => 0.5 / mm, B_Motor => 0.8 / mm, others => 0.0 / mm),
+          Z_Axis => (A_Motor => 0.3 / mm, A_Follower => 0.6 / mm, B_Motor => 0.9 / mm, others => 0.0 / mm),
+          E_Axis => (others => 0.0 / mm)),
+         "a rank-2 map of X, Y and Z must be rejected");
+      Check
+        ((X_Axis => (A_Motor => 0.1 / mm, A_Follower => 0.7 / mm, B_Motor => 0.3 / mm, others => 0.0 / mm),
+          Y_Axis => (A_Motor => 0.2 / mm, A_Follower => 0.1 / mm, C_Motor => 0.3 / mm, others => 0.0 / mm),
+          Z_Axis => (E_Motor => 0.9 / mm, others => 0.0 / mm),
+          E_Axis =>
+            (A_Motor    => 0.3 / mm,
+             A_Follower => 0.8 / mm,
+             B_Motor    => 0.3 / mm,
+             C_Motor    => 0.3 / mm,
+             others     => 0.0 / mm)),
+         "a map whose E row is the sum of its X and Y rows must be rejected");
+   end Test_Linear_Rank_Deficient_Inverse;
+
    procedure Test_Linear_Regression (T : in out Trendy_Test.Operation'Class) is
       Transform  : constant Kinematic_Transform :=
         (Kind       => Linear_Transform,
@@ -228,6 +273,7 @@ package body Prunt.Kinematic_Transforms_Test is
          Test_Delta_Round_Trip'Unrestricted_Access,
          Test_Delta_Unreachable'Unrestricted_Access,
          Test_Linear_Regression'Unrestricted_Access,
+         Test_Linear_Rank_Deficient_Inverse'Unrestricted_Access,
          Test_Linear_Transform_Core_XY_Round_Trip'Unrestricted_Access];
    end All_Tests;
 

@@ -17,7 +17,9 @@
 --  SOFTWARE.
 --------------------------------------------------
 
+with Ada.Characters.Latin_1;
 with Trendy_Test; use Trendy_Test;
+with VSS.Strings.Conversions;
 
 package body Prunt.Gcode_Arguments.Test is
 
@@ -635,6 +637,45 @@ package body Prunt.Gcode_Arguments.Test is
       end loop;
    end Test_Parse_Arguments_Comment;
 
+   procedure Test_Parse_Arguments_CRLF (T : in out Trendy_Test.Operation'Class) is
+   begin
+      T.Register;
+
+      --  Get_Line keeps the CR of a CRLF line ending, so lines from Windows files reach the parser with it.
+      Args : Arguments :=
+        Parse_Arguments (VSS.Strings.Conversions.To_Virtual_String ("G1 X10 Z""a""" & Ada.Characters.Latin_1.CR));
+
+      T.Assert (Consume_Integer (Args, 'G') = 1);
+      T.Assert (Consume_Integer (Args, 'X') = 10);
+      T.Assert (Consume_String (Args, 'Z') = "a");
+      Validate_All_Consumed (Args);
+   end Test_Parse_Arguments_CRLF;
+
+   procedure Test_Parse_Arguments_CRLF_Blank (T : in out Trendy_Test.Operation'Class) is
+   begin
+      T.Register;
+
+      Args : constant Arguments :=
+        Parse_Arguments (VSS.Strings.Conversions.To_Virtual_String ((1 => Ada.Characters.Latin_1.CR)));
+
+      for C in Arguments_Index loop
+         T.Assert (Kind (Args, C) = Non_Existent_Kind);
+      end loop;
+   end Test_Parse_Arguments_CRLF_Blank;
+
+   procedure Test_Parse_Arguments_CRLF_No_Value (T : in out Trendy_Test.Operation'Class) is
+   begin
+      T.Register;
+
+      Args : Arguments :=
+        Parse_Arguments (VSS.Strings.Conversions.To_Virtual_String ("G28 X Y" & Ada.Characters.Latin_1.CR));
+
+      T.Assert (Consume_Integer (Args, 'G') = 28);
+      T.Assert (Consume_No_Value (Args, 'X'));
+      T.Assert (Consume_No_Value (Args, 'Y'));
+      Validate_All_Consumed (Args);
+   end Test_Parse_Arguments_CRLF_No_Value;
+
    procedure Test_Parse_Arguments_Empty (T : in out Trendy_Test.Operation'Class) is
    begin
       T.Register;
@@ -684,6 +725,29 @@ package body Prunt.Gcode_Arguments.Test is
       when Parse_Error =>
          null;
    end Test_Parse_Arguments_Error_Invalid_Chars;
+
+   procedure Test_Parse_Arguments_Error_Line_Break (T : in out Trendy_Test.Operation'Class) is
+      package L1 renames Ada.Characters.Latin_1;
+
+      procedure Check (Line : String; Name : String) is
+      begin
+         Args : Arguments := Parse_Arguments (VSS.Strings.Conversions.To_Virtual_String (Line))
+         with Unreferenced;
+
+         T.Fail (Name & " should raise Parse_Error");
+      exception
+         when Parse_Error =>
+            null;
+      end Check;
+   begin
+      T.Register;
+
+      --  A direct command holding several lines must not run its first line with the rest taken as a comment.
+      Check ("G1 X10" & L1.LF & "; comment" & L1.LF & "G1 X20", "LF");
+      Check ("G1 X10" & L1.CR & L1.LF & "; comment", "CRLF before the end");
+      Check ("G1 X10" & L1.CR & "; comment" & L1.CR & "G1 X20", "CR before the end");
+      Check ("G1 X10" & L1.VT & "Y20", "VT");
+   end Test_Parse_Arguments_Error_Line_Break;
 
    procedure Test_Parse_Arguments_Error_Unterminated_String (T : in out Trendy_Test.Operation'Class) is
    begin
@@ -738,6 +802,20 @@ package body Prunt.Gcode_Arguments.Test is
       T.Assert (Kind (Args, 'X') = Integer_Kind);
       T.Assert (Consume_Integer (Args, 'X') = 123);
    end Test_Parse_Arguments_Space_Between;
+
+   procedure Test_Parse_Arguments_Tabs (T : in out Trendy_Test.Operation'Class) is
+      use Ada.Characters.Latin_1;
+   begin
+      T.Register;
+
+      Line : constant String := HT & "G1" & HT & "X10" & HT & "Y" & HT & "2" & HT;
+      Args : Arguments := Parse_Arguments (VSS.Strings.Conversions.To_Virtual_String (Line));
+
+      T.Assert (Consume_Integer (Args, 'G') = 1);
+      T.Assert (Consume_Integer (Args, 'X') = 10);
+      T.Assert (Consume_Integer (Args, 'Y') = 2);
+      Validate_All_Consumed (Args);
+   end Test_Parse_Arguments_Tabs;
 
    procedure Test_Parse_Arguments_Whitespace (T : in out Trendy_Test.Operation'Class) is
    begin
@@ -1028,14 +1106,19 @@ package body Prunt.Gcode_Arguments.Test is
          Test_Consume_String_Or_Default_String_Kind'Access,
          Test_Parse_Argument_No_Value_Followed_By_Param'Access,
          Test_Parse_Arguments_Comment'Access,
+         Test_Parse_Arguments_CRLF'Access,
+         Test_Parse_Arguments_CRLF_Blank'Access,
+         Test_Parse_Arguments_CRLF_No_Value'Access,
          Test_Parse_Arguments_Empty'Access,
          Test_Parse_Arguments_Error_Bad_Chars'Access,
          Test_Parse_Arguments_Error_Duplicate'Access,
          Test_Parse_Arguments_Error_Invalid_Chars'Access,
+         Test_Parse_Arguments_Error_Line_Break'Access,
          Test_Parse_Arguments_Error_Unterminated_String'Access,
          Test_Parse_Arguments_Integer_Boundary'Access,
          Test_Parse_Arguments_Mixed'Access,
          Test_Parse_Arguments_Space_Between'Access,
+         Test_Parse_Arguments_Tabs'Access,
          Test_Parse_Arguments_Whitespace'Access,
          Test_Parse_Arguments_Whitespace_Around'Access,
          Test_Parse_Number_Error_Bad_Minus_Decimal'Access,

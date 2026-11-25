@@ -405,6 +405,18 @@ package body Prunt.Default_Modules.Motion.Test is
       T.Assert (Near (Data.Pos (X_Axis), 10.0 * mm) and then Near (Data.Pos (Y_Axis), 0.0 * mm));
       T.Assert (Near (Data.Pos (E_Axis), 400_000.0 * mm));
 
+      --  The longest split move makes room for a snapshot before every piece as well as for its feedrate change and
+      --  final state. An empty pending state queue holds all of them, even while none of the move's corners have
+      --  executed, so the move is never rejected forever.
+      Start ([E_Axis => 1.0 * mm, others => 0.0 * mm], Starts_From_Stop => False);
+      Data.Executed := 0;
+      Run ("M83");
+      Run ("G1 F600 E7999999");
+      T.Assert
+        (Data.Count = Max_E_Rebase_Pieces and then Data.Resets = Max_E_Rebase_Pieces,
+         "the longest split move is queued with a reset before every piece");
+      T.Assert (Data.Largest_E <= E_Rebase_Limit, "no piece of the longest split move leaves the limit");
+
       Start ([others => 0.0 * mm], Starts_From_Stop => False);
       Run ("M83");
       T.Assert (Rejected ("G1 E9000000"), "a move needing too many pieces is rejected");
