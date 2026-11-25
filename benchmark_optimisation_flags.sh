@@ -8,14 +8,17 @@ build_subdir=benchmark_optimisation_flags
 benchmark_executable="$tests_dir/bin/$build_subdir/benchy_planner_time"
 timestamp=$(date +%Y%m%d-%H%M%S)
 results_dir=${PRUNT_BENCHMARK_RESULTS_DIR:-"$script_dir/benchmark_results/$timestamp"}
-results_file="$results_dir/results.tsv"
 
 if [ ! -x /usr/bin/time ]; then
    printf '%s\n' 'error: /usr/bin/time is required to measure each benchmark run' >&2
    exit 1
 fi
 
-mkdir -p "$results_dir"
+mkdir -p -- "$results_dir"
+# The benchmark subshells change into tests, so a relative override must be resolved first. Resolve it physically, as
+# mkdir did: with the shell's default logical cd, link/.. would be the directory holding link, not link's parent.
+results_dir=$(CDPATH= cd -P -- "$results_dir" && pwd -P)
+results_file="$results_dir/results.tsv"
 printf 'configuration\tcompiler_flags\telapsed_seconds\texecutable_bytes\trun_log\n' >"$results_file"
 
 benchmark_configuration()

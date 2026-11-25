@@ -16,6 +16,7 @@ ada_language_server executable found on PATH.
 
 import argparse
 import concurrent.futures
+import contextlib
 import difflib
 import json
 import os
@@ -46,8 +47,11 @@ class LanguageServer:
             env=env,
         )
         self.last_id = 0
+        self.exited = False
         self.messages = []
         self.diagnostics = {}
+
+    def initialize(self, project):
         self.request(
             "initialize",
             {
@@ -61,18 +65,29 @@ class LanguageServer:
 
     def send(self, message):
         body = json.dumps({"jsonrpc": "2.0", **message}).encode()
-        self.process.stdin.write(b"Content-Length: %d\r\n\r\n" % len(body) + body)
-        self.process.stdin.flush()
+        try:
+            self.process.stdin.write(b"Content-Length: %d\r\n\r\n" % len(body) + body)
+            self.process.stdin.flush()
+        except OSError:
+            # Python ignores SIGPIPE, so writing to a server that has exited raises BrokenPipeError instead.
+            self.exited = True
+            raise LanguageServerError(f"{ALS} exited unexpectedly") from None
 
     def receive(self):
         length = None
-        while (line := self.process.stdout.readline()) not in (b"\r\n", b""):
+        while (line := self.process.stdout.readline()) != b"\r\n":
+            if not line.endswith(b"\n"):
+                # The server exited before it finished the header.
+                length = None
+                break
             name, _, value = line.decode().partition(":")
             if name.lower() == "content-length":
                 length = int(value)
-        if length is None:
+        body = b"" if length is None else self.process.stdout.read(length)
+        if length is None or len(body) < length:
+            self.exited = True
             raise LanguageServerError(f"{ALS} exited unexpectedly")
-        return json.loads(self.process.stdout.read(length))
+        return json.loads(body)
 
     def notify(self, method, params=None):
         self.send({"method": method} | ({} if params is None else {"params": params}))
@@ -107,6 +122,7 @@ class LanguageServer:
         self.notify(
             "textDocument/didOpen", {"textDocument": {"uri": uri, "languageId": "ada", "version": 1, "text": text}}
         )
+        error = None
         try:
             # A zero tab size leaves the indentation to GNATformat's defaults where the GPR file does not set it.
             edits = self.request(
@@ -119,9 +135,18 @@ class LanguageServer:
                 for d in self.diagnostics.get(uri, [])
                 if d.get("severity", 1) == 1
             ]
-            raise LanguageServerError("\n  ".join([str(e), *syntax_errors])) from None
-        finally:
-            self.notify("textDocument/didClose", {"textDocument": {"uri": uri}})
+            error = LanguageServerError("\n  ".join([str(e), *syntax_errors]))
+        # Closing the document on a server that has exited would replace the error that says so.
+        if not self.exited:
+            try:
+                self.notify("textDocument/didClose", {"textDocument": {"uri": uri}})
+            except LanguageServerError:
+                # The server exited after it answered. Report the answer's error if there is one; send has set
+                # exited either way, which stops the project.
+                if error is None:
+                    raise
+        if error is not None:
+            raise error
         return apply_edits(text, edits or [])
 
     def layout_errors(self):
@@ -145,6 +170,10 @@ class LanguageServer:
                 self.process.wait(timeout=10)
             except (LanguageServerError, OSError, subprocess.TimeoutExpired):
                 self.process.kill()
+        # A failed write to a server that has exited leaves its data buffered, and closing the pipe at exit would try to
+        # send it again and print the BrokenPipeError.
+        with contextlib.suppress(OSError):
+            self.process.stdin.close()
 
 
 def apply_edits(text, edits):
@@ -195,8 +224,9 @@ def format_project(project, files, trace_dir):
     changes, errors = [], []
     server = LanguageServer(project, alire_environment(project), trace_dir)
     try:
+        server.initialize(project)
         sources = server.project_sources(project)
-        for file in files:
+        for index, file in enumerate(files):
             if file in sources:
                 uri = file.as_uri()
             elif sources:
@@ -210,6 +240,13 @@ def format_project(project, files, trace_dir):
                 formatted = server.format(uri, text)
             except LanguageServerError as e:
                 errors.append(f"{file.relative_to(ROOT)}: {e}")
+                if server.exited:
+                    # Report the server exit once, against the file that caused it, rather than for every later file.
+                    if remaining := len(files) - index - 1:
+                        errors.append(
+                            f"{project.relative_to(ROOT)}: stopped with {remaining} of {len(files)} files not formatted"
+                        )
+                    break
                 continue
             if formatted != text:
                 changes.append((file, text, formatted))
