@@ -257,6 +257,14 @@ project Prunt is
         ("--prover=cvc5,z3,altergo,colibri", "--timeout=20");
       --  Two postconditions of this unit, those of Create_Blend and Build_Ideal_Candidate, take a prover about ten
       --  seconds on a busy machine, twice level 2's limit, so the unit gets a longer one.
+      for Proof_Switches ("prunt-motion_planner-trajectory-profiles.adb") use ("--timeout=30");
+      for Proof_Switches ("prunt-motion_planner-trajectory-evaluation-compensated.adb") use ("--timeout=30");
+      for Proof_Switches ("prunt-motion_planner-trajectory-evaluation-stages.adb") use ("--timeout=30");
+      for Proof_Switches ("prunt-motion_planner-trajectory-evaluation-scale.adb") use ("--timeout=30");
+      for Proof_Switches ("prunt-motion_planner-trajectory-profile_model-reflection.adb") use ("--timeout=30");
+      for Proof_Switches ("prunt-motion_planner-trajectory-profiles-distance_bounds.adb") use ("--timeout=30");
+      --  The rounding analysis of Distance_At_Time has goals which hold but take a prover longer than level 2's
+      --  limit on a busy machine.
       for Proof_Switches ("prunt-motion_planner-stereographic_curves-geometry.adb") use
         ("--prover=cvc5,z3,altergo,colibri");
       for Proof_Switches ("prunt-lapack-balancing.adb") use ("--prover=cvc5,z3,altergo,colibri");

@@ -25,11 +25,16 @@ pragma Unsuppress (Division_Check);
 pragma Extensions_Allowed (On);
 
 --  This package provides the framework for the 5th-order (bounded crackle) motion planner implemented in the Planner
---  child package. Functions to find motion profiles and to find points at given times are implemented in this package.
+--  child package. The functions which find motion profiles and the points of a profile at given times are in
+--  Prunt.Motion_Planner.Trajectory.
 
 with Prunt.Input_Shapers;
 
-private with Ada.Numerics.Generic_Elementary_Functions;
+--  Proved code in the child packages computes tables of theirs when they are elaborated, such as the blender's sample
+--  nodes, in the environment task, whose floating-point environment this checks before.
+with Prunt.Float_Environment;
+pragma Elaborate_All (Prunt.Float_Environment);
+pragma Unreferenced (Prunt.Float_Environment);
 
 package Prunt.Motion_Planner is
 
@@ -309,214 +314,7 @@ package Prunt.Motion_Planner is
 
    type Max_Corners_Extra_Data_Type is range 2 .. 2**63 - 1;
 
-   type Feedrate_Profile_Times_Index is range 1 .. 4;
-   type Feedrate_Profile_Times is array (Feedrate_Profile_Times_Index) of Time;
-   --  Represents the timings for segments in a 15-phase motion profile. Note that some times are used for multiple
-   --  segments. The crackle profile represented by this array is as follows, where Tn represents an item of this array
-   --  and C is the set crackle value:
-   --
-   --  Stage:     1   2   3   4   5   6   7   8   9  10  11  12  13  14  15
-   --  Duration: T₁  T₂  T₁  T₃  T₁  T₂  T₁  T₄  T₁  T₂  T₁  T₃  T₁  T₂  T₁
-   --  Crackle:  +C   0  -C   0  -C   0  +C   0  -C   0  +C   0  +C   0  -C
-   --
-   --  The total time of a profile is therefore:
-   --
-   --     ΔT = 8 T₁ + 4 T₂ + 2 T₃ + T₄.
-   --
-   --  For an acceleration profile the crackle is positive and for a deceleration profile the crackle is negative.
-   --
-   --  Denote the time of any given stage as t and the crackle of that stage as c. If a stage starts with (s, j, a, v,
-   --  x) (crackle .. position) then after time t:
-   --
-   --     s⁺ = s + ct
-   --     j⁺ = j + st + ct²/2
-   --     a⁺ = a + jt + st²/2 + ct³/6
-   --     v⁺ = v + at + jt²/2 + st³/6 + ct⁴/24
-   --     x⁺ = x + vt + at²/2 + jt³/6 + st⁴/24 + ct⁵/120
-   --
-   --  Note that crackle through velocity all start at zero before any motions are executed. By repeatedly applying the
-   --  above over a full motion profile it may be observed that snap, jerk, and acceleration will be zero at the end of
-   --  a motion profile.
-   --
-   --  It may also be observed that:
-   --
-   --     - Maximum snap         = CT₁
-   --     - Maximum jerk         = CT₁(T₁ + T₂)
-   --     - Maximum acceleration = CT₁(T₁ + T₂)(2T₁ + T₂ + T₃)
-   --
-   --  Over the entire profile:
-   --
-   --     ΔV = CT₁(T₁ + T₂)(2T₁ + T₂ + T₃)(4T₁ + 2T₂ + T₃ + T₄)
-   --
-   --  Thus:
-   --
-   --     v(ΔT) = Vₛ + ΔV
-   --
-   --  This is the expression found in Fast_Velocity_At_Max_Time.
-   --
-   --  Because the acceleration profile is symmetrical around the middle of a profile, velocity has the identity:
-   --
-   --     v(t) + v(ΔT - t) = 2Vₛ + ΔV
-   --
-   --  Integrating over [0, ΔT] gives:
-   --
-   --     ΔX = (Vₛ + ΔV/2)ΔT
-   --
-   --  Substituting the above definitions of ΔV and ΔX into ΔX gives:
-   --
-   --     (Vₛ + CT₁(T₁ + T₂)(2T₁ + T₂ + T₃)(4T₁ + 2T₂ + T₃ + T₄) / 2)(8T₁ + 4T₂ + 2T₃ + T₄)
-   --
-   --  This is the expression found in Fast_Distance_At_Max_Time.
-
-   type Feedrate_Profile is record
-      --  Represents the timings for segments in a 31-phase motion profile. Refer to the documentation on
-      --  Feedrate_Profile_Times for what the individual parts of this profile are.
-
-      Accel : Feedrate_Profile_Times;
-      Coast : Time;
-      Decel : Feedrate_Profile_Times;
-   end record;
-
-   function Fast_Distance_At_Max_Time
-     (Profile : Feedrate_Profile_Times; Max_Crackle : Crackle; Start_Vel : Velocity) return Length;
-   --  Calculates the total distance covered during an acceleration or deceleration phase defined by Profile with a
-   --  given starting velocity and maximum crackle.
-   --
-   --  For an acceleration phase Max_Crackle should be positive and for a deceleration phase Max_Crackle should be
-   --  negative.
-   --
-   --  This function is an optimised version of Distance_At_Time where T is equal to Total_Time (Profile). While
-   --  this function is symbolically identical, it may not be numerically identical to Distance_At_Time, but this
-   --  does not cause issues with the current design of the motion planner.
-
-   function Fast_Velocity_At_Max_Time
-     (Profile : Feedrate_Profile_Times; Max_Crackle : Crackle; Start_Vel : Velocity) return Velocity;
-   --  Calculates the final velocity after an acceleration or deceleration phase defined by Profile with a given
-   --  starting velocity and maximum crackle.
-   --
-   --  For an acceleration phase Max_Crackle should be positive and for a deceleration phase Max_Crackle should be
-   --  negative.
-   --
-   --  This function is an optimised version of Velocity_At_Time where T is equal to Total_Time (Profile). While
-   --  this function is symbolically identical, it may not be numerically identical to Velocity_At_Time, but this
-   --  does not cause issues with the current design of the motion planner.
-
-   function Total_Time (Times : Feedrate_Profile_Times) return Time;
-   --  Calculates the total duration of a single acceleration or deceleration phase. This is not equivalent to the sum
-   --  of components as some components are used multiple times.
-
-   function Crackle_At_Time (Profile : Feedrate_Profile_Times; T : Time; Max_Crackle : Crackle) return Crackle;
-   --  Returns the crackle at a specific time T within a single acceleration or deceleration phase. The crackle will
-   --  be either +Max_Crackle, -Max_Crackle, or zero. For an acceleration phase Max_Crackle should be positive
-   --  and for a deceleration phase Max_Crackle should be negative.
-   --
-   --  The return value may be negative.
-
-   function Snap_At_Time (Profile : Feedrate_Profile_Times; T : Time; Max_Crackle : Crackle) return Snap;
-   --  Returns the snap at a specific time T within a single acceleration or deceleration phase. For an acceleration
-   --  phase Max_Crackle should be positive and for a deceleration phase Max_Crackle should be negative.
-   --
-   --  The return value may be negative.
-
-   function Jerk_At_Time (Profile : Feedrate_Profile_Times; T : Time; Max_Crackle : Crackle) return Jerk;
-   --  Returns the jerk at a specific time T within a single acceleration or deceleration phase. For an acceleration
-   --  phase Max_Crackle should be positive and for a deceleration phase Max_Crackle should be negative.
-   --
-   --  The return value may be negative.
-
-   function Acceleration_At_Time
-     (Profile : Feedrate_Profile_Times; T : Time; Max_Crackle : Crackle) return Acceleration;
-   --  Returns the acceleration at a specific time T within a single acceleration or deceleration phase. For an
-   --  acceleration phase Max_Crackle should be positive and for a deceleration phase Max_Crackle should be
-   --  negative.
-   --
-   --  The return value may be negative.
-
-   function Velocity_At_Time
-     (Profile : Feedrate_Profile_Times; T : Time; Max_Crackle : Crackle; Start_Vel : Velocity) return Velocity;
-   --  Returns the velocity at a specific time T within a single acceleration or deceleration phase. For an
-   --  acceleration phase Max_Crackle should be positive and for a deceleration phase Max_Crackle should be
-   --  negative.
-   --
-   --  The return value may be negative.
-
-   function Distance_At_Time
-     (Profile : Feedrate_Profile_Times; T : Time; Max_Crackle : Crackle; Start_Vel : Velocity) return Length;
-   --  Returns the distance from the start point at a specific time T within a single acceleration or deceleration
-   --  phase. For an acceleration phase Max_Crackle should be positive and for a deceleration phase Max_Crackle
-   --  should be negative.
-   --
-   --  The return value may be negative.
-
-   function Total_Time (Profile : Feedrate_Profile) return Time;
-   --  Calculates the total duration of a complete feedrate profile. This is not equivalent to the sum of components as
-   --  some components are used multiple times.
-
-   function Crackle_At_Time (Profile : Feedrate_Profile; T : Time; Max_Crackle : Crackle) return Crackle;
-   --  Returns the crackle at a specific time T within a feedrate profile. The crackle will be either +Max_Crackle,
-   --  -Max_Crackle, or zero.
-   --
-   --  The return value may be negative.
-
-   function Snap_At_Time (Profile : Feedrate_Profile; T : Time; Max_Crackle : Crackle) return Snap;
-   --  Returns the snap at a specific time T within a feedrate profile. The return value may be negative.
-
-   function Jerk_At_Time (Profile : Feedrate_Profile; T : Time; Max_Crackle : Crackle) return Jerk;
-   --  Returns the jerk at a specific time T within a feedrate profile. The return value may be negative.
-
-   function Acceleration_At_Time (Profile : Feedrate_Profile; T : Time; Max_Crackle : Crackle) return Acceleration;
-   --  Returns the acceleration at a specific time T within a feedrate profile. The return value may be negative.
-
-   function Velocity_At_Time
-     (Profile : Feedrate_Profile; T : Time; Max_Crackle : Crackle; Start_Vel : Velocity) return Velocity;
-   --  Returns the velocity at a specific time T within a feedrate profile. The return value may be negative.
-
-   function Distance_At_Time
-     (Profile : Feedrate_Profile; T : Time; Max_Crackle : Crackle; Start_Vel : Velocity) return Length;
-   --  Returns the distance from the start point at a specific time T within a feedrate profile. The return value may
-   --  be negative.
-
-   function Optimal_Profile_For_Distance
-     (Start_Vel        : Velocity;
-      Distance         : Length;
-      Acceleration_Max : Acceleration;
-      Jerk_Max         : Jerk;
-      Snap_Max         : Snap;
-      Crackle_Max      : Crackle) return Feedrate_Profile_Times;
-   --  Compute the acceleration part of a feedrate profile that has the lowest total time to travel the given distance
-   --  without violating any of the given constraints. Note that there is no velocity limit here.
-
-   function Optimal_Profile_For_Delta_V
-     (Delta_V : Velocity; Acceleration_Max : Acceleration; Jerk_Max : Jerk; Snap_Max : Snap; Crackle_Max : Crackle)
-      return Feedrate_Profile_Times;
-   --  Compute the acceleration part of a feedrate profile that achieves the given change in velocity in the lowest
-   --  time without violating any of the given constraints. Note that there is no distance limit here.
-
-   function Optimal_Full_Profile
-     (Start_Vel        : Velocity;
-      Max_Vel          : Velocity;
-      End_Vel          : Velocity;
-      Distance         : Length;
-      Acceleration_Max : Acceleration;
-      Jerk_Max         : Jerk;
-      Snap_Max         : Snap;
-      Crackle_Max      : Crackle) return Feedrate_Profile;
-   --  Compute the feedrate profile with the minimal time without violating the given constraints. Raises
-   --  Constraint_Error if there is no legal feedrate profile which can meet the given constraints, specifically
-   --  regarding End_Vel being reachable. Also raises Constraint_Error if Start_Vel or End_Vel are higher than
-   --  Max_Vel.
-
 private
-
-   package Dimensionless_Math is new Ada.Numerics.Generic_Elementary_Functions (Dimensionless);
-
-   type Constraint_Region is (Region_1, Region_2, Region_3, Region_4, Region_5);
-
-   type Internal_Profile_Result is record
-      Profile : Feedrate_Profile_Times;
-      Region  : Constraint_Region;
-      Index   : Integer;
-   end record;
 
    type Scaled_Nonnegative is record
       Fraction : Dimensionless := 0.0;
@@ -536,17 +334,39 @@ private
    type Mixed_Derivative_Axis_Coefficient_Array is array (Axis_Name) of Mixed_Derivative_Axis_Coefficients;
    type Mixed_Derivative_Axis_Flags is array (Axis_Name) of Boolean;
 
+   type Mixed_Derivative_Plain_Coefficients is record
+      X1, X2, X3, X4, X5   : Dimensionless := 0.0;
+      Acceleration_Maximum : Dimensionless := 0.0;
+      Jerk_Maximum         : Dimensionless := 0.0;
+      Snap_Maximum         : Dimensionless := 0.0;
+      Crackle_Maximum      : Dimensionless := 0.0;
+   end record;
+   --  The same bounds and limits for one axis as plain numbers, with negative values replaced by zero.
+
+   type Mixed_Derivative_Plain_Coefficient_Array is array (Axis_Name) of Mixed_Derivative_Plain_Coefficients;
+
    type Mixed_Derivative_Cache is record
       Axes               : Mixed_Derivative_Axis_Coefficient_Array;
+      Plain_Axes         : Mixed_Derivative_Plain_Coefficient_Array;
       Axes_Filled        : Mixed_Derivative_Axis_Flags := [others => False];
+      Axes_Decomposed    : Mixed_Derivative_Axis_Flags := [others => False];
       Dimensionless_Axes : Mixed_Derivative_Axis_Flags := [others => False];
+      Plain_Limit_Axes   : Mixed_Derivative_Axis_Flags := [others => False];
+      Still_Axes         : Mixed_Derivative_Axis_Flags := [others => False];
+      Tangent_Only_Axes  : Mixed_Derivative_Axis_Flags := [others => False];
       Velocity_Ceiling   : Velocity := 0.0 * mm / s;
       Ceiling_Filled     : Boolean := False;
       Ceiling_Usable     : Boolean := False;
    end record;
    --  Values that depend only on the kinematic parameters and path bounds, filled as a solve first needs them.
    --  A cache must only be reused with identical parameters and bounds, such as across a search over one window.
-   --  Dimensionless_Axes marks coefficients whose nonzero values are in [2**-64, 2**64).
+   --
+   --  Plain_Axes and the flags are valid for an axis once it is Axes_Filled, which also records that its values
+   --  were checked to be finite. Axes holds the same values decomposed for the extended-exponent arithmetic, and
+   --  is valid once Axes_Decomposed: only a solve which needs that arithmetic for the axis pays for it.
+   --  Dimensionless_Axes marks coefficients whose nonzero values are in [2**-64, 2**64), for a time-scaling solve,
+   --  and Plain_Limit_Axes the same for a limit solve. A still axis has no nonzero path bound, so none of its
+   --  budgets can bind, and a tangent-only axis has only the velocity bound.
 
    function Mixed_Derivative_Time_Scale
      (Params  : Kinematic_Parameters;
@@ -556,35 +376,27 @@ private
       Cache   : in out Mixed_Derivative_Cache) return Dimensionless;
    --  Identical to the uncached form, but reuses decompositions across calls for the same Params and Bounds.
 
-   function Profile_Is_Valid
-     (Profile : Feedrate_Profile; Distance : Length; Start_Vel, End_Vel : Velocity; Max_Crackle : Crackle)
-      return Boolean;
-   --  Reject nonfinite or negative times, empty motion, and profiles that miss their distance or endpoint velocity.
+   function Mixed_Derivative_Limits
+     (Params       : Kinematic_Parameters;
+      Bounds       : Unit_Speed_Axial_Derivative_Bounds;
+      Max_Vel      : Velocity;
+      Safety       : Dimensionless;
+      Scalar_Maxes : Scalar_Derivative_Limits;
+      Cache        : in out Mixed_Derivative_Cache) return Mixed_Derivative_Limit_Result;
+   --  Identical to the uncached form, with the same cache rules. A cache serves either this solve or the time
+   --  scale, not both.
 
-   function Profile_Is_Valid
-     (Profile                        : Feedrate_Profile;
-      Distance                       : Length;
-      Start_Vel, End_Vel             : Velocity;
-      Max_Crackle                    : Crackle;
-      Peak                           : Velocity;
-      Accel_Distance, Decel_Distance : Length) return Boolean;
-   --  Reuse the checked ramp evaluations when the caller already needed them to calculate coast time.
-
-   function Derivative_Limits_Are_Valid (Am : Acceleration; Jm : Jerk; Sm : Snap; Cm : Crackle) return Boolean;
-   --  Zero limits permit coasting, but negative or nonfinite limits are never meaningful.
-
-   function Optimal_Profile_For_Distance_Internal
-     (Start_Vel        : Velocity;
-      Distance         : Length;
-      Acceleration_Max : Acceleration;
-      Jerk_Max         : Jerk;
-      Snap_Max         : Snap;
-      Crackle_Max      : Crackle) return Internal_Profile_Result;
-   --  Solve the minimum-time zero-endpoint-velocity profile for Distance and retain its active constraint region.
-
-   function Optimal_Profile_For_Delta_V_Internal
-     (Delta_V : Velocity; Acceleration_Max : Acceleration; Jerk_Max : Jerk; Snap_Max : Snap; Crackle_Max : Crackle)
-      return Internal_Profile_Result;
-   --  Solve the minimum-time derivative-limited transition for Delta_V and retain its active constraint region.
+   generic
+      with function Residual (X : Dimensionless) return Dimensionless;
+   function Largest_Nonpositive
+     (Lower, Upper                   : Dimensionless;
+      Lower_Residual, Upper_Residual : Dimensionless;
+      Relative_Tolerance             : Dimensionless := 0.0;
+      Guess                          : Dimensionless := -1.0;
+      Use_Model                      : Boolean := True) return Dimensionless
+   with Inline;
+   --  Trajectory.Searches.Largest_Nonpositive, the search behind every monotone velocity and time solve, which says
+   --  what it returns. Its contract is proved for its SPARK callers; an instance of this one ignores it, whatever the
+   --  build profile and wherever the instance is.
 
 end Prunt.Motion_Planner;

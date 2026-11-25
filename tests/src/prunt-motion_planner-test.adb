@@ -17,11 +17,16 @@
 --  SOFTWARE.
 --------------------------------------------------
 
+with Ada.Numerics.Generic_Elementary_Functions;
+with Prunt.Motion_Planner.Trajectory.Profiles; use Prunt.Motion_Planner.Trajectory.Profiles;
+with Prunt.Motion_Planner.Trajectory.Solvers; use Prunt.Motion_Planner.Trajectory.Solvers;
 with Trendy_Test; use Trendy_Test;
 
 package body Prunt.Motion_Planner.Test is
 
    pragma Extensions_Allowed (On);
+
+   package Dimensionless_Math is new Ada.Numerics.Generic_Elementary_Functions (Dimensionless);
 
    procedure Check_Profile_For_Distance
      (Start_Vel   : Velocity;
@@ -158,6 +163,294 @@ package body Prunt.Motion_Planner.Test is
         (Dist_Coast > Distance_At_Time (Profile.Accel, Total_Time (Profile.Accel), Cm, Vs),
          "Distance in Coast should be > Accel distance");
    end Test_Distance_At_Time_Phases;
+
+   procedure Test_Distance_At_Time_Is_Monotone (T : in out Trendy_Test.Operation'Class) is
+      --  The distance is evaluated at adjacent machine numbers of time around every stage boundary and at times
+      --  inside the stages. It must never decrease, and a prepared ramp must give the same distance to the last bit.
+      --  The distance of a ramp which slows down must also be that of the same ramp evaluated forwards.
+
+      Steps : constant := 40;
+      --  How many machine numbers on each side of a time are evaluated.
+
+      type Boundary_Times is array (0 .. 15) of Time;
+
+      function Boundaries (Times : Feedrate_Profile_Times) return Boundary_Times is
+         T1 : constant Time := Times (1);
+         T2 : constant Time := Times (2);
+         T3 : constant Time := Times (3);
+         T4 : constant Time := Times (4);
+      begin
+         return
+           [0  => 0.0 * s,
+            1  => T1,
+            2  => T1 + T2,
+            3  => 2.0 * T1 + T2,
+            4  => 2.0 * T1 + T2 + T3,
+            5  => 3.0 * T1 + T2 + T3,
+            6  => 3.0 * T1 + 2.0 * T2 + T3,
+            7  => 4.0 * T1 + 2.0 * T2 + T3,
+            8  => 4.0 * T1 + 2.0 * T2 + T3 + T4,
+            9  => 5.0 * T1 + 2.0 * T2 + T3 + T4,
+            10 => 5.0 * T1 + 3.0 * T2 + T3 + T4,
+            11 => 6.0 * T1 + 3.0 * T2 + T3 + T4,
+            12 => 6.0 * T1 + 3.0 * T2 + 2.0 * T3 + T4,
+            13 => 7.0 * T1 + 3.0 * T2 + 2.0 * T3 + T4,
+            14 => 7.0 * T1 + 4.0 * T2 + 2.0 * T3 + T4,
+            15 => Total_Time (Times)];
+      end Boundaries;
+
+      generic
+         with function Distance (At_Time : Time) return Length;
+         with function Same_Distance (At_Time : Time) return Length;
+         Total : Time;
+         Name : String;
+      procedure Walk_Around (Centre : Time);
+      --  Compares Distance at the machine numbers around Centre with the one before, and with Same_Distance.
+
+      procedure Walk_Around (Centre : Time) is
+         At_Time     : Time := Time'Min (Time'Max (Centre, 0.0 * s), Total);
+         Previous    : Length := 0.0 * mm;
+         Have        : Boolean := False;
+         Decreases   : Natural := 0;
+         Differences : Natural := 0;
+      begin
+         for I in 1 .. Steps loop
+            exit when At_Time <= 0.0 * s;
+            At_Time := Time'Pred (At_Time);
+         end loop;
+         for I in 1 .. 2 * Steps + 1 loop
+            exit when At_Time > Total;
+            declare
+               D : constant Length := Distance (At_Time);
+            begin
+               if Have and then D < Previous then
+                  Decreases := @ + 1;
+               end if;
+               if Same_Distance (At_Time) /= D then
+                  Differences := @ + 1;
+               end if;
+               Previous := D;
+               Have := True;
+            end;
+            At_Time := Time'Succ (At_Time);
+         end loop;
+         T.Assert (Decreases = 0, Name & ": the distance decreases around " & Centre'Image);
+         T.Assert (Differences = 0, Name & ": the prepared distance differs around " & Centre'Image);
+      end Walk_Around;
+
+      procedure Check_Values (Name : String; Times : Feedrate_Profile_Times; Cm : Crackle; Start_Vel : Velocity) is
+         --  The distance of a ramp which slows down, against the same ramp evaluated forwards: what it would cover
+         --  at its starting speed less the distance of the ramp which speeds up from rest. Monotonicity and equal
+         --  prepared values say nothing about whether the values are right.
+         Total     : constant Time := Total_Time (Times);
+         Tolerance : constant Length := 1.0E-12 * (abs Start_Vel * Total);
+         Wrong     : Natural := 0;
+      begin
+         for I in 0 .. 64 loop
+            declare
+               At_Time : constant Time := Dimensionless (I) / 64.0 * Total;
+               Forward : constant Length :=
+                 Start_Vel * At_Time - Distance_At_Time (Times, At_Time, abs Cm, 0.0 * mm / s);
+            begin
+               if not (abs (Distance_At_Time (Times, At_Time, Cm, Start_Vel) - Forward) <= Tolerance) then
+                  Wrong := @ + 1;
+               end if;
+            end;
+         end loop;
+         T.Assert
+           (Wrong = 0, Name & ": the distance is not that of the forward evaluation at" & Wrong'Image & " times");
+      end Check_Values;
+
+      procedure Check_Ramp (Name : String; Times : Feedrate_Profile_Times; Cm : Crackle; Start_Vel : Velocity) is
+         Ramp : constant Prepared_Ramp := Prepare (Times, Cm, Start_Vel);
+
+         function Distance (At_Time : Time) return Length
+         is (Distance_At_Time (Times, At_Time, Cm, Start_Vel));
+
+         function Same_Distance (At_Time : Time) return Length
+         is (Distance_At_Time (Ramp, At_Time));
+
+         procedure Walk is new Walk_Around (Distance, Same_Distance, Total_Time (Times), Name);
+      begin
+         T.Assert (Distance (0.0 * s) = 0.0 * mm, Name & ": the distance does not start at zero");
+         for Centre of Boundaries (Times) loop
+            Walk (Centre);
+         end loop;
+         for I in 1 .. 15 loop
+            Walk (Dimensionless (I) / 16.0 * Total_Time (Times));
+         end loop;
+         if Cm < 0.0 * mm / s**5 then
+            Check_Values (Name, Times, Cm, Start_Vel);
+         end if;
+      end Check_Ramp;
+
+      procedure Check_Both (Name : String; Times : Feedrate_Profile_Times; Cm : Crackle) is
+      begin
+         Check_Ramp (Name & " from rest", Times, Cm, 0.0 * mm / s);
+         Check_Ramp (Name & " from a speed", Times, Cm, 12.5 * mm / s);
+         Check_Ramp (Name & " to rest", Times, -Cm, Fast_Velocity_At_Max_Time (Times, Cm, 0.0 * mm / s));
+         Check_Ramp (Name & " to a speed", Times, -Cm, Fast_Velocity_At_Max_Time (Times, Cm, 3.0 * mm / s));
+      end Check_Both;
+
+      procedure Check_Just_Below_Rest (Name : String; Times : Feedrate_Profile_Times; Cm : Crackle) is
+         --  A ramp which sheds a few units in the last place more speed than it starts with. It is evaluated as
+         --  ending at rest, so everything which holds for a ramp to rest holds for it.
+         Start_Vel : constant Velocity := (1.0 - 2.0**(-50)) * Fast_Velocity_At_Max_Time (Times, Cm, 0.0 * mm / s);
+      begin
+         T.Assert
+           (Fast_Velocity_At_Max_Time (Times, -Cm, Start_Vel) < 0.0 * mm / s,
+            Name & ": the final speed is not below zero");
+         Check_Ramp (Name, Times, -Cm, Start_Vel);
+      end Check_Just_Below_Rest;
+
+      procedure Check_Just_Past_Rest (Name : String; Times : Feedrate_Profile_Times; Cm : Crackle) is
+         --  A ramp which sheds 2**-21 of its starting speed more than it starts with, far more than rounding leaves.
+         --  It turns back a little, so it must be evaluated forwards. Taken for a ramp to rest, it would cover about
+         --  2**-21 of its starting speed times its time too much.
+         Start_Vel : constant Velocity := (1.0 - 2.0**(-21)) * Fast_Velocity_At_Max_Time (Times, Cm, 0.0 * mm / s);
+      begin
+         T.Assert
+           (Fast_Velocity_At_Max_Time (Times, -Cm, Start_Vel) < 0.0 * mm / s,
+            Name & ": the final speed is not below zero");
+         Check_Values (Name, Times, -Cm, Start_Vel);
+      end Check_Just_Past_Rest;
+
+      procedure Check_Turns_Back (Name : String; Times : Feedrate_Profile_Times; Cm : Crackle) is
+         --  A ramp which slows down from a quarter of the speed it sheds. It turns back and ends behind its start,
+         --  so its distance is not monotone, but it is still the forward evaluation and the same when prepared.
+         Start_Vel : constant Velocity := 0.25 * Fast_Velocity_At_Max_Time (Times, Cm, 0.0 * mm / s);
+         Ramp      : constant Prepared_Ramp := Prepare (Times, -Cm, Start_Vel);
+         Total     : constant Time := Total_Time (Times);
+         Differ    : Natural := 0;
+      begin
+         T.Assert
+           (Distance_At_Time (Times, Total, -Cm, Start_Vel) < 0.0 * mm,
+            Name & ": the ramp does not end behind its start");
+         Check_Values (Name, Times, -Cm, Start_Vel);
+         for I in 0 .. 64 loop
+            declare
+               At_Time : constant Time := Dimensionless (I) / 64.0 * Total;
+            begin
+               if Distance_At_Time (Ramp, At_Time) /= Distance_At_Time (Times, At_Time, -Cm, Start_Vel) then
+                  Differ := @ + 1;
+               end if;
+            end;
+         end loop;
+         T.Assert (Differ = 0, Name & ": the prepared distance differs at" & Differ'Image & " times");
+      end Check_Turns_Back;
+
+      procedure Check_Profile (Name : String; Profile : Feedrate_Profile; Cm : Crackle; Start_Vel : Velocity) is
+         Accel_Time : constant Time := Total_Time (Profile.Accel);
+
+         function Distance (At_Time : Time) return Length
+         is (Distance_At_Time (Profile, At_Time, Cm, Start_Vel));
+
+         Accel_Ramp : constant Prepared_Ramp := Prepare (Profile.Accel, Cm, Start_Vel);
+         Mid_Vel    : constant Velocity := Velocity_At_Time (Profile.Accel, Accel_Time, Cm, Start_Vel);
+         Decel_Ramp : constant Prepared_Ramp := Prepare (Profile.Decel, -Cm, Mid_Vel);
+         Accel_Dist : constant Length := Distance_At_Time (Accel_Ramp, Accel_Time);
+
+         function Prepared_Distance (At_Time : Time) return Length
+         is (if At_Time <= Accel_Time
+             then Distance_At_Time (Accel_Ramp, At_Time)
+             elsif At_Time < Accel_Time + Profile.Coast
+             then Accel_Dist + Mid_Vel * (At_Time - Accel_Time)
+             else
+               Accel_Dist
+               + Mid_Vel * Profile.Coast
+               + Distance_At_Time
+                   (Decel_Ramp, Time'Min (At_Time - (Accel_Time + Profile.Coast), Total_Time (Profile.Decel))));
+         --  The profile's distance as Distance_At_Time composes it, from prepared ramps.
+
+         procedure Walk is new Walk_Around (Distance, Prepared_Distance, Total_Time (Profile), Name);
+      begin
+         T.Assert (Distance (0.0 * s) = 0.0 * mm, Name & ": the distance does not start at zero");
+         for Centre of Boundaries (Profile.Accel) loop
+            Walk (Centre);
+         end loop;
+         Walk (Accel_Time + 0.5 * Profile.Coast);
+         for Centre of Boundaries (Profile.Decel) loop
+            Walk (Accel_Time + Profile.Coast + Centre);
+         end loop;
+         Walk (Total_Time (Profile));
+      end Check_Profile;
+
+      Typical : constant Feedrate_Profile_Times :=
+        Optimal_Profile_For_Delta_V
+          (150.0 * mm / s, 2.0E4 * mm / s**2, 2.0E6 * mm / s**3, 5.0E8 * mm / s**4, 3.0E11 * mm / s**5);
+      Short   : constant Feedrate_Profile_Times :=
+        Optimal_Profile_For_Delta_V
+          (0.02 * mm / s, 2.0E4 * mm / s**2, 2.0E6 * mm / s**3, 5.0E8 * mm / s**4, 3.0E11 * mm / s**5);
+   begin
+      T.Register;
+
+      Check_Both ("Typical ramp", Typical, 3.0E11 * mm / s**5);
+      Check_Both ("Short ramp", Short, 3.0E11 * mm / s**5);
+      Check_Both ("Every phase", [1.0E-3 * s, 2.0E-3 * s, 5.0E-3 * s, 1.0E-2 * s], 1.0E9 * mm / s**5);
+      Check_Both ("Crackle only", [1.0E-3 * s, 0.0 * s, 0.0 * s, 0.0 * s], 1.0E9 * mm / s**5);
+      Check_Both ("No snap phase", [2.0E-4 * s, 0.0 * s, 3.0E-3 * s, 7.0E-2 * s], 1.0E10 * mm / s**5);
+      Check_Both ("No time", [others => 0.0 * s], 1.0E9 * mm / s**5);
+
+      --  A first phase far shorter than the spacing of the times around it. The closed form from which a later
+      --  stage starts then lies below the end of the stage before it, by rounding.
+      Check_Both
+        ("Stage below the time spacing",
+         [3.0784685220292232E-15 * s, 3.0181441583048523 * s, 0.0 * s, 7.6360268771757524E+02 * s],
+         2.3124836011992973E+10 * mm / s**5);
+      Check_Both
+        ("Stage below the time spacing, shorter",
+         [2.6443312065444899E-16 * s, 7.0908082192697564E-01 * s, 0.0 * s, 0.0 * s],
+         3.9508230754068771E+10 * mm / s**5);
+      Check_Ramp
+        ("Long deceleration",
+         [1.4628193371879255E-13 * s, 2.3846047049232819 * s, 0.0 * s, 8.1876974977224410E+04 * s],
+         -2.8661547523909659E+09 * mm / s**5,
+         1.9552094257722112E+02 * mm / s);
+
+      Check_Just_Below_Rest ("Typical ramp to just below rest", Typical, 3.0E11 * mm / s**5);
+      Check_Just_Below_Rest ("Short ramp to just below rest", Short, 3.0E11 * mm / s**5);
+      Check_Just_Past_Rest ("Typical ramp to just past rest", Typical, 3.0E11 * mm / s**5);
+      Check_Just_Past_Rest ("Short ramp to just past rest", Short, 3.0E11 * mm / s**5);
+
+      declare
+         --  A ramp which really turns back, by less than 2**-40 of its starting speed: it sheds exactly 8 mm/s, so
+         --  its final speed, -2**-38 mm/s, and the distance of the exact ramp, 32 - 2**-35 mm, are machine numbers.
+         --  It is still evaluated as ending at rest, which covers its final speed times its 8 s too much.
+         Times     : constant Feedrate_Profile_Times := [1.0 * s, 0.0 * s, 0.0 * s, 0.0 * s];
+         Cm        : constant Crackle := -1.0 * mm / s**5;
+         Start_Vel : constant Velocity := (8.0 - 2.0**(-38)) * mm / s;
+         Name      : constant String := "Ramp which turns back within the rest tolerance";
+      begin
+         T.Assert
+           (Fast_Velocity_At_Max_Time (Times, Cm, Start_Vel) = -2.0**(-38) * mm / s,
+            Name & ": the final speed is not -2**-38 mm/s");
+         T.Assert
+           (Start_Vel * Total_Time (Times) - Distance_At_Time (Times, Total_Time (Times), -Cm, 0.0 * mm / s)
+            = (32.0 - 2.0**(-35)) * mm,
+            Name & ": the forward evaluation is not the distance of the exact ramp");
+         T.Assert
+           (Distance_At_Time (Times, Total_Time (Times), Cm, Start_Vel) = 32.0 * mm,
+            Name & ": the ramp is not evaluated as ending at rest");
+      end;
+      Check_Turns_Back ("Typical ramp which turns back", Typical, 3.0E11 * mm / s**5);
+      Check_Turns_Back
+        ("Ramp of every phase which turns back", [1.0E-3 * s, 2.0E-3 * s, 5.0E-3 * s, 1.0E-2 * s], 1.0E9 * mm / s**5);
+
+      Check_Profile
+        ("Profile between speeds", (Accel => Typical, Coast => 0.25 * s, Decel => Typical), 3.0E11 * mm / s**5,
+         2.0 * mm / s);
+      Check_Profile
+        ("Profile between rests", (Accel => Typical, Coast => 0.25 * s, Decel => Typical), 3.0E11 * mm / s**5,
+         0.0 * mm / s);
+      Check_Profile
+        ("Profile with no coast", (Accel => Typical, Coast => 0.0 * s, Decel => Short), 3.0E11 * mm / s**5,
+         0.0 * mm / s);
+      Check_Profile
+        ("Profile with no acceleration",
+         (Accel => [others => 0.0 * s], Coast => 0.0 * s, Decel => Typical),
+         3.0E11 * mm / s**5,
+         Fast_Velocity_At_Max_Time (Typical, 3.0E11 * mm / s**5, 0.0 * mm / s));
+   end Test_Distance_At_Time_Is_Monotone;
 
    procedure Test_Mixed_Derivative_Straight_Line (T : in out Trendy_Test.Operation'Class) is
       Params : Kinematic_Parameters;
@@ -302,6 +595,32 @@ package body Prunt.Motion_Planner.Test is
          end loop;
       end loop;
    end Test_Constant_Speed_Axial_Ceiling_Extreme_Ratios;
+
+   procedure Test_Linear_Ratio_Normalization (T : in out Trendy_Test.Operation'Class) is
+      type Exponents is array (Positive range <>) of Integer;
+      Edges : constant Exponents := [-129, -128, -127, -1, 0, 1, 127, 128, 129];
+   begin
+      T.Register;
+      for N of Edges loop
+         for D of Edges loop
+            for I in 0 .. 31 loop
+               declare
+                  Numerator   : constant Dimensionless := Dimensionless'Scaling (0.5 + Dimensionless (I) / 64.0, N);
+                  Denominator : constant Dimensionless :=
+                    Dimensionless'Scaling (0.5 + Dimensionless (31 - I) / 64.0, D);
+                  Expected    : constant Dimensionless :=
+                    Dimensionless'Scaling
+                      (Dimensionless'Fraction (Numerator) / Dimensionless'Fraction (Denominator),
+                       Dimensionless'Exponent (Numerator) - Dimensionless'Exponent (Denominator));
+               begin
+                  T.Assert
+                    (Nth_Root_Ratio (Numerator, Denominator, 1) = Expected,
+                     "Direct and exponent-normalized linear ratios agree exactly at fast-path boundaries");
+               end;
+            end loop;
+         end loop;
+      end loop;
+   end Test_Linear_Ratio_Normalization;
 
    procedure Test_Mixed_Derivative_Does_Not_Floor_Residual (T : in out Trendy_Test.Operation'Class) is
       Params   : Kinematic_Parameters;
@@ -752,6 +1071,196 @@ package body Prunt.Motion_Planner.Test is
       when Constraint_Error =>
          null;
    end Test_Optimal_Full_Profile_Impossible;
+
+   procedure Test_Try_Optimal_Full_Profile (T : in out Trendy_Test.Operation'Class) is
+   begin
+      T.Register;
+
+      Cm : constant Crackle := 1000.0 * mm / s**5;
+      Sm : constant Snap := 10.0 * mm / s**4;
+      Jm : constant Jerk := 1.0 * mm / s**3;
+      Am : constant Acceleration := 10.0 * mm / s**2;
+      Vm : constant Velocity := 100.0 * mm / s;
+      Vs : constant Velocity := 10.0 * mm / s;
+      Ve : constant Velocity := 20.0 * mm / s;
+
+      Too_Short : constant Full_Profile_Result := Try_Optimal_Full_Profile (Vs, Vm, Ve, 0.001 * mm, Am, Jm, Sm, Cm);
+      Feasible  : constant Full_Profile_Result := Try_Optimal_Full_Profile (Vs, Vm, Ve, 1000.0 * mm, Am, Jm, Sm, Cm);
+      Empty     : constant Full_Profile_Result := Try_Optimal_Full_Profile (Vs, Vm, Vs, 0.0 * mm, Am, Jm, Sm, Cm);
+
+      T.Assert (not Too_Short.Reachable, "A distance too short for the speed change must be reported, not raised");
+      T.Assert (Total_Time (Too_Short.Profile) = 0.0 * s, "An unreachable result must hold an empty profile");
+      T.Assert (Feasible.Reachable, "A long enough distance must be reachable");
+      T.Assert
+        (Feasible.Profile = Optimal_Full_Profile (Vs, Vm, Ve, 1000.0 * mm, Am, Jm, Sm, Cm),
+         "A reachable result must hold the profile that Optimal_Full_Profile returns");
+      T.Assert (Empty.Reachable, "A zero-distance profile that keeps its velocity is reachable");
+      T.Assert (Total_Time (Empty.Profile) = 0.0 * s, "A zero-distance profile must be empty");
+
+      begin
+         declare
+            Invalid : constant Full_Profile_Result :=
+              Try_Optimal_Full_Profile (Vs, Vs, Ve, 1000.0 * mm, Am, Jm, Sm, Cm)
+            with Unreferenced;
+         begin
+            T.Fail ("Errors other than an unreachable End_Vel must still raise Constraint_Error");
+         end;
+      exception
+         when Constraint_Error =>
+            null;
+      end;
+   end Test_Try_Optimal_Full_Profile;
+
+   procedure Test_Full_Profile_Whose_Ramps_Fill_Distance (T : in out Trendy_Test.Operation'Class) is
+   begin
+      T.Register;
+
+      --  A distance which is the rounded sum of the distances of the two ramps to and from Max_Vel leaves nothing to
+      --  coast. The real sum can be a little above the rounded one, and what is left of the distance after the two
+      --  ramps are taken from it is then a few units in the last place below zero. That must give a profile
+      --  without a coast, not a negative coast time which Profile_Is_Valid rejects.
+      Am     : constant Acceleration := 2_000.0 * mm / s**2;
+      Jm     : constant Jerk := 2.0E5 * mm / s**3;
+      Sm     : constant Snap := 4.0E7 * mm / s**4;
+      Cm     : constant Crackle := 1.0E10 * mm / s**5;
+      Solver : constant Delta_V_Solver := Prepare_Delta_V (Am, Jm, Sm, Cm);
+
+      Below_Zero : Natural := 0;
+      --  How many of the requests leave less than nothing after the ramps.
+
+      for I in 1 .. 200 loop
+         for J in 0 .. 2 loop
+            declare
+               Vs             : constant Velocity := Dimensionless (J) * 7.3 * mm / s;
+               Vm             : constant Velocity := (20.0 + Dimensionless (I) * 0.37) * mm / s;
+               Ve             : constant Velocity := Dimensionless ((I * 7 + J) mod 13) * 1.1 * mm / s;
+               Accel          : constant Feedrate_Profile_Times := Optimal_Profile_For_Delta_V (Solver, Vs - Vm);
+               Decel          : constant Feedrate_Profile_Times :=
+                 (if Vs = Ve then Accel else Optimal_Profile_For_Delta_V (Solver, Ve - Vm));
+               Accel_Distance : constant Length := Fast_Distance_At_Max_Time (Accel, Cm, Vs);
+               Decel_Distance : constant Length := Fast_Distance_At_Max_Time (Decel, -Cm, Vm);
+               Dist           : constant Length := Accel_Distance + Decel_Distance;
+               Result         : Full_Profile_Result;
+            begin
+               if Dist - Accel_Distance - Decel_Distance < 0.0 * mm then
+                  Below_Zero := Below_Zero + 1;
+               end if;
+               Result := Try_Optimal_Full_Profile (Vs, Vm, Ve, Dist, Am, Jm, Sm, Cm);
+               T.Assert (Result.Reachable, "A distance which the two ramps fill must be reachable");
+               T.Assert
+                 (Profile_Is_Valid (Result.Profile, Dist, Vs, Ve, Cm),
+                  "A distance which the two ramps fill must give a valid profile");
+               T.Assert (Result.Profile.Coast >= 0.0 * s, "A coast time must not be negative");
+            exception
+               when Constraint_Error =>
+                  T.Fail
+                    ("A distance which the two ramps fill must not raise: Vs =" & Vs'Image & ", Vm =" & Vm'Image
+                     & ", Ve =" & Ve'Image);
+            end;
+         end loop;
+      end loop;
+      T.Assert (Below_Zero > 0, "Some request must leave less than nothing after its ramps, or this tests nothing");
+   end Test_Full_Profile_Whose_Ramps_Fill_Distance;
+
+   procedure Test_Regular_Full_Profile_Requests (T : in out Trendy_Test.Operation'Class) is
+      --  A request is regular when each limit alone reaches its highest speed within 2**16 s and its distance takes
+      --  at most 2**96 s at that speed. Try_Optimal_Full_Profile is proved to raise nothing for one, and to return a
+      --  valid profile of short times unless the end speed cannot be reached. This runs it over limits which are
+      --  many orders of magnitude apart, where the ramp which reaches every limit is astronomically long.
+      type Exponent_List is array (1 .. 4) of Dimensionless;
+      Exponents : constant Exponent_List := [-60.0, -10.0, 20.0, 70.0];
+
+      Phase_Top : constant Time := 2.0**17 * s;
+      Coast_Top : constant Time := 2.0**97 * s;
+
+      Reached : Natural := 0;
+
+      procedure Check
+        (Vs, Vm, Ve : Velocity; Dist : Length; Am : Acceleration; Jm : Jerk; Sm : Snap; Cm : Crackle);
+      --  Ask for a profile and check what is returned.
+
+      procedure Check
+        (Vs, Vm, Ve : Velocity; Dist : Length; Am : Acceleration; Jm : Jerk; Sm : Snap; Cm : Crackle)
+      is
+         Result : Full_Profile_Result;
+      begin
+         Result := Try_Optimal_Full_Profile (Vs, Vm, Ve, Dist, Am, Jm, Sm, Cm);
+         if Result.Reachable then
+            Reached := Reached + 1;
+            T.Assert
+              (Profile_Is_Valid (Result.Profile, Dist, Vs, Ve, Cm), "The profile of a regular request must be valid");
+            T.Assert
+              ((for all Phase of Result.Profile.Accel => Phase <= Phase_Top)
+               and then (for all Phase of Result.Profile.Decel => Phase <= Phase_Top)
+               and then Result.Profile.Coast <= Coast_Top,
+               "The times of the profile of a regular request must be short");
+         end if;
+      exception
+         when Constraint_Error =>
+            T.Fail
+              ("A regular request must not raise: Vs =" & Vs'Image & ", Vm =" & Vm'Image & ", Ve =" & Ve'Image
+               & ", Dist =" & Dist'Image & ", Am =" & Am'Image & ", Jm =" & Jm'Image & ", Sm =" & Sm'Image
+               & ", Cm =" & Cm'Image);
+      end Check;
+   begin
+      T.Register;
+
+      for A_Exponent of Exponents loop
+         for J_Exponent of Exponents loop
+            for S_Exponent of Exponents loop
+               for C_Exponent of Exponents loop
+                  declare
+                     A_Max : constant Dimensionless := Dimensionless_Math."**" (2.0, A_Exponent);
+                     J_Max : constant Dimensionless := Dimensionless_Math."**" (2.0, J_Exponent);
+                     S_Max : constant Dimensionless := Dimensionless_Math."**" (2.0, S_Exponent);
+                     C_Max : constant Dimensionless := Dimensionless_Math."**" (2.0, C_Exponent);
+                     Top   : constant Dimensionless :=
+                       0.999_999
+                       * Dimensionless'Min
+                           (Dimensionless'Min (A_Max * 2.0**16, J_Max * 2.0**32),
+                            Dimensionless'Min (Dimensionless'Min (S_Max * 2.0**49, C_Max * 2.0**67), 2.0**80));
+                     --  The highest speed which is regular for these limits.
+
+                     Am : constant Acceleration := A_Max * mm / s**2;
+                     Jm : constant Jerk := J_Max * mm / s**3;
+                     Sm : constant Snap := S_Max * mm / s**4;
+                     Cm : constant Crackle := C_Max * mm / s**5;
+                  begin
+                     for Slower in 0 .. 1 loop
+                        declare
+                           Peak     : constant Dimensionless := (if Slower = 0 then Top else Top * 2.0**(-30));
+                           Farthest : constant Dimensionless :=
+                             0.999_999 * Dimensionless'Min (2.0**80, Peak * 2.0**96);
+                           Vm       : constant Velocity := Peak * mm / s;
+                           Rest     : constant Velocity := 0.0 * mm / s;
+                        begin
+                           if Peak >= 2.0**(-80) then
+                              for Shorter in 0 .. 2 loop
+                                 declare
+                                    Dist : constant Length :=
+                                      Dimensionless'Max
+                                        (2.0**(-80),
+                                         Farthest * Dimensionless_Math."**" (2.0, -50.0 * Dimensionless (Shorter)))
+                                      * mm;
+                                 begin
+                                    Check (Rest, Vm, Rest, Dist, Am, Jm, Sm, Cm);
+                                    Check (Rest, Vm, Vm, Dist, Am, Jm, Sm, Cm);
+                                    Check (Vm, Vm, Rest, Dist, Am, Jm, Sm, Cm);
+                                    Check (Vm / 3.0, Vm, Vm / 5.0, Dist, Am, Jm, Sm, Cm);
+                                    Check (Vm / 2.0, Vm, Vm / 2.0, Dist, Am, Jm, Sm, Cm);
+                                    Check (Vm, Vm, Vm, Dist, Am, Jm, Sm, Cm);
+                                 end;
+                              end loop;
+                           end if;
+                        end;
+                     end loop;
+                  end;
+               end loop;
+            end loop;
+         end loop;
+      end loop;
+      T.Assert (Reached > 1_000, "Most of these requests must be reachable, or this tests little");
+   end Test_Regular_Full_Profile_Requests;
 
    procedure Check_Full_Profile
      (Start_Vel : Velocity;
@@ -1866,7 +2375,7 @@ package body Prunt.Motion_Planner.Test is
          T           => T);
 
       --  The case selection uses a strict > comparison. GNAT 16.2.1005 evaluates the dimensioned cube root in
-      --  Long_Float, so equality no longer crosses the boundary through the old extended-precision rounding.
+      --  Long_Float, so the boundary distance itself stays in D3.1 and only the next distance above it selects D3.4.
       Check_Profile_For_Distance
         (Start_Vel   => Vs,
          Distance    => Length'Adjacent (Dist4, Length'Last),
@@ -2317,7 +2826,7 @@ package body Prunt.Motion_Planner.Test is
               Fast_Cache);
          T.Assert (Actual = 0.999, "A zero-speed coast fills the coefficient cache");
          Scaled_Cache := Fast_Cache;
-         --  Exercise the retained implementation as an independent reference, including its scaled products.
+         --  Exercise the scaled solve as an independent reference, including its scaled products.
          Scaled_Cache.Dimensionless_Axes := [others => False];
          for Iteration in 1 .. 3 loop
             Actual :=
@@ -2777,6 +3286,7 @@ package body Prunt.Motion_Planner.Test is
    begin
       return
         [Test_Distance_At_Time_Phases'Access,
+         Test_Distance_At_Time_Is_Monotone'Access,
          Test_Profile_Degenerate_Limits'Access,
          Test_Mixed_Derivative_Straight_Line'Access,
          Test_Mixed_Derivative_Time_Scale'Access,
@@ -2786,6 +3296,7 @@ package body Prunt.Motion_Planner.Test is
          Test_Mixed_Derivative_Normalization'Access,
          Test_Constant_Speed_Axial_Ceiling'Access,
          Test_Constant_Speed_Axial_Ceiling_Extreme_Ratios'Access,
+         Test_Linear_Ratio_Normalization'Access,
          Test_Mixed_Derivative_Does_Not_Floor_Residual'Access,
          Test_Mixed_Derivative_Stable_Snap_Quadratic'Access,
          Test_Mixed_Derivative_Stable_Crackle_Quadratic'Access,
@@ -2801,6 +3312,9 @@ package body Prunt.Motion_Planner.Test is
          Test_Optimal_Full_Profile_Constraint_Errors'Access,
          Test_Optimal_Full_Profile_Errors'Access,
          Test_Optimal_Full_Profile_Impossible'Access,
+         Test_Try_Optimal_Full_Profile'Access,
+         Test_Full_Profile_Whose_Ramps_Fill_Distance'Access,
+         Test_Regular_Full_Profile_Requests'Access,
          Test_Optimal_Full_Profile_Reach_Max_Vel'Access,
          Test_Optimal_Full_Profile_Start_End_Constraints'Access,
          Test_Optimal_Full_Profile_Triangle'Access,

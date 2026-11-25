@@ -30,6 +30,7 @@ with Prunt.Motion_Planner.Planner.Extrusion_Density_Normalizer;
 with Prunt.Motion_Planner.Planner.Feedrate_Profile_Generator;
 with Prunt.Motion_Planner.Planner.Kinematic_Limiter;
 with Prunt.Motion_Planner.Planner.Preprocessor;
+with Prunt.Motion_Planner.Trajectory.Solvers.Estimates;
 
 package body Prunt.Motion_Planner.Planner is
 
@@ -2504,7 +2505,7 @@ package body Prunt.Motion_Planner.Planner is
       --  fits, to the last machine number unless a tolerance stops it earlier. A ramp to Start_Vel is empty. The
       --  speed gained by the optimal ramp over Distance is that speed up to rounding, so the search normally only
       --  has to settle the last few machine numbers around it.
-      Gain := Delta_V_Over_Distance (Solver, Start_Vel, Distance);
+      Gain := Trajectory.Solvers.Estimates.Delta_V_Over_Distance (Solver, Start_Vel, Distance);
       return
         Velocity'Max
           (Start_Vel,
@@ -3482,9 +3483,24 @@ package body Prunt.Motion_Planner.Planner is
    function Accel_Ramp_End_Of
      (Profile : Feedrate_Profile; Accel_Crackle : Crackle; Start_Vel : Velocity) return Accel_Ramp_End;
 
+   generic
+      with function Decel_Distance (Decel_Time : Time) return Length;
+   function Joined_Distance_After_Accel_Ramp
+     (Profile : Feedrate_Profile; T : Time; Ramp_End : Accel_Ramp_End) return Length;
+   --  Profile_Distance_At_Time for T beyond the acceleration ramp, which ends at Ramp_End, with the distance of the
+   --  deceleration ramp from Decel_Distance. This is the one statement of how the coast and the deceleration join
+   --  on, so that every evaluation of a profile rounds alike.
+
    function Distance_After_Accel_Ramp
      (Profile : Feedrate_Profile; T : Time; Decel_Crackle : Crackle; Ramp_End : Accel_Ramp_End) return Length;
    --  Profile_Distance_At_Time for T beyond the acceleration ramp, which ends at Ramp_End.
+
+   function Distance_After_Accel_Ramp
+     (Profile : Feedrate_Profile; T : Time; Decel_Ramp : Prepared_Ramp; Ramp_End : Accel_Ramp_End) return Length;
+   --  As above, with the deceleration ramp prepared from the speed at Ramp_End. The result is identical.
+
+   function Profile_Distance_At_Time (Profile : Feedrate_Profile; T : Time; Ramps : Central_Ramps) return Length;
+   --  Profile_Distance_At_Time for the profile whose ramps are Ramps. The result is identical.
 
    function Velocity_After_Accel_Ramp
      (Profile : Feedrate_Profile; T : Time; Decel_Crackle : Crackle; Accel_Time : Time; Mid_Vel : Velocity)
@@ -3502,8 +3518,8 @@ package body Prunt.Motion_Planner.Planner is
          Accel_Dist => Distance_At_Time (Profile.Accel, Accel_Time, Accel_Crackle, Start_Vel));
    end Accel_Ramp_End_Of;
 
-   function Distance_After_Accel_Ramp
-     (Profile : Feedrate_Profile; T : Time; Decel_Crackle : Crackle; Ramp_End : Accel_Ramp_End) return Length is
+   function Joined_Distance_After_Accel_Ramp
+     (Profile : Feedrate_Profile; T : Time; Ramp_End : Accel_Ramp_End) return Length is
    begin
       if T < Ramp_End.Accel_Time + Profile.Coast then
          return Ramp_End.Accel_Dist + Ramp_End.Mid_Vel * (T - Ramp_End.Accel_Time);
@@ -3511,11 +3527,29 @@ package body Prunt.Motion_Planner.Planner is
       return
         Ramp_End.Accel_Dist
         + Ramp_End.Mid_Vel * Profile.Coast
-        + Distance_At_Time
-            (Profile.Decel,
-             Time'Min (T - (Ramp_End.Accel_Time + Profile.Coast), Total_Time (Profile.Decel)),
-             -Decel_Crackle,
-             Ramp_End.Mid_Vel);
+        + Decel_Distance (Time'Min (T - (Ramp_End.Accel_Time + Profile.Coast), Total_Time (Profile.Decel)));
+   end Joined_Distance_After_Accel_Ramp;
+
+   function Distance_After_Accel_Ramp
+     (Profile : Feedrate_Profile; T : Time; Decel_Crackle : Crackle; Ramp_End : Accel_Ramp_End) return Length
+   is
+      function Decel_Distance (Decel_Time : Time) return Length
+      is (Distance_At_Time (Profile.Decel, Decel_Time, -Decel_Crackle, Ramp_End.Mid_Vel));
+
+      function Distance is new Joined_Distance_After_Accel_Ramp (Decel_Distance);
+   begin
+      return Distance (Profile, T, Ramp_End);
+   end Distance_After_Accel_Ramp;
+
+   function Distance_After_Accel_Ramp
+     (Profile : Feedrate_Profile; T : Time; Decel_Ramp : Prepared_Ramp; Ramp_End : Accel_Ramp_End) return Length
+   is
+      function Decel_Distance (Decel_Time : Time) return Length
+      is (Distance_At_Time (Decel_Ramp, Decel_Time));
+
+      function Distance is new Joined_Distance_After_Accel_Ramp (Decel_Distance);
+   begin
+      return Distance (Profile, T, Ramp_End);
    end Distance_After_Accel_Ramp;
 
    function Profile_Distance_At_Time
@@ -3528,6 +3562,15 @@ package body Prunt.Motion_Planner.Planner is
       end if;
       return
         Distance_After_Accel_Ramp (Profile, T, Decel_Crackle, Accel_Ramp_End_Of (Profile, Accel_Crackle, Start_Vel));
+   end Profile_Distance_At_Time;
+
+   function Profile_Distance_At_Time (Profile : Feedrate_Profile; T : Time; Ramps : Central_Ramps) return Length is
+   begin
+      --  Ramps.Ramp_End.Accel_Time is Total_Time (Profile.Accel), so the ramps are chosen between as above.
+      if T <= Ramps.Ramp_End.Accel_Time then
+         return Distance_At_Time (Ramps.Accel, T);
+      end if;
+      return Distance_After_Accel_Ramp (Profile, T, Ramps.Decel, Ramps.Ramp_End);
    end Profile_Distance_At_Time;
 
    function Velocity_After_Accel_Ramp
@@ -5185,11 +5228,33 @@ package body Prunt.Motion_Planner.Planner is
       return Length
    is (Timing_Distance_At_Time (Block, Run_First, Run_Time, Prepare_Timing_Evaluation (Block, Run_First)));
 
+   function Central_Ramps_Of
+     (Block : not null access constant Execution_Block; Run_First : Finishing_Corners_Index; Ramp_End : Accel_Ramp_End)
+      return Central_Ramps
+   is
+      Profile : constant Feedrate_Profile := Block.Feedrate_Profiles (Run_First);
+   begin
+      return
+        (Ramp_End => Ramp_End,
+         Accel    =>
+           Prepare
+             (Profile.Accel, Block.Profile_Crackles (Run_First), Central_Profile_Start_Velocity (Block, Run_First)),
+         Decel    => Prepare (Profile.Decel, -Block.Profile_Decel_Crackles (Run_First), Ramp_End.Mid_Vel));
+   end Central_Ramps_Of;
+
    function Timing_Distance_At_Time
      (Block     : not null access constant Execution_Block;
       Run_First : Finishing_Corners_Index;
       Run_Time  : Time;
       Timing    : Timing_Evaluation) return Length
+   is (Timing_Distance_At_Time (Block, Run_First, Run_Time, Timing, null));
+
+   function Timing_Distance_At_Time
+     (Block     : not null access constant Execution_Block;
+      Run_First : Finishing_Corners_Index;
+      Run_Time  : Time;
+      Timing    : Timing_Evaluation;
+      Ramps     : access constant Central_Ramps) return Length
    is
       Window       : constant Profile_Window := Selected_Profile_Window (Block, Run_First);
       Ends         : constant Profile_End_Pair := Block.Profile_Ends (Run_First);
@@ -5216,9 +5281,12 @@ package body Prunt.Motion_Planner.Planner is
             Profile : constant Feedrate_Profile := Block.Feedrate_Profiles (Run_First);
             T       : constant Time := Time'Min (Run_Time - Prefix_Time, Profile_Time);
          begin
+            --  Each branch is the arithmetic of Profile_Distance_At_Time, so what was prepared changes no result.
             return
               Window.Start_Distance
-              + (if Timing.Has_Ramp_End and then T > Timing.Ramp_End.Accel_Time
+              + (if Ramps /= null
+                 then Profile_Distance_At_Time (Profile, T, Ramps.all)
+                 elsif Timing.Has_Ramp_End and then T > Timing.Ramp_End.Accel_Time
                  then Distance_After_Accel_Ramp (Profile, T, Block.Profile_Decel_Crackles (Run_First), Timing.Ramp_End)
                  else
                    Profile_Distance_At_Time
@@ -5310,47 +5378,63 @@ package body Prunt.Motion_Planner.Planner is
    end Timing_Velocity_At_Time;
 
    procedure Assign_Timing_Members (Block : not null access Execution_Block; Run_First : Finishing_Corners_Index) is
-      Run_Last    : constant Finishing_Corners_Index := Timing_Run_Last (Block, Run_First);
-      Timing      : constant Timing_Evaluation := Prepare_Timing_Evaluation (Block, Run_First, With_Ramp_End => True);
-      --  Most member boundaries of a long run lie beyond its acceleration ramp, so bisect from its prepared end.
-      Motion_Time : constant Time := Timing.Motion_Time;
-      Distance    : Length := 0.0 * mm;
-      Start_Time  : Time := 0.0 * s;
+      Run_Last : constant Finishing_Corners_Index := Timing_Run_Last (Block, Run_First);
+   begin
+      if Run_Last = Run_First then
+         --  A run of one member has no boundary to bisect for.
+         Block.Timing_Distance_Offsets (Run_First) := 0.0 * mm;
+         Block.Timing_Time_Offsets (Run_First) := 0.0 * s;
+         Block.Timing_Segment_Times (Run_First) :=
+           Time'Max (0.0 * s, Prepare_Timing_Evaluation (Block, Run_First).Motion_Time)
+           + Block.Corner_Dwell_Times (Run_First);
+         return;
+      end if;
 
-      function Time_At_Distance (Target : Length) return Time;
-      --  Run distance never decreases with time, so bisect until the bracket cannot be split any further.
+      declare
+         Timing      : constant Timing_Evaluation :=
+           Prepare_Timing_Evaluation (Block, Run_First, With_Ramp_End => True);
+         --  Most member boundaries of a long run lie beyond its acceleration ramp, so evaluate from its prepared end.
+         Ramps       : aliased constant Central_Ramps := Central_Ramps_Of (Block, Run_First, Timing.Ramp_End);
+         --  A bisection evaluates the run about fifty times, so the ramps are prepared once for all of them.
+         Motion_Time : constant Time := Timing.Motion_Time;
+         Distance    : Length := 0.0 * mm;
+         Start_Time  : Time := 0.0 * s;
 
-      function Time_At_Distance (Target : Length) return Time is
-         Lower : Time := Start_Time;
-         Upper : Time := Motion_Time;
-         Mid   : Time;
+         function Time_At_Distance (Target : Length) return Time;
+         --  Run distance never decreases with time, so bisect until the bracket cannot be split any further.
+
+         function Time_At_Distance (Target : Length) return Time is
+            Lower : Time := Start_Time;
+            Upper : Time := Motion_Time;
+            Mid   : Time;
+         begin
+            loop
+               Mid := Lower + 0.5 * (Upper - Lower);
+               exit when Mid = Lower or else Mid = Upper;
+               if Timing_Distance_At_Time (Block, Run_First, Mid, Timing, Ramps'Access) < Target then
+                  Lower := Mid;
+               else
+                  Upper := Mid;
+               end if;
+            end loop;
+            return Upper;
+         end Time_At_Distance;
       begin
-         loop
-            Mid := Lower + 0.5 * (Upper - Lower);
-            exit when Mid = Lower or else Mid = Upper;
-            if Timing_Distance_At_Time (Block, Run_First, Mid, Timing) < Target then
-               Lower := Mid;
+         for I in Run_First .. Run_Last loop
+            Block.Timing_Distance_Offsets (I) := Distance;
+            Block.Timing_Time_Offsets (I) := Start_Time;
+            if I = Run_Last then
+               Block.Timing_Segment_Times (I) :=
+                 Time'Max (0.0 * s, Motion_Time - Start_Time) + Block.Corner_Dwell_Times (I);
             else
-               Upper := Mid;
+               Distance := Distance + Segment_Total_Distance (Block, I);
+               Block.Timing_Segment_Times (I) := Time_At_Distance (Distance) - Start_Time;
+               Start_Time := Start_Time + Block.Timing_Segment_Times (I);
+               --  Interior corners are not junctions. Record the speed there for consumers of corner speeds.
+               Block.Corner_Velocity_Limits (I) := Timing_Velocity_At_Time (Block, Run_First, Start_Time, Timing);
             end if;
          end loop;
-         return Upper;
-      end Time_At_Distance;
-   begin
-      for I in Run_First .. Run_Last loop
-         Block.Timing_Distance_Offsets (I) := Distance;
-         Block.Timing_Time_Offsets (I) := Start_Time;
-         if I = Run_Last then
-            Block.Timing_Segment_Times (I) :=
-              Time'Max (0.0 * s, Motion_Time - Start_Time) + Block.Corner_Dwell_Times (I);
-         else
-            Distance := Distance + Segment_Total_Distance (Block, I);
-            Block.Timing_Segment_Times (I) := Time_At_Distance (Distance) - Start_Time;
-            Start_Time := Start_Time + Block.Timing_Segment_Times (I);
-            --  Interior corners are not junctions. Record the speed there for consumers of corner speeds.
-            Block.Corner_Velocity_Limits (I) := Timing_Velocity_At_Time (Block, Run_First, Start_Time, Timing);
-         end if;
-      end loop;
+      end;
    end Assign_Timing_Members;
 
    function Segment_Time

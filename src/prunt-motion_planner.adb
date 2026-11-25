@@ -22,97 +22,15 @@ pragma Unsuppress (Overflow_Check);
 pragma Unsuppress (Range_Check);
 pragma Unsuppress (Division_Check);
 
+with Ada.Numerics.Generic_Elementary_Functions;
 with Ada.Unchecked_Conversion;
+with Prunt.Motion_Planner.Trajectory.Searches;
 
 package body Prunt.Motion_Planner is
 
    pragma Extensions_Allowed (On);
 
-   type Feedrate_Profile_Stage_Index is range 1 .. 15;
-
-   function Derivative_Limits_Are_Valid (Am : Acceleration; Jm : Jerk; Sm : Snap; Cm : Crackle) return Boolean
-   is (Am >= 0.0 * mm / s**2
-       and then Am <= Acceleration'Last
-       and then Jm >= 0.0 * mm / s**3
-       and then Jm <= Jerk'Last
-       and then Sm >= 0.0 * mm / s**4
-       and then Sm <= Snap'Last
-       and then Cm >= 0.0 * mm / s**5
-       and then Cm <= Crackle'Last);
-
-   function Profile_Is_Valid
-     (Profile : Feedrate_Profile; Distance : Length; Start_Vel, End_Vel : Velocity; Max_Crackle : Crackle)
-      return Boolean
-   is
-      Peak : Velocity;
-   begin
-      Peak := Fast_Velocity_At_Max_Time (Profile.Accel, Max_Crackle, Start_Vel);
-      return
-        Profile_Is_Valid
-          (Profile,
-           Distance,
-           Start_Vel,
-           End_Vel,
-           Max_Crackle,
-           Peak,
-           Fast_Distance_At_Max_Time (Profile.Accel, Max_Crackle, Start_Vel),
-           Fast_Distance_At_Max_Time (Profile.Decel, -Max_Crackle, Peak));
-   exception
-      when Constraint_Error =>
-         return False;
-   end Profile_Is_Valid;
-
-   function Profile_Is_Valid
-     (Profile                        : Feedrate_Profile;
-      Distance                       : Length;
-      Start_Vel, End_Vel             : Velocity;
-      Max_Crackle                    : Crackle;
-      Peak                           : Velocity;
-      Accel_Distance, Decel_Distance : Length) return Boolean
-   is
-      Motion_Time : Time;
-      Finish      : Velocity;
-      Travel      : Length;
-   begin
-      if not (Distance >= 0.0 * mm
-              and then Distance <= Length'Last
-              and then Start_Vel >= 0.0 * mm / s
-              and then Start_Vel <= Velocity'Last
-              and then End_Vel >= 0.0 * mm / s
-              and then End_Vel <= Velocity'Last
-              and then Max_Crackle >= 0.0 * mm / s**5
-              and then Max_Crackle <= Crackle'Last
-              and then Profile.Coast >= 0.0 * s
-              and then Profile.Coast <= Time'Last)
-        or else (for some T of Profile.Accel => not (T >= 0.0 * s and then T <= Time'Last))
-        or else (for some T of Profile.Decel => not (T >= 0.0 * s and then T <= Time'Last))
-      then
-         return False;
-      end if;
-      Motion_Time := Total_Time (Profile);
-      if not (Motion_Time >= 0.0 * s and then Motion_Time <= Time'Last)
-        or else (Distance > 0.0 * mm and then Motion_Time = 0.0 * s)
-      then
-         return False;
-      end if;
-      Finish := Fast_Velocity_At_Max_Time (Profile.Decel, -Max_Crackle, Peak);
-      Travel := Accel_Distance + Peak * Profile.Coast + Decel_Distance;
-      --  The analytic ramp solutions and endpoint evaluation round independently. Use relative tolerances so tiny
-      --  motion cannot disappear beneath an absolute tolerance. A positive distance must actually be traversed.
-      return
-        Peak >= 0.0 * mm / s
-        and then Peak <= Velocity'Last
-        and then Finish >= -Velocity'Last
-        and then Finish <= Velocity'Last
-        and then Travel >= 0.0 * mm
-        and then Travel <= Length'Last
-        and then (Distance = 0.0 * mm or else Travel > 0.0 * mm)
-        and then abs (Travel - Distance) <= 1.0E-9 * Distance
-        and then abs (Finish - End_Vel) <= 1.0E-9 * Velocity'Max (Start_Vel, Velocity'Max (Peak, End_Vel));
-   exception
-      when Constraint_Error =>
-         return False;
-   end Profile_Is_Valid;
+   package Dimensionless_Math is new Ada.Numerics.Generic_Elementary_Functions (Dimensionless);
 
    function Motion_Limits_Are_Valid (Limits : Motion_Limits) return Boolean is
    begin
@@ -375,6 +293,14 @@ package body Prunt.Motion_Planner is
          return 0.0;
       elsif Denominator <= 0.0 then
          return Dimensionless'Last;
+      elsif Degree = 1
+        and then Dimensionless'Machine_Radix = 2
+        and then Numerator in 2.0**(-128) .. 2.0**128
+        and then Denominator in 2.0**(-128) .. 2.0**128
+      then
+         --  Both the quotient and its operands are normal. Power-of-two normalization cannot change the
+         --  rounded quotient here, so avoid decomposing and reconstructing the common tangent-only ratio.
+         return Numerator / Denominator;
       end if;
 
       Exponent_Difference := Dimensionless'Exponent (Numerator) - Dimensionless'Exponent (Denominator);
@@ -421,6 +347,34 @@ package body Prunt.Motion_Planner is
          elsif Numerator <= 0.0 or else Safety <= 0.0 then
             Result := 0.0 * mm / s;
             return;
+         end if;
+
+         if Degree > 1
+           and then Dimensionless'Machine_Radix = 2
+           and then Dimensionless'Machine_Mantissa <= 53
+           and then Dimensionless'Machine_Emax >= 1024
+           and then Safety in 2.0**(-8) .. 2.0**8
+           and then Numerator in 2.0**(-300) .. 2.0**300
+           and then Denominator in 2.0**(-300) .. 2.0**300
+           and then Result in 2.0**(-100) * mm / s .. 2.0**100 * mm / s
+         then
+            --  The ceiling Safety * (Numerator / Denominator)**(1 / Degree) leaves Result alone exactly when
+            --  Numerator >= Denominator * (Result / Safety)**Degree. The ranges above keep that power and product
+            --  normal, so they are correct to a dozen units in the last place, and the root below to a few. A
+            --  numerator beyond the product by 2**-40 therefore has a computed ceiling above Result, which taking
+            --  the minimum would discard. Most ceilings are that far from binding and need no root at all.
+            declare
+               pragma Suppress (Overflow_Check);
+               Speed : constant Dimensionless := (Result / (mm / s)) / Safety;
+               Power : Dimensionless := Speed;
+            begin
+               for Factor in 2 .. Degree loop
+                  Power := Power * Speed;
+               end loop;
+               if Numerator > Denominator * Power * (1.0 + 2.0**(-40)) then
+                  return;
+               end if;
+            end;
          end if;
 
          Root := Nth_Root_Ratio (Numerator, Denominator, Degree);
@@ -500,6 +454,14 @@ package body Prunt.Motion_Planner is
       type Scaled_Nonnegative_Array is array (Positive range <>) of Scaled_Nonnegative;
       type Dimensionless_Array is array (Positive range <>) of Dimensionless;
 
+      Root_Settling_Attempts : constant Positive := 12;
+      --  How many steps below a computed root may be tried before bisecting instead. The steps quadruple from
+      --  one part in 2**52, so together they reach far beyond any rounding of the root.
+
+      Maximum_Newton_Steps : constant Positive := 64;
+      --  Each step from far above the root of a quartic still removes a quarter of the distance to zero, and the
+      --  starting bounds below leave little of that, so this is only a guard.
+
       Zero : constant Scaled_Nonnegative := (Fraction => 0.0, Exponent => 0);
       One  : constant Scaled_Nonnegative :=
         (Fraction => Dimensionless'Fraction (1.0), Exponent => Dimensionless'Exponent (1.0));
@@ -533,10 +495,28 @@ package body Prunt.Motion_Planner is
       function Scaled_Ratio (Numerator, Denominator : Scaled_Nonnegative) return Dimensionless;
       function Positive_Quadratic_Scale (Remainder, Linear, Quadratic : Scaled_Nonnegative) return Dimensionless;
 
+      procedure Newton_Root (C1, C2, C3, C4, Remainder, Start, Floor : Dimensionless; Estimate : out Dimensionless);
+      --  Estimate the largest scale at which the budget polynomial C1 * s + C2 * s**2 + C3 * s**3 + C4 * s**4 still
+      --  fits a positive Remainder, given that it does not fit at Start. The coefficients are nonnegative, so the
+      --  polynomial is increasing and convex, and Newton's method from above its root decreases onto the root.
+      --  Each positive monomial alone also bounds the root from above, which gives a start near it.
+      --
+      --  The estimate carries no certificate: the caller accepts only a scale at which it evaluates the budget to
+      --  fit. Iteration stops at the first scale which fits by the same Horner evaluation as the callers use, at a
+      --  step which no longer decreases, or below Floor, where the caller's plain evaluation is not valid.
+      --
+      --  Only sums, products, quotients, comparisons and square roots of quotients of the inputs are formed.
+      --  While every one of them stays normal, multiplying all coefficients and Remainder by one power of two
+      --  therefore changes nothing: the two callers, one with plain coefficients and one with the same
+      --  coefficients normalized to a common exponent, obtain the same estimate bit for bit.
+
       procedure Apply_Linear_Constraint (Maximum, Fixed, Linear : Scaled_Nonnegative);
       procedure Apply_Quadratic_Constraint (Maximum, Fixed, Linear, Quadratic : Scaled_Nonnegative);
       procedure Apply_Time_Constraint (Maximum, Fixed : Scaled_Nonnegative; Terms : Scaled_Nonnegative_Array);
-      procedure Apply_Bounded_Time_Constraint (Maximum, Fixed : Dimensionless; Terms : Dimensionless_Array);
+      procedure Apply_Bounded_Time_Constraint (Maximum, Fixed : Dimensionless; Terms : Dimensionless_Array)
+      with Inline_Always;
+      procedure Tighten_Bounded_Time_Constraint (Maximum, Fixed : Dimensionless; Terms : Dimensionless_Array)
+      with No_Inline;
 
       function To_Scaled (Value : Dimensionless) return Scaled_Nonnegative is
       begin
@@ -728,6 +708,35 @@ package body Prunt.Motion_Planner is
          end;
       end Positive_Quadratic_Scale;
 
+      procedure Newton_Root (C1, C2, C3, C4, Remainder, Start, Floor : Dimensionless; Estimate : out Dimensionless) is
+         pragma Suppress (Overflow_Check);
+         --  Both callers bound every operand so that no finite intermediate can overflow; see them for the ranges.
+         S                    : Dimensionless := Start;
+         Value, Slope, Next_S : Dimensionless;
+      begin
+         if C1 > 0.0 and then C1 * S > Remainder then
+            S := Remainder / C1;
+         end if;
+         if C2 > 0.0 and then C2 * S * S > Remainder then
+            S := Dimensionless_Math.Sqrt (Remainder / C2);
+         end if;
+         if C4 > 0.0 and then C4 * S * S * S * S > Remainder then
+            S := Dimensionless_Math.Sqrt (Dimensionless_Math.Sqrt (Remainder / C4));
+         end if;
+         for Step in 1 .. Maximum_Newton_Steps loop
+            exit when not (S >= Floor);
+            --  The same operations as the callers' evaluation, whose first step adds C4 to an exact zero.
+            Value := (((C4 * S + C3) * S + C2) * S + C1) * S;
+            exit when Value <= Remainder;
+            Slope := ((4.0 * C4 * S + 3.0 * C3) * S + 2.0 * C2) * S + C1;
+            --  Every term of S * Slope is at least the matching term of Value, so this step is at most S.
+            Next_S := S - (Value - Remainder) / Slope;
+            exit when not (Next_S < S);
+            S := Next_S;
+         end loop;
+         Estimate := S;
+      end Newton_Root;
+
       procedure Apply_Linear_Constraint (Maximum, Fixed, Linear : Scaled_Nonnegative) is
       begin
          if Scaled_Less_Than (Maximum, Fixed) then
@@ -762,7 +771,11 @@ package body Prunt.Motion_Planner is
          procedure Normalize_Coefficients is
             Common_Exponent : Integer := Remainder.Exponent;
          begin
-            if Terms'Length > 4 or else Dimensionless'Machine_Radix /= 2 or else Dimensionless'Model_Emin > -704 then
+            if Terms'First /= 1
+              or else Terms'Length > 4
+              or else Dimensionless'Machine_Radix /= 2
+              or else Dimensionless'Model_Emin > -704
+            then
                return;
             end if;
             for Term of Terms loop
@@ -820,8 +833,70 @@ package body Prunt.Motion_Planner is
             return;
          end if;
 
-         --  Each positive monomial bounds the root from above. Establish its magnitude before bisection,
-         --  including when the feasible scale is hundreds of decades below one.
+         --  The budget is a polynomial in the scale with nonnegative coefficients, so it is increasing and its
+         --  root below Upper is the largest scale that fits. Most binding budgets are the linear acceleration
+         --  budget or the quadratic jerk budget, whose roots have closed forms. Such a root is the limit to
+         --  within rounding, on either side of it, and only a scale at which the budget is evaluated to fit is
+         --  accepted, so step below the root until one does. That evaluation is the certificate, exactly as for
+         --  a bisected scale; every later budget only lowers the scale, and the evaluation is monotone in it.
+         declare
+            Degree   : Natural := 0;
+            Estimate : Dimensionless;
+            Step     : Dimensionless := Dimensionless'Model_Epsilon;
+         begin
+            for I in Terms'Range loop
+               if Terms (I).Fraction > 0.0 then
+                  Degree := I;
+               end if;
+            end loop;
+            if Degree in 1 .. 2 then
+               Estimate :=
+                 Dimensionless'Min
+                   (Upper,
+                    (if Degree = 1
+                     then Scaled_Ratio (Remainder, Terms (1))
+                     else Positive_Quadratic_Scale (Remainder, Terms (1), Terms (2))));
+               for Attempt in 1 .. Root_Settling_Attempts loop
+                  if Fits (Estimate) then
+                     Limit_Scale := Estimate;
+                     return;
+                  end if;
+                  Estimate := Estimate * (1.0 - Step);
+                  Step := 4.0 * Step;
+               end loop;
+            end if;
+         end;
+
+         --  The cubic snap and quartic crackle budgets, and any root that would not settle, are found by Newton's
+         --  method where the coefficients can share one exponent. Normalized, they and every intermediate of
+         --  Newton_Root are normal for scales from 2**-144, as for the evaluation in Fits. The estimate is then
+         --  settled like a closed-form root: the first evaluated fit at or just below it is the certificate.
+         Normalize_Coefficients;
+         if Use_Normalized then
+            declare
+               Padded   : array (1 .. 4) of Dimensionless := [others => 0.0];
+               Estimate : Dimensionless;
+               Step     : Dimensionless := Dimensionless'Model_Epsilon;
+            begin
+               for I in Terms'Range loop
+                  Padded (I) := Normalized_Terms (I);
+               end loop;
+               Newton_Root
+                 (Padded (1), Padded (2), Padded (3), Padded (4), Normalized_Remainder, Upper, 2.0**(-144), Estimate);
+               for Attempt in 1 .. Root_Settling_Attempts loop
+                  exit when not (Estimate >= 2.0**(-144));
+                  if Fits (Estimate) then
+                     Limit_Scale := Estimate;
+                     return;
+                  end if;
+                  Estimate := Estimate * (1.0 - Step);
+                  Step := 4.0 * Step;
+               end loop;
+            end;
+         end if;
+
+         --  Otherwise bisect. Each positive monomial bounds the root from above. Establish its magnitude before
+         --  bisection, including when the feasible scale is hundreds of decades below one.
          for I in Terms'Range loop
             if Terms (I).Fraction > 0.0 then
                declare
@@ -843,8 +918,7 @@ package body Prunt.Motion_Planner is
             Limit_Scale := Upper;
             return;
          end if;
-         --  Only repeated bisection needs this cache. Extreme exponent spreads retain scaled arithmetic.
-         Normalize_Coefficients;
+         --  Extreme exponent spreads retain scaled arithmetic here.
          for Iteration in 1 .. 16 loop
             declare
                Mid : constant Dimensionless := Lower + 0.5 * (Upper - Lower);
@@ -861,12 +935,52 @@ package body Prunt.Motion_Planner is
 
       procedure Apply_Bounded_Time_Constraint (Maximum, Fixed : Dimensionless; Terms : Dimensionless_Array) is
          pragma Suppress (Overflow_Check);
-         Remainder : Dimensionless;
-         Lower     : Dimensionless := 0.0;
-         Upper     : Dimensionless := Limit_Scale;
+         Sum : Dimensionless := 0.0;
+      begin
+         --  The caller bounds every nonzero input factor to [2**-64, 2**64]. Each coefficient contains
+         --  at most five such factors and a constant <= 15, with at most two monomials per coefficient.
+         --  Nonzero coefficients are therefore >= 2**-320 and <= 2**325. The fixed term has at most six
+         --  factors and is <= 2**384. All products and sums are normal and preserve the scaled evaluation
+         --  order. A positive Maximum - Fixed is >= 2**-117 with at most 53 mantissa bits.
+         --
+         --  Only search with Upper >= 2**-128: sixteen bisections then keep every positive trial >= 2**-144.
+         --  Four Horner steps stay in [2**-896, 2**327] when nonzero. Thus no overflow or underflow can alter
+         --  a budget comparison. Smaller scales use Apply_Time_Constraint, retaining the exact coefficients.
+         --
+         --  Nearly every budget already fits at the scale that the earlier ones left, so that one evaluation is
+         --  inlined at each of the sixteen calls, where the number of terms is known, and only a budget that
+         --  binds calls the search.
+         if Fixed > Maximum then
+            Result.Valid := False;
+            return;
+         elsif Limit_Scale = 0.0 then
+            return;
+         elsif Limit_Scale >= 2.0**(-128) then
+            for I in reverse Terms'Range loop
+               Sum := (Sum + Terms (I)) * Limit_Scale;
+            end loop;
+            if Sum <= Maximum - Fixed then
+               return;
+            end if;
+         end if;
+         Tighten_Bounded_Time_Constraint (Maximum, Fixed, Terms);
+      end Apply_Bounded_Time_Constraint;
+
+      procedure Tighten_Bounded_Time_Constraint (Maximum, Fixed : Dimensionless; Terms : Dimensionless_Array) is
+         pragma Suppress (Overflow_Check);
+         Remainder : constant Dimensionless := Maximum - Fixed;
+         Degree    : Natural := 0;
+         Estimate  : Dimensionless;
+         Step      : Dimensionless := Dimensionless'Model_Epsilon;
 
          function Fits (Scale : Dimensionless) return Boolean;
+         function Shares_Exponent return Boolean;
+         --  Whether Apply_Time_Constraint would normalize these coefficients: the binary exponents of the remainder
+         --  and of the positive terms span at most 128.
          procedure Fallback;
+         procedure Search;
+         --  Find the root by Newton's method, or else bound the scale by each monomial and bisect below that,
+         --  each exactly as Apply_Time_Constraint does.
 
          function Fits (Scale : Dimensionless) return Boolean is
             Sum : Dimensionless := 0.0;
@@ -885,27 +999,105 @@ package body Prunt.Motion_Planner is
             end loop;
             Apply_Time_Constraint (To_Scaled (Maximum), To_Scaled (Fixed), Scaled_Terms);
          end Fallback;
+
+         function Shares_Exponent return Boolean is
+            type Bits is mod 2**64;
+            function To_Bits is new Ada.Unchecked_Conversion (Dimensionless, Bits);
+            --  Every value here is positive and normal, so the exponent field orders like 'Exponent and differs
+            --  from it by a constant.
+            Use_Fields : constant Boolean := Dimensionless'Size = 64 and then Dimensionless'Machine_Mantissa = 53;
+
+            function Binary_Exponent (Value : Dimensionless) return Integer
+            is (if Use_Fields then Integer (To_Bits (Value) / 2**52) else Dimensionless'Exponent (Value));
+
+            Low  : Integer := Binary_Exponent (Remainder);
+            High : Integer := Low;
+         begin
+            if Terms'Length > 4 or else Dimensionless'Model_Emin > -704 then
+               return False;
+            end if;
+            for Term of Terms loop
+               if Term > 0.0 then
+                  Low := Integer'Min (Low, Binary_Exponent (Term));
+                  High := Integer'Max (High, Binary_Exponent (Term));
+               end if;
+            end loop;
+            return High - Low <= 128;
+         end Shares_Exponent;
+
+         procedure Search is
+            Lower : Dimensionless := 0.0;
+            Upper : Dimensionless := Limit_Scale;
+         begin
+            if Shares_Exponent then
+               --  Positive terms are in [2**-320, 2**325] and a positive remainder in [2**-117, 2**64], and the
+               --  search stays at scales from 2**-128. Every Horner step of the value and of its slope is then
+               --  normal, the quotients of the remainder by a term are within [2**-442, 2**384], and the Newton
+               --  step is a normal number no greater than the scale or an exact zero.
+               declare
+                  Padded        : array (1 .. 4) of Dimensionless := [others => 0.0];
+                  Root_Estimate : Dimensionless;
+                  Settling_Step : Dimensionless := Dimensionless'Model_Epsilon;
+               begin
+                  for I in Terms'Range loop
+                     Padded (I) := Terms (I);
+                  end loop;
+                  Newton_Root
+                    (Padded (1),
+                     Padded (2),
+                     Padded (3),
+                     Padded (4),
+                     Remainder,
+                     Limit_Scale,
+                     2.0**(-128),
+                     Root_Estimate);
+                  for Attempt in 1 .. Root_Settling_Attempts loop
+                     if not (Root_Estimate >= 2.0**(-128)) then
+                        Fallback;
+                        return;
+                     elsif Fits (Root_Estimate) then
+                        Limit_Scale := Root_Estimate;
+                        return;
+                     end if;
+                     Root_Estimate := Root_Estimate * (1.0 - Settling_Step);
+                     Settling_Step := 4.0 * Settling_Step;
+                  end loop;
+               end;
+            end if;
+            for I in Terms'Range loop
+               if Terms (I) > 0.0 then
+                  Upper := Dimensionless'Min (Upper, Nth_Root_Ratio (Remainder, Terms (I), I));
+               end if;
+            end loop;
+            if Upper < 2.0**(-128) then
+               Fallback;
+               return;
+            elsif Fits (Upper) then
+               Limit_Scale := Upper;
+               return;
+            end if;
+            for Iteration in 1 .. 16 loop
+               declare
+                  Mid : constant Dimensionless := Lower + 0.5 * (Upper - Lower);
+               begin
+                  if Fits (Mid) then
+                     Lower := Mid;
+                  else
+                     Upper := Mid;
+                  end if;
+               end;
+            end loop;
+            Limit_Scale := Lower;
+         end Search;
       begin
-         --  The caller bounds every nonzero input factor to [2**-64, 2**64]. Each coefficient contains
-         --  at most five such factors and a constant <= 15, with at most two monomials per coefficient.
-         --  Nonzero coefficients are therefore >= 2**-320 and <= 2**325. The fixed term has at most six
-         --  factors and is <= 2**384. All products and sums are normal and preserve the scaled evaluation
-         --  order. A positive Maximum - Fixed is >= 2**-117 with at most 53 mantissa bits.
+         --  Apply_Bounded_Time_Constraint has found that the budget holds a positive Limit_Scale and does not fit
+         --  at it, or that the scale is too small to evaluate in plain arithmetic.
          --
-         --  Only search with Upper >= 2**-128: sixteen bisections then keep every positive trial >= 2**-144.
-         --  Four Horner steps stay in [2**-896, 2**327] when nonzero. Thus no overflow or underflow can alter
-         --  a budget comparison. Smaller scales use the original solver, retaining the exact coefficients.
-         if Fixed > Maximum then
-            Result.Valid := False;
-            return;
-         elsif Upper = 0.0 then
-            return;
-         elsif Upper < 2.0**(-128) then
+         --  This follows Apply_Time_Constraint step for step, in plain arithmetic: the ranges that the caller
+         --  guarantees keep every sum, product, quotient and root here normal, so each rounds as its scaled
+         --  counterpart does and both procedures reach the same scale.
+         if Limit_Scale < 2.0**(-128) then
             Fallback;
-            return;
-         end if;
-         Remainder := Maximum - Fixed;
-         if Fits (Upper) then
             return;
          elsif Remainder = 0.0 then
             Limit_Scale := 0.0;
@@ -914,29 +1106,44 @@ package body Prunt.Motion_Planner is
 
          for I in Terms'Range loop
             if Terms (I) > 0.0 then
-               Upper := Dimensionless'Min (Upper, Nth_Root_Ratio (Remainder, Terms (I), I));
+               Degree := I;
             end if;
          end loop;
-         if Upper < 2.0**(-128) then
-            Fallback;
-            return;
-         elsif Fits (Upper) then
-            Limit_Scale := Upper;
-            return;
-         end if;
-         for Iteration in 1 .. 16 loop
-            declare
-               Mid : constant Dimensionless := Lower + 0.5 * (Upper - Lower);
-            begin
-               if Fits (Mid) then
-                  Lower := Mid;
+         case Degree is
+            when 1      =>
+               Estimate := (if Remainder > Terms (1) then 1.0 else Remainder / Terms (1));
+
+            when 2      =>
+               if Terms (1) + Terms (2) <= Remainder then
+                  Estimate := 1.0;
                else
-                  Upper := Mid;
+                  declare
+                     Denominator : constant Dimensionless :=
+                       Terms (1) + Dimensionless_Math.Sqrt (Terms (1) * Terms (1) + 4.0 * (Terms (2) * Remainder));
+                  begin
+                     Estimate := (if 2.0 * Remainder > Denominator then 1.0 else 2.0 * Remainder / Denominator);
+                  end;
                end if;
-            end;
+
+            when others =>
+               Search;
+               return;
+         end case;
+
+         Estimate := Dimensionless'Min (Estimate, Limit_Scale);
+         for Attempt in 1 .. Root_Settling_Attempts loop
+            if not (Estimate >= 2.0**(-128)) then
+               Fallback;
+               return;
+            elsif Fits (Estimate) then
+               Limit_Scale := Estimate;
+               return;
+            end if;
+            Estimate := Estimate * (1.0 - Step);
+            Step := 4.0 * Step;
          end loop;
-         Limit_Scale := Lower;
-      end Apply_Bounded_Time_Constraint;
+         Search;
+      end Tighten_Bounded_Time_Constraint;
 
       Base_Acceleration_Raw                                         : Dimensionless := 1.0E100;
       Base_Jerk_Raw                                                 : Dimensionless := 1.0E100;
@@ -945,6 +1152,7 @@ package body Prunt.Motion_Planner is
       Scaled_Acceleration, Scaled_Jerk, Scaled_Snap, Scaled_Crackle : Scaled_Nonnegative;
       V                                                             : Scaled_Nonnegative;
       Dimensionless_Inputs                                          : Boolean;
+      Plain_Limit_Inputs                                            : Boolean;
       Scaled_Inputs_Filled                                          : Boolean := False;
       Positive_Finite_Max_Vel                                       : constant Boolean :=
         Max_Vel > 0.0 * mm / s and then Max_Vel <= Velocity'Last;
@@ -1038,52 +1246,184 @@ package body Prunt.Motion_Planner is
              Dimensionless_Array'
                [Base_Acceleration_Raw, Base_Jerk_Raw, Base_Snap_Raw, Base_Crackle_Raw, Result.Max_Vel / (mm / s)] =>
              Value = 0.0 or else Value in 2.0**(-64) .. 2.0**64);
+      Plain_Limit_Inputs :=
+        not Time_Scaling
+        and then Dimensionless'Machine_Radix = 2
+        and then Dimensionless'Machine_Mantissa <= 53
+        and then Dimensionless'Model_Emin <= -1021
+        and then Dimensionless'Machine_Emax >= 1024
+        and then
+          (for all Value of
+             Dimensionless_Array'
+               [Base_Acceleration_Raw, Base_Jerk_Raw, Base_Snap_Raw, Base_Crackle_Raw, Result.Max_Vel / (mm / s)] =>
+             Value = 0.0 or else Value in 2.0**(-64) .. 2.0**64);
+
+      if not Time_Scaling
+        and then Dimensionless'Machine_Radix = 2
+        and then Dimensionless'Machine_Mantissa <= 53
+        and then Dimensionless'Model_Emin <= -1021
+        and then Dimensionless'Machine_Emax >= 1024
+        and then Result.Max_Vel <= Velocity'Last
+        and then
+          (for all Value of
+             Dimensionless_Array'[Base_Acceleration_Raw, Base_Jerk_Raw, Base_Snap_Raw, Base_Crackle_Raw] =>
+             Value = 0.0 or else Value in 2.0**(-300) .. 2.0**350)
+        and then
+          (for all A in Axis_Name =>
+             (Bounds.Velocity (A) <= 0.0 or else Bounds.Velocity (A) in 2.0**(-64) .. 2.0**64)
+             and then Bounds.Acceleration (A) <= 0.0 / mm
+             and then Bounds.Jerk (A) <= 0.0 / mm**2
+             and then Bounds.Snap (A) <= 0.0 / mm**3
+             and then Bounds.Crackle (A) <= 0.0 / mm**4
+             and then
+               (for all Value of
+                  Dimensionless_Array'
+                    [Params.Axial_Acceleration_Maxes (A) / (mm / s**2),
+                     Params.Axial_Jerk_Maxes (A) / (mm / s**3),
+                     Params.Axial_Snap_Maxes (A) / (mm / s**4),
+                     Params.Axial_Crackle_Maxes (A) / (mm / s**5)] =>
+                  Value = 0.0 or else Value in 2.0**(-300) .. 2.0**300))
+      then
+         --  Tangent-only bounds, as for every window's limits, leave each chain-rule budget with the single term
+         --  X1 * base. The scaled solve below then reduces to capping the scale at maximum / (X1 * base) for each
+         --  axis and derivative. With every nonzero operand within the ranges checked above, those products are
+         --  normal and at most 2**414, and each quotient below one is normal and at least 2**-714. Plain arithmetic
+         --  therefore rounds exactly as the scaled operations do and returns the same limits, without decomposing
+         --  thirty-six coefficients per window. Anything outside these ranges, including a nonfinite value that
+         --  the scaled solve rejects, takes that solve.
+         declare
+            pragma Suppress (Overflow_Check);
+
+            procedure Apply_Plain (Maximum, Linear : Dimensionless);
+
+            procedure Apply_Plain (Maximum, Linear : Dimensionless) is
+            begin
+               if Linear = 0.0 then
+                  null;
+               elsif Maximum = 0.0 then
+                  Limit_Scale := 0.0;
+               elsif Maximum < Linear then
+                  Limit_Scale := Dimensionless'Min (Limit_Scale, Maximum / Linear);
+               end if;
+            end Apply_Plain;
+         begin
+            for A in Axis_Name loop
+               declare
+                  X1 : constant Dimensionless := Dimensionless'Max (0.0, Bounds.Velocity (A));
+               begin
+                  if X1 > 0.0 then
+                     Apply_Plain (Params.Axial_Acceleration_Maxes (A) / (mm / s**2), X1 * Base_Acceleration_Raw);
+                     Apply_Plain (Params.Axial_Jerk_Maxes (A) / (mm / s**3), X1 * Base_Jerk_Raw);
+                     Apply_Plain (Params.Axial_Snap_Maxes (A) / (mm / s**4), X1 * Base_Snap_Raw);
+                     Apply_Plain (Params.Axial_Crackle_Maxes (A) / (mm / s**5), X1 * Base_Crackle_Raw);
+                  end if;
+               end;
+            end loop;
+         end;
+         Limit_Scale := Safety * Dimensionless'Min (1.0, Limit_Scale);
+         Result.Limits :=
+           (Acceleration_Max => Limit_Scale * Base.Acceleration_Max,
+            Jerk_Max         => Limit_Scale * Base.Jerk_Max,
+            Snap_Max         => Limit_Scale * Base.Snap_Max,
+            Crackle_Max      => Limit_Scale * Base.Crackle_Max);
+         return;
+      end if;
 
       for A in Axis_Name loop
          if not Cache.Axes_Filled (A) then
-            --  Decompose on first use, so a nonfinite bound or limit is still only rejected once a solve reaches
-            --  its axis.
-            Cache.Axes (A) :=
-              (X1                   => To_Scaled (Dimensionless'Max (0.0, Bounds.Velocity (A))),
-               X2                   => To_Scaled (Dimensionless'Max (0.0, Bounds.Acceleration (A) / (1.0 / mm))),
-               X3                   => To_Scaled (Dimensionless'Max (0.0, Bounds.Jerk (A) / (1.0 / mm**2))),
-               X4                   => To_Scaled (Dimensionless'Max (0.0, Bounds.Snap (A) / (1.0 / mm**3))),
-               X5                   => To_Scaled (Dimensionless'Max (0.0, Bounds.Crackle (A) / (1.0 / mm**4))),
-               Acceleration_Maximum => To_Scaled (Dimensionless (Params.Axial_Acceleration_Maxes (A) / (mm / s**2))),
-               Jerk_Maximum         => To_Scaled (Dimensionless (Params.Axial_Jerk_Maxes (A) / (mm / s**3))),
-               Snap_Maximum         => To_Scaled (Dimensionless (Params.Axial_Snap_Maxes (A) / (mm / s**4))),
-               Crackle_Maximum      => To_Scaled (Dimensionless (Params.Axial_Crackle_Maxes (A) / (mm / s**5))));
-            Cache.Axes_Filled (A) := True;
+            --  Check on first use, so a nonfinite bound or limit is still only rejected once a solve reaches its
+            --  axis.
             declare
-               Coefficients : Mixed_Derivative_Axis_Coefficients renames Cache.Axes (A);
+               Plain  : constant Mixed_Derivative_Plain_Coefficients :=
+                 (X1                   => Dimensionless'Max (0.0, Bounds.Velocity (A)),
+                  X2                   => Dimensionless'Max (0.0, Bounds.Acceleration (A) / (1.0 / mm)),
+                  X3                   => Dimensionless'Max (0.0, Bounds.Jerk (A) / (1.0 / mm**2)),
+                  X4                   => Dimensionless'Max (0.0, Bounds.Snap (A) / (1.0 / mm**3)),
+                  X5                   => Dimensionless'Max (0.0, Bounds.Crackle (A) / (1.0 / mm**4)),
+                  Acceleration_Maximum =>
+                    Dimensionless'Max (0.0, Dimensionless (Params.Axial_Acceleration_Maxes (A) / (mm / s**2))),
+                  Jerk_Maximum         =>
+                    Dimensionless'Max (0.0, Dimensionless (Params.Axial_Jerk_Maxes (A) / (mm / s**3))),
+                  Snap_Maximum         =>
+                    Dimensionless'Max (0.0, Dimensionless (Params.Axial_Snap_Maxes (A) / (mm / s**4))),
+                  Crackle_Maximum      =>
+                    Dimensionless'Max (0.0, Dimensionless (Params.Axial_Crackle_Maxes (A) / (mm / s**5))));
+               Values : constant Dimensionless_Array :=
+                 [Plain.X1,
+                  Plain.X2,
+                  Plain.X3,
+                  Plain.X4,
+                  Plain.X5,
+                  Plain.Acceleration_Maximum,
+                  Plain.Jerk_Maximum,
+                  Plain.Snap_Maximum,
+                  Plain.Crackle_Maximum];
             begin
+               --  Exactly the values which To_Scaled rejects, without decomposing any of them. The limits are
+               --  tested as given, since a maximum need not propagate a NaN.
+               if (for some Value of
+                     Dimensionless_Array'
+                       [Plain.X1,
+                        Plain.X2,
+                        Plain.X3,
+                        Plain.X4,
+                        Plain.X5,
+                        Dimensionless (Params.Axial_Acceleration_Maxes (A) / (mm / s**2)),
+                        Dimensionless (Params.Axial_Jerk_Maxes (A) / (mm / s**3)),
+                        Dimensionless (Params.Axial_Snap_Maxes (A) / (mm / s**4)),
+                        Dimensionless (Params.Axial_Crackle_Maxes (A) / (mm / s**5))] =>
+                     not (Value <= 0.0) and then not (Value <= Dimensionless'Last))
+               then
+                  raise Constraint_Error with "Nonfinite derivative-limit coefficient.";
+               end if;
+               Cache.Plain_Axes (A) := Plain;
                Cache.Dimensionless_Axes (A) :=
                  Time_Scaling
                  and then Dimensionless'Machine_Radix = 2
                  and then
-                   (for all Value of
-                      Scaled_Nonnegative_Array'
-                        [Coefficients.X1,
-                         Coefficients.X2,
-                         Coefficients.X3,
-                         Coefficients.X4,
-                         Coefficients.X5,
-                         Coefficients.Acceleration_Maximum,
-                         Coefficients.Jerk_Maximum,
-                         Coefficients.Snap_Maximum,
-                         Coefficients.Crackle_Maximum] =>
-                      Value.Fraction = 0.0 or else Value.Exponent in -63 .. 64);
+                   (for all Value of Values => Value = 0.0 or else (Value >= 2.0**(-64) and then Value < 2.0**64));
+               Cache.Plain_Limit_Axes (A) :=
+                 not Time_Scaling
+                 and then Dimensionless'Machine_Radix = 2
+                 and then
+                   (for all Value of Values => Value = 0.0 or else (Value >= 2.0**(-64) and then Value < 2.0**64));
+               Cache.Still_Axes (A) :=
+                 Plain.X1 = 0.0
+                 and then Plain.X2 = 0.0
+                 and then Plain.X3 = 0.0
+                 and then Plain.X4 = 0.0
+                 and then Plain.X5 = 0.0;
+               Cache.Tangent_Only_Axes (A) :=
+                 Plain.X2 = 0.0 and then Plain.X3 = 0.0 and then Plain.X4 = 0.0 and then Plain.X5 = 0.0;
+               Cache.Axes_Filled (A) := True;
             end;
          end if;
 
-         if Dimensionless_Inputs and then Cache.Dimensionless_Axes (A) then
+         if Cache.Still_Axes (A) then
+            --  Every budget of this axis has a zero fixed term and zero coefficients against a nonnegative limit,
+            --  so each fits at any scale and neither solve below would change anything.
+            null;
+         elsif Dimensionless_Inputs and then Cache.Dimensionless_Axes (A) and then Cache.Tangent_Only_Axes (A) then
             declare
                pragma Suppress (Overflow_Check);
-               X1           : constant Dimensionless := Dimensionless'Max (0.0, Bounds.Velocity (A));
-               X2           : constant Dimensionless := Dimensionless'Max (0.0, Bounds.Acceleration (A) / (1.0 / mm));
-               X3           : constant Dimensionless := Dimensionless'Max (0.0, Bounds.Jerk (A) / (1.0 / mm**2));
-               X4           : constant Dimensionless := Dimensionless'Max (0.0, Bounds.Snap (A) / (1.0 / mm**3));
-               X5           : constant Dimensionless := Dimensionless'Max (0.0, Bounds.Crackle (A) / (1.0 / mm**4));
+               Plain : Mixed_Derivative_Plain_Coefficients renames Cache.Plain_Axes (A);
+            begin
+               --  The general budgets below with their zero products written as the exact zeros they are.
+               Apply_Bounded_Time_Constraint (Plain.Acceleration_Maximum, 0.0, [Plain.X1 * Base_Acceleration_Raw]);
+               Apply_Bounded_Time_Constraint (Plain.Jerk_Maximum, 0.0, [0.0, Plain.X1 * Base_Jerk_Raw]);
+               Apply_Bounded_Time_Constraint (Plain.Snap_Maximum, 0.0, [0.0, 0.0, Plain.X1 * Base_Snap_Raw]);
+               Apply_Bounded_Time_Constraint
+                 (Plain.Crackle_Maximum, 0.0, [0.0, 0.0, 0.0, Plain.X1 * Base_Crackle_Raw]);
+            end;
+         elsif Dimensionless_Inputs and then Cache.Dimensionless_Axes (A) then
+            declare
+               pragma Suppress (Overflow_Check);
+               Plain        : Mixed_Derivative_Plain_Coefficients renames Cache.Plain_Axes (A);
+               X1           : constant Dimensionless := Plain.X1;
+               X2           : constant Dimensionless := Plain.X2;
+               X3           : constant Dimensionless := Plain.X3;
+               X4           : constant Dimensionless := Plain.X4;
+               X5           : constant Dimensionless := Plain.X5;
                Speed        : constant Dimensionless := Result.Max_Vel / (mm / s);
                Accel        : constant Dimensionless := Base_Acceleration_Raw;
                Jerk_Peak    : constant Dimensionless := Base_Jerk_Raw;
@@ -1091,29 +1431,124 @@ package body Prunt.Motion_Planner is
                Crackle_Peak : constant Dimensionless := Base_Crackle_Raw;
             begin
                --  Keep the same left-to-right multiplication and summation order as the scaled monomials.
+               Apply_Bounded_Time_Constraint (Plain.Acceleration_Maximum, X2 * Speed * Speed, [X1 * Accel]);
                Apply_Bounded_Time_Constraint
-                 (Dimensionless'Max (0.0, Params.Axial_Acceleration_Maxes (A) / (mm / s**2)),
-                  X2 * Speed * Speed,
-                  [X1 * Accel]);
+                 (Plain.Jerk_Maximum, X3 * Speed * Speed * Speed, [3.0 * X2 * Speed * Accel, X1 * Jerk_Peak]);
                Apply_Bounded_Time_Constraint
-                 (Dimensionless'Max (0.0, Params.Axial_Jerk_Maxes (A) / (mm / s**3)),
-                  X3 * Speed * Speed * Speed,
-                  [3.0 * X2 * Speed * Accel, X1 * Jerk_Peak]);
-               Apply_Bounded_Time_Constraint
-                 (Dimensionless'Max (0.0, Params.Axial_Snap_Maxes (A) / (mm / s**4)),
+                 (Plain.Snap_Maximum,
                   X4 * Speed * Speed * Speed * Speed,
                   [6.0 * X3 * Speed * Speed * Accel,
                    4.0 * X2 * Speed * Jerk_Peak + 3.0 * X2 * Accel * Accel,
                    X1 * Snap_Peak]);
                Apply_Bounded_Time_Constraint
-                 (Dimensionless'Max (0.0, Params.Axial_Crackle_Maxes (A) / (mm / s**5)),
+                 (Plain.Crackle_Maximum,
                   X5 * Speed * Speed * Speed * Speed * Speed,
                   [10.0 * X4 * Speed * Speed * Speed * Accel,
                    10.0 * X3 * Speed * Speed * Jerk_Peak + 15.0 * X3 * Speed * Accel * Accel,
                    5.0 * X2 * Speed * Snap_Peak + 10.0 * X2 * Accel * Jerk_Peak,
                    X1 * Crackle_Peak]);
             end;
+         elsif Plain_Limit_Inputs and then Cache.Plain_Limit_Axes (A) then
+            --  Every nonzero factor is in [2**-64, 2**64]. A budget term is a product of at most six of them and a
+            --  constant no greater than fifteen, and a budget sums at most four terms, so each nonzero fixed,
+            --  linear or quadratic coefficient is a normal number within [2**-384, 2**391]. A positive remainder of
+            --  a limit is at least 2**-116. The square of the linear coefficient and four times the product of the
+            --  quadratic one with the remainder are then normal and below 2**783, and every quotient taken is of
+            --  a smaller normal number by a larger one. Nothing can overflow or underflow, so the budgets are
+            --  evaluated in plain arithmetic, by the same operations in the same order as the scaled solve below.
+            declare
+               pragma Suppress (Overflow_Check);
+               Plain        : Mixed_Derivative_Plain_Coefficients renames Cache.Plain_Axes (A);
+               X1           : constant Dimensionless := Plain.X1;
+               X2           : constant Dimensionless := Plain.X2;
+               X3           : constant Dimensionless := Plain.X3;
+               X4           : constant Dimensionless := Plain.X4;
+               X5           : constant Dimensionless := Plain.X5;
+               Speed        : constant Dimensionless := Result.Max_Vel / (mm / s);
+               Accel        : constant Dimensionless := Base_Acceleration_Raw;
+               Jerk_Peak    : constant Dimensionless := Base_Jerk_Raw;
+               Snap_Peak    : constant Dimensionless := Base_Snap_Raw;
+               Crackle_Peak : constant Dimensionless := Base_Crackle_Raw;
+
+               function Ratio (Numerator, Denominator : Dimensionless) return Dimensionless
+               is (if Numerator = 0.0
+                   then 0.0
+                   elsif Denominator = 0.0 or else Numerator > Denominator
+                   then 1.0
+                   else Numerator / Denominator);
+               --  As Scaled_Ratio.
+
+               procedure Apply_Linear (Maximum, Fixed, Linear : Dimensionless);
+               procedure Apply_Quadratic (Maximum, Fixed, Linear, Quadratic : Dimensionless);
+               --  As Apply_Linear_Constraint and Apply_Quadratic_Constraint.
+
+               procedure Apply_Linear (Maximum, Fixed, Linear : Dimensionless) is
+               begin
+                  if Maximum < Fixed then
+                     Result.Valid := False;
+                  elsif Linear /= 0.0 then
+                     Limit_Scale := Dimensionless'Min (Limit_Scale, Ratio (Maximum - Fixed, Linear));
+                  end if;
+               end Apply_Linear;
+
+               procedure Apply_Quadratic (Maximum, Fixed, Linear, Quadratic : Dimensionless) is
+                  Remainder : constant Dimensionless := Maximum - Fixed;
+               begin
+                  if Maximum < Fixed then
+                     Result.Valid := False;
+                  elsif Remainder = 0.0 then
+                     if Linear /= 0.0 or else Quadratic /= 0.0 then
+                        Limit_Scale := Dimensionless'Min (Limit_Scale, 0.0);
+                     end if;
+                  elsif Linear + Quadratic <= Remainder then
+                     null;
+                  elsif Quadratic = 0.0 then
+                     Limit_Scale := Dimensionless'Min (Limit_Scale, Ratio (Remainder, Linear));
+                  else
+                     --  The cancellation-free conjugate root, as in Positive_Quadratic_Scale.
+                     Limit_Scale :=
+                       Dimensionless'Min
+                         (Limit_Scale,
+                          Ratio
+                            (2.0 * Remainder,
+                             Linear + Dimensionless_Math.Sqrt (Linear * Linear + 4.0 * (Quadratic * Remainder))));
+                  end if;
+               end Apply_Quadratic;
+            begin
+               Apply_Linear (Plain.Acceleration_Maximum, X2 * Speed * Speed, X1 * Accel);
+               Apply_Linear
+                 (Plain.Jerk_Maximum, X3 * Speed * Speed * Speed, 3.0 * X2 * Speed * Accel + X1 * Jerk_Peak);
+               Apply_Quadratic
+                 (Plain.Snap_Maximum,
+                  X4 * Speed * Speed * Speed * Speed,
+                  6.0 * X3 * Speed * Speed * Accel + 4.0 * X2 * Speed * Jerk_Peak + X1 * Snap_Peak,
+                  3.0 * X2 * Accel * Accel);
+               Apply_Quadratic
+                 (Plain.Crackle_Maximum,
+                  X5 * Speed * Speed * Speed * Speed * Speed,
+                  10.0 * X4 * Speed * Speed * Speed * Accel + 10.0 * X3 * Speed * Speed * Jerk_Peak
+                  + 5.0 * X2 * Speed * Snap_Peak
+                  + X1 * Crackle_Peak,
+                  15.0 * X3 * Speed * Accel * Accel + 10.0 * X2 * Accel * Jerk_Peak);
+            end;
          else
+            if not Cache.Axes_Decomposed (A) then
+               declare
+                  Plain : Mixed_Derivative_Plain_Coefficients renames Cache.Plain_Axes (A);
+               begin
+                  Cache.Axes (A) :=
+                    (X1                   => To_Scaled (Plain.X1),
+                     X2                   => To_Scaled (Plain.X2),
+                     X3                   => To_Scaled (Plain.X3),
+                     X4                   => To_Scaled (Plain.X4),
+                     X5                   => To_Scaled (Plain.X5),
+                     Acceleration_Maximum => To_Scaled (Plain.Acceleration_Maximum),
+                     Jerk_Maximum         => To_Scaled (Plain.Jerk_Maximum),
+                     Snap_Maximum         => To_Scaled (Plain.Snap_Maximum),
+                     Crackle_Maximum      => To_Scaled (Plain.Crackle_Maximum));
+                  Cache.Axes_Decomposed (A) := True;
+               end;
+            end if;
             if not Scaled_Inputs_Filled then
                --  Decompose the changing inputs only if an axis needs the full exponent range.
                Scaled_Acceleration := To_Scaled (Base_Acceleration_Raw);
@@ -1214,7 +1649,19 @@ package body Prunt.Motion_Planner is
       Safety       : Dimensionless := 0.999;
       Scalar_Maxes : Scalar_Derivative_Limits := (others => <>)) return Mixed_Derivative_Limit_Result
    is
-      Cache  : Mixed_Derivative_Cache;
+      Cache : Mixed_Derivative_Cache;
+   begin
+      return Mixed_Derivative_Limits (Params, Bounds, Max_Vel, Safety, Scalar_Maxes, Cache);
+   end Mixed_Derivative_Limits;
+
+   function Mixed_Derivative_Limits
+     (Params       : Kinematic_Parameters;
+      Bounds       : Unit_Speed_Axial_Derivative_Bounds;
+      Max_Vel      : Velocity;
+      Safety       : Dimensionless;
+      Scalar_Maxes : Scalar_Derivative_Limits;
+      Cache        : in out Mixed_Derivative_Cache) return Mixed_Derivative_Limit_Result
+   is
       Result : Mixed_Derivative_Limit_Result;
       Scale  : Dimensionless;
    begin
@@ -1247,1452 +1694,21 @@ package body Prunt.Motion_Planner is
       return (if Result.Valid then Scale else 0.0);
    end Mixed_Derivative_Time_Scale;
 
-   function Fast_Distance_At_Max_Time
-     (Profile : Feedrate_Profile_Times; Max_Crackle : Crackle; Start_Vel : Velocity) return Length
+   function Largest_Nonpositive
+     (Lower, Upper                   : Dimensionless;
+      Lower_Residual, Upper_Residual : Dimensionless;
+      Relative_Tolerance             : Dimensionless := 0.0;
+      Guess                          : Dimensionless := -1.0;
+      Use_Model                      : Boolean := True) return Dimensionless
    is
-      T1 : constant Time := Profile (1);
-      T2 : constant Time := Profile (2);
-      T3 : constant Time := Profile (3);
-      T4 : constant Time := Profile (4);
-      Cm : constant Crackle := Max_Crackle;
-      Vs : constant Velocity := Start_Vel;
+      pragma Assertion_Policy (Ignore);
+      --  The search's contract, assertions and ghost code are only for its proof. Its postcondition and loop
+      --  invariants speak of ghost functions, which are never compiled, and its precondition bounds residuals more
+      --  tightly than the planner's are.
+
+      function Search is new Trajectory.Searches.Largest_Nonpositive (Residual);
    begin
-      return
-        (Vs + Cm * T1 * (T1 + T2) * (2.0 * T1 + T2 + T3) * (4.0 * T1 + 2.0 * T2 + T3 + T4) / 2.0)
-        * (8.0 * T1 + 4.0 * T2 + 2.0 * T3 + T4);
-      --  Symbolically equivalent to: return Distance_At_Time (Profile, Total_Time(Profile), Max_Crackle, Start_Vel);
-   end Fast_Distance_At_Max_Time;
-
-   function Fast_Velocity_At_Max_Time
-     (Profile : Feedrate_Profile_Times; Max_Crackle : Crackle; Start_Vel : Velocity) return Velocity
-   is
-      T1 : constant Time := Profile (1);
-      T2 : constant Time := Profile (2);
-      T3 : constant Time := Profile (3);
-      T4 : constant Time := Profile (4);
-      Cm : constant Crackle := Max_Crackle;
-      Vs : constant Velocity := Start_Vel;
-   begin
-      return Vs + Cm * T1 * (T1 + T2) * (2.0 * T1 + T2 + T3) * (4.0 * T1 + 2.0 * T2 + T3 + T4);
-      --  Symbolically equivalent to: return Velocity_At_Time (Profile, Total_Time(Profile), Max_Crackle, Start_Vel);
-   end Fast_Velocity_At_Max_Time;
-
-   function Total_Time (Times : Feedrate_Profile_Times) return Time is
-   begin
-      return 8.0 * Times (1) + 4.0 * Times (2) + 2.0 * Times (3) + Times (4);
-   end Total_Time;
-
-   function Total_Time (Profile : Feedrate_Profile) return Time is
-   begin
-      return Total_Time (Profile.Accel) + Profile.Coast + Total_Time (Profile.Decel);
-   end Total_Time;
-
-   function Crackle_At_Time (Profile : Feedrate_Profile_Times; T : Time; Max_Crackle : Crackle) return Crackle is
-      T1 : constant Time := Profile (1);
-      T2 : constant Time := Profile (2);
-      T3 : constant Time := Profile (3);
-      T4 : constant Time := Profile (4);
-      Cm : constant Crackle := Max_Crackle;
-   begin
-      pragma Assert (T <= Total_Time (Profile));
-      pragma Assert (T >= 0.0 * s);
-
-      if T < T1 then
-         return Cm;
-      elsif T < T1 + T2 then
-         return 0.0 * mm / s**5;
-      elsif T < 2.0 * T1 + T2 then
-         return -Cm;
-      elsif T < 2.0 * T1 + T2 + T3 then
-         return 0.0 * mm / s**5;
-      elsif T < 3.0 * T1 + T2 + T3 then
-         return -Cm;
-      elsif T < 3.0 * T1 + 2.0 * T2 + T3 then
-         return 0.0 * mm / s**5;
-      elsif T < 4.0 * T1 + 2.0 * T2 + T3 then
-         return Cm;
-      elsif T < 4.0 * T1 + 2.0 * T2 + T3 + T4 then
-         return 0.0 * mm / s**5;
-      elsif T < 5.0 * T1 + 2.0 * T2 + T3 + T4 then
-         return -Cm;
-      elsif T < 5.0 * T1 + 3.0 * T2 + T3 + T4 then
-         return 0.0 * mm / s**5;
-      elsif T < 6.0 * T1 + 3.0 * T2 + T3 + T4 then
-         return Cm;
-      elsif T < 6.0 * T1 + 3.0 * T2 + 2.0 * T3 + T4 then
-         return 0.0 * mm / s**5;
-      elsif T < 7.0 * T1 + 3.0 * T2 + 2.0 * T3 + T4 then
-         return Cm;
-      elsif T < 7.0 * T1 + 4.0 * T2 + 2.0 * T3 + T4 then
-         return 0.0 * mm / s**5;
-      else
-         return -Cm;
-      end if;
-   end Crackle_At_Time;
-
-   function Snap_At_Time (Profile : Feedrate_Profile_Times; T : Time; Max_Crackle : Crackle) return Snap is
-      T1 : constant Time := Profile (1);
-      T2 : constant Time := Profile (2);
-      T3 : constant Time := Profile (3);
-      T4 : constant Time := Profile (4);
-      Cm : constant Crackle := Max_Crackle;
-
-      function Snap_At_Stage (DT : Time; Stage : Feedrate_Profile_Stage_Index) return Snap;
-      --  Return snap at offset DT within a feedrate profile stage.
-
-      function Snap_At_Stage (DT : Time; Stage : Feedrate_Profile_Stage_Index) return Snap is
-      begin
-         case Stage is
-            when 1  =>
-               return Cm * DT;
-
-            when 2  =>
-               return Snap_At_Stage (T1, 1);
-
-            when 3  =>
-               return Snap_At_Stage (T2, 2) - Cm * DT;
-
-            when 4  =>
-               return Snap_At_Stage (T1, 3);
-
-            when 5  =>
-               return Snap_At_Stage (T3, 4) - Cm * DT;
-
-            when 6  =>
-               return Snap_At_Stage (T1, 5);
-
-            when 7  =>
-               return Snap_At_Stage (T2, 6) + Cm * DT;
-
-            when 8  =>
-               return Snap_At_Stage (T1, 7);
-
-            when 9  =>
-               return Snap_At_Stage (T4, 8) - Cm * DT;
-
-            when 10 =>
-               return Snap_At_Stage (T1, 9);
-
-            when 11 =>
-               return Snap_At_Stage (T2, 10) + Cm * DT;
-
-            when 12 =>
-               return Snap_At_Stage (T1, 11);
-
-            when 13 =>
-               return Snap_At_Stage (T3, 12) + Cm * DT;
-
-            when 14 =>
-               return Snap_At_Stage (T1, 13);
-
-            when 15 =>
-               return Snap_At_Stage (T2, 14) - Cm * DT;
-         end case;
-      end Snap_At_Stage;
-
-   begin
-      pragma Assert (T <= Total_Time (Profile));
-
-      if T < T1 then
-         return Snap_At_Stage (T, 1);
-      elsif T < T1 + T2 then
-         return Snap_At_Stage (T - (T1), 2);
-      elsif T < 2.0 * T1 + T2 then
-         return Snap_At_Stage (T - (T1 + T2), 3);
-      elsif T < 2.0 * T1 + T2 + T3 then
-         return Snap_At_Stage (T - (2.0 * T1 + T2), 4);
-      elsif T < 3.0 * T1 + T2 + T3 then
-         return Snap_At_Stage (T - (2.0 * T1 + T2 + T3), 5);
-      elsif T < 3.0 * T1 + 2.0 * T2 + T3 then
-         return Snap_At_Stage (T - (3.0 * T1 + T2 + T3), 6);
-      elsif T < 4.0 * T1 + 2.0 * T2 + T3 then
-         return Snap_At_Stage (T - (3.0 * T1 + 2.0 * T2 + T3), 7);
-      elsif T < 4.0 * T1 + 2.0 * T2 + T3 + T4 then
-         return Snap_At_Stage (T - (4.0 * T1 + 2.0 * T2 + T3), 8);
-      elsif T < 5.0 * T1 + 2.0 * T2 + T3 + T4 then
-         return Snap_At_Stage (T - (4.0 * T1 + 2.0 * T2 + T3 + T4), 9);
-      elsif T < 5.0 * T1 + 3.0 * T2 + T3 + T4 then
-         return Snap_At_Stage (T - (5.0 * T1 + 2.0 * T2 + T3 + T4), 10);
-      elsif T < 6.0 * T1 + 3.0 * T2 + T3 + T4 then
-         return Snap_At_Stage (T - (5.0 * T1 + 3.0 * T2 + T3 + T4), 11);
-      elsif T < 6.0 * T1 + 3.0 * T2 + 2.0 * T3 + T4 then
-         return Snap_At_Stage (T - (6.0 * T1 + 3.0 * T2 + T3 + T4), 12);
-      elsif T < 7.0 * T1 + 3.0 * T2 + 2.0 * T3 + T4 then
-         return Snap_At_Stage (T - (6.0 * T1 + 3.0 * T2 + 2.0 * T3 + T4), 13);
-      elsif T < 7.0 * T1 + 4.0 * T2 + 2.0 * T3 + T4 then
-         return Snap_At_Stage (T - (7.0 * T1 + 3.0 * T2 + 2.0 * T3 + T4), 14);
-      else
-         return Snap_At_Stage (T - (7.0 * T1 + 4.0 * T2 + 2.0 * T3 + T4), 15);
-      end if;
-   end Snap_At_Time;
-
-   function Jerk_At_Time (Profile : Feedrate_Profile_Times; T : Time; Max_Crackle : Crackle) return Jerk is
-      T1 : constant Time := Profile (1);
-      T2 : constant Time := Profile (2);
-      T3 : constant Time := Profile (3);
-      T4 : constant Time := Profile (4);
-      Cm : constant Crackle := Max_Crackle;
-
-      function Jerk_At_Stage (DT : Time; Stage : Feedrate_Profile_Stage_Index) return Jerk;
-      --  Return jerk at offset DT within a feedrate profile stage.
-
-      function Jerk_At_Stage (DT : Time; Stage : Feedrate_Profile_Stage_Index) return Jerk is
-      begin
-         case Stage is
-            when 1  =>
-               return Cm * DT**2 / 2.0;
-
-            when 2  =>
-               return Jerk_At_Stage (T1, 1) + Cm * DT * T1;
-
-            when 3  =>
-               return Jerk_At_Stage (T2, 2) + Cm * DT * (-DT + 2.0 * T1) / 2.0;
-
-            when 4  =>
-               return Jerk_At_Stage (T1, 3);
-
-            when 5  =>
-               return Jerk_At_Stage (T3, 4) - Cm * DT**2 / 2.0;
-
-            when 6  =>
-               return Jerk_At_Stage (T1, 5) - Cm * DT * T1;
-
-            when 7  =>
-               return Jerk_At_Stage (T2, 6) + Cm * DT * (DT - 2.0 * T1) / 2.0;
-
-            when 8  =>
-               return Jerk_At_Stage (T1, 7);
-
-            when 9  =>
-               return Jerk_At_Stage (T4, 8) - Cm * DT**2 / 2.0;
-
-            when 10 =>
-               return Jerk_At_Stage (T1, 9) - Cm * DT * T1;
-
-            when 11 =>
-               return Jerk_At_Stage (T2, 10) + Cm * DT * (DT - 2.0 * T1) / 2.0;
-
-            when 12 =>
-               return Jerk_At_Stage (T1, 11);
-
-            when 13 =>
-               return Jerk_At_Stage (T3, 12) + Cm * DT**2 / 2.0;
-
-            when 14 =>
-               return Jerk_At_Stage (T1, 13) + Cm * DT * T1;
-
-            when 15 =>
-               return Jerk_At_Stage (T2, 14) + Cm * DT * (-DT + 2.0 * T1) / 2.0;
-         end case;
-      end Jerk_At_Stage;
-
-   begin
-      pragma Assert (T <= Total_Time (Profile));
-      pragma Assert (T >= 0.0 * s);
-
-      if T < T1 then
-         return Jerk_At_Stage (T, 1);
-      elsif T < T1 + T2 then
-         return Jerk_At_Stage (T - (T1), 2);
-      elsif T < 2.0 * T1 + T2 then
-         return Jerk_At_Stage (T - (T1 + T2), 3);
-      elsif T < 2.0 * T1 + T2 + T3 then
-         return Jerk_At_Stage (T - (2.0 * T1 + T2), 4);
-      elsif T < 3.0 * T1 + T2 + T3 then
-         return Jerk_At_Stage (T - (2.0 * T1 + T2 + T3), 5);
-      elsif T < 3.0 * T1 + 2.0 * T2 + T3 then
-         return Jerk_At_Stage (T - (3.0 * T1 + T2 + T3), 6);
-      elsif T < 4.0 * T1 + 2.0 * T2 + T3 then
-         return Jerk_At_Stage (T - (3.0 * T1 + 2.0 * T2 + T3), 7);
-      elsif T < 4.0 * T1 + 2.0 * T2 + T3 + T4 then
-         return Jerk_At_Stage (T - (4.0 * T1 + 2.0 * T2 + T3), 8);
-      elsif T < 5.0 * T1 + 2.0 * T2 + T3 + T4 then
-         return Jerk_At_Stage (T - (4.0 * T1 + 2.0 * T2 + T3 + T4), 9);
-      elsif T < 5.0 * T1 + 3.0 * T2 + T3 + T4 then
-         return Jerk_At_Stage (T - (5.0 * T1 + 2.0 * T2 + T3 + T4), 10);
-      elsif T < 6.0 * T1 + 3.0 * T2 + T3 + T4 then
-         return Jerk_At_Stage (T - (5.0 * T1 + 3.0 * T2 + T3 + T4), 11);
-      elsif T < 6.0 * T1 + 3.0 * T2 + 2.0 * T3 + T4 then
-         return Jerk_At_Stage (T - (6.0 * T1 + 3.0 * T2 + T3 + T4), 12);
-      elsif T < 7.0 * T1 + 3.0 * T2 + 2.0 * T3 + T4 then
-         return Jerk_At_Stage (T - (6.0 * T1 + 3.0 * T2 + 2.0 * T3 + T4), 13);
-      elsif T < 7.0 * T1 + 4.0 * T2 + 2.0 * T3 + T4 then
-         return Jerk_At_Stage (T - (7.0 * T1 + 3.0 * T2 + 2.0 * T3 + T4), 14);
-      else
-         return Jerk_At_Stage (T - (7.0 * T1 + 4.0 * T2 + 2.0 * T3 + T4), 15);
-      end if;
-   end Jerk_At_Time;
-
-   function Acceleration_At_Time
-     (Profile : Feedrate_Profile_Times; T : Time; Max_Crackle : Crackle) return Acceleration
-   is
-      T1 : constant Time := Profile (1);
-      T2 : constant Time := Profile (2);
-      T3 : constant Time := Profile (3);
-      T4 : constant Time := Profile (4);
-      Cm : constant Crackle := Max_Crackle;
-
-      function Acceleration_At_Stage (DT : Time; Stage : Feedrate_Profile_Stage_Index) return Acceleration;
-      --  Return acceleration at offset DT within a feedrate profile stage.
-
-      function Acceleration_At_Stage (DT : Time; Stage : Feedrate_Profile_Stage_Index) return Acceleration is
-      begin
-         case Stage is
-            when 1  =>
-               return Cm * DT**3 / 6.0;
-
-            when 2  =>
-               return Acceleration_At_Stage (T1, 1) + Cm * DT * T1 * (DT + T1) / 2.0;
-
-            when 3  =>
-               return
-                 Acceleration_At_Stage (T2, 2) + Cm * DT * (-DT**2 + 3.0 * DT * T1 + 3.0 * T1 * (T1 + 2.0 * T2)) / 6.0;
-
-            when 4  =>
-               return Acceleration_At_Stage (T1, 3) + Cm * DT * T1 * (T1 + T2);
-
-            when 5  =>
-               return Acceleration_At_Stage (T3, 4) + Cm * DT * (-DT**2 + 6.0 * T1 * (T1 + T2)) / 6.0;
-
-            when 6  =>
-               return Acceleration_At_Stage (T1, 5) + Cm * DT * T1 * (-DT + T1 + 2.0 * T2) / 2.0;
-
-            when 7  =>
-               return Acceleration_At_Stage (T2, 6) + Cm * DT * (DT**2 - 3.0 * DT * T1 + 3.0 * T1**2) / 6.0;
-
-            when 8  =>
-               return Acceleration_At_Stage (T1, 7);
-
-            when 9  =>
-               return Acceleration_At_Stage (T4, 8) - Cm * DT**3 / 6.0;
-
-            when 10 =>
-               return Acceleration_At_Stage (T1, 9) + Cm * DT * T1 * (-DT - T1) / 2.0;
-
-            when 11 =>
-               return
-                 Acceleration_At_Stage (T2, 10) + Cm * DT * (DT**2 - 3.0 * DT * T1 - 3.0 * T1 * (T1 + 2.0 * T2)) / 6.0;
-
-            when 12 =>
-               return Acceleration_At_Stage (T1, 11) - Cm * DT * T1 * (T1 + T2);
-
-            when 13 =>
-               return Acceleration_At_Stage (T3, 12) + Cm * DT * (DT**2 - 6.0 * T1 * (T1 + T2)) / 6.0;
-
-            when 14 =>
-               return Acceleration_At_Stage (T1, 13) + Cm * DT * T1 * (DT - T1 - 2.0 * T2) / 2.0;
-
-            when 15 =>
-               return Acceleration_At_Stage (T2, 14) + Cm * DT * (-DT**2 + 3.0 * DT * T1 - 3.0 * T1**2) / 6.0;
-         end case;
-      end Acceleration_At_Stage;
-
-   begin
-      pragma Assert (T <= Total_Time (Profile));
-      pragma Assert (T >= 0.0 * s);
-
-      if T < T1 then
-         return Acceleration_At_Stage (T, 1);
-      elsif T < T1 + T2 then
-         return Acceleration_At_Stage (T - (T1), 2);
-      elsif T < 2.0 * T1 + T2 then
-         return Acceleration_At_Stage (T - (T1 + T2), 3);
-      elsif T < 2.0 * T1 + T2 + T3 then
-         return Acceleration_At_Stage (T - (2.0 * T1 + T2), 4);
-      elsif T < 3.0 * T1 + T2 + T3 then
-         return Acceleration_At_Stage (T - (2.0 * T1 + T2 + T3), 5);
-      elsif T < 3.0 * T1 + 2.0 * T2 + T3 then
-         return Acceleration_At_Stage (T - (3.0 * T1 + T2 + T3), 6);
-      elsif T < 4.0 * T1 + 2.0 * T2 + T3 then
-         return Acceleration_At_Stage (T - (3.0 * T1 + 2.0 * T2 + T3), 7);
-      elsif T < 4.0 * T1 + 2.0 * T2 + T3 + T4 then
-         return Acceleration_At_Stage (T - (4.0 * T1 + 2.0 * T2 + T3), 8);
-      elsif T < 5.0 * T1 + 2.0 * T2 + T3 + T4 then
-         return Acceleration_At_Stage (T - (4.0 * T1 + 2.0 * T2 + T3 + T4), 9);
-      elsif T < 5.0 * T1 + 3.0 * T2 + T3 + T4 then
-         return Acceleration_At_Stage (T - (5.0 * T1 + 2.0 * T2 + T3 + T4), 10);
-      elsif T < 6.0 * T1 + 3.0 * T2 + T3 + T4 then
-         return Acceleration_At_Stage (T - (5.0 * T1 + 3.0 * T2 + T3 + T4), 11);
-      elsif T < 6.0 * T1 + 3.0 * T2 + 2.0 * T3 + T4 then
-         return Acceleration_At_Stage (T - (6.0 * T1 + 3.0 * T2 + T3 + T4), 12);
-      elsif T < 7.0 * T1 + 3.0 * T2 + 2.0 * T3 + T4 then
-         return Acceleration_At_Stage (T - (6.0 * T1 + 3.0 * T2 + 2.0 * T3 + T4), 13);
-      elsif T < 7.0 * T1 + 4.0 * T2 + 2.0 * T3 + T4 then
-         return Acceleration_At_Stage (T - (7.0 * T1 + 3.0 * T2 + 2.0 * T3 + T4), 14);
-      else
-         return Acceleration_At_Stage (T - (7.0 * T1 + 4.0 * T2 + 2.0 * T3 + T4), 15);
-      end if;
-   end Acceleration_At_Time;
-
-   function Velocity_At_Time
-     (Profile : Feedrate_Profile_Times; T : Time; Max_Crackle : Crackle; Start_Vel : Velocity) return Velocity
-   is
-      T1 : constant Time := Profile (1);
-      T2 : constant Time := Profile (2);
-      T3 : constant Time := Profile (3);
-      T4 : constant Time := Profile (4);
-      Cm : constant Crackle := Max_Crackle;
-
-      function Velocity_At_Stage (DT : Time; Stage : Feedrate_Profile_Stage_Index) return Velocity;
-      --  Return velocity at offset DT within a feedrate profile stage.
-
-      function Velocity_At_Stage (DT : Time; Stage : Feedrate_Profile_Stage_Index) return Velocity is
-      begin
-         case Stage is
-            when 1  =>
-               return Start_Vel + Cm * DT**4 / 24.0;
-
-            when 2  =>
-               return Velocity_At_Stage (T1, 1) + Cm * DT * T1 * (2.0 * DT**2 + 3.0 * DT * T1 + 2.0 * T1**2) / 12.0;
-
-            when 3  =>
-               return
-                 Velocity_At_Stage (T2, 2)
-                 + Cm
-                   * DT
-                   * (-DT**3 + 4.0 * DT**2 * T1 + 6.0 * DT * T1 * (T1 + 2.0 * T2)
-                      + 4.0 * T1 * (T1**2 + 3.0 * T1 * T2 + 3.0 * T2**2))
-                   / 24.0;
-
-            when 4  =>
-               return
-                 Velocity_At_Stage (T1, 3)
-                 + Cm * DT * T1 * (DT * (T1 + T2) + 2.0 * T1**2 + 3.0 * T1 * T2 + T2**2) / 2.0;
-
-            when 5  =>
-               return
-                 Velocity_At_Stage (T3, 4)
-                 + Cm
-                   * DT
-                   * (-DT**3 + 12.0 * DT * T1 * (T1 + T2)
-                      + 12.0 * T1 * (2.0 * T1**2 + 3.0 * T1 * T2 + 2.0 * T1 * T3 + T2**2 + 2.0 * T2 * T3))
-                   / 24.0;
-
-            when 6  =>
-               return
-                 Velocity_At_Stage (T1, 5)
-                 + Cm
-                   * DT
-                   * T1
-                   * (-2.0 * DT**2 + 3.0 * DT * (T1 + 2.0 * T2) + 22.0 * T1**2 + 30.0 * T1 * T2 + 12.0 * T1 * T3
-                      + 6.0 * T2**2
-                      + 12.0 * T2 * T3)
-                   / 12.0;
-
-            when 7  =>
-               return
-                 Velocity_At_Stage (T2, 6)
-                 + Cm
-                   * DT
-                   * (DT**3 - 4.0 * DT**2 * T1 + 6.0 * DT * T1**2
-                      + 4.0 * T1 * (11.0 * T1**2 + 18.0 * T1 * T2 + 6.0 * T1 * T3 + 6.0 * T2**2 + 6.0 * T2 * T3))
-                   / 24.0;
-
-            when 8  =>
-               return
-                 Velocity_At_Stage (T1, 7) + Cm * DT * T1 * (2.0 * T1**2 + 3.0 * T1 * T2 + T1 * T3 + T2**2 + T2 * T3);
-
-            when 9  =>
-               return
-                 Velocity_At_Stage (T4, 8)
-                 + Cm * DT * (-DT**3 + 24.0 * T1 * (2.0 * T1**2 + 3.0 * T1 * T2 + T1 * T3 + T2**2 + T2 * T3)) / 24.0;
-
-            when 10 =>
-               return
-                 Velocity_At_Stage (T1, 9)
-                 + Cm
-                   * DT
-                   * T1
-                   * (-2.0 * DT**2 - 3.0 * DT * T1 + 22.0 * T1**2 + 36.0 * T1 * T2 + 12.0 * T1 * T3 + 12.0 * T2**2
-                      + 12.0 * T2 * T3)
-                   / 12.0;
-
-            when 11 =>
-               return
-                 Velocity_At_Stage (T2, 10)
-                 + Cm
-                   * DT
-                   * (DT**3 - 4.0 * DT**2 * T1 - 6.0 * DT * T1 * (T1 + 2.0 * T2)
-                      + 4.0 * T1 * (11.0 * T1**2 + 15.0 * T1 * T2 + 6.0 * T1 * T3 + 3.0 * T2**2 + 6.0 * T2 * T3))
-                   / 24.0;
-
-            when 12 =>
-               return
-                 Velocity_At_Stage (T1, 11)
-                 + Cm
-                   * DT
-                   * T1
-                   * (-DT * (T1 + T2) + 2.0 * T1**2 + 3.0 * T1 * T2 + 2.0 * T1 * T3 + T2**2 + 2.0 * T2 * T3)
-                   / 2.0;
-
-            when 13 =>
-               return
-                 Velocity_At_Stage (T3, 12)
-                 + Cm
-                   * DT
-                   * (DT**3 - 12.0 * DT * T1 * (T1 + T2) + 12.0 * T1 * (2.0 * T1**2 + 3.0 * T1 * T2 + T2**2))
-                   / 24.0;
-
-            when 14 =>
-               return
-                 Velocity_At_Stage (T1, 13)
-                 + Cm
-                   * DT
-                   * T1
-                   * (2.0 * DT**2 - 3.0 * DT * (T1 + 2.0 * T2) + 2.0 * T1**2 + 6.0 * T1 * T2 + 6.0 * T2**2)
-                   / 12.0;
-
-            when 15 =>
-               return
-                 Velocity_At_Stage (T2, 14)
-                 + Cm * DT * (-DT**3 + 4.0 * DT**2 * T1 - 6.0 * DT * T1**2 + 4.0 * T1**3) / 24.0;
-         end case;
-      end Velocity_At_Stage;
-
-   begin
-      pragma Assert (T <= Total_Time (Profile));
-      pragma Assert (T >= 0.0 * s);
-
-      if T < T1 then
-         return Velocity_At_Stage (T, 1);
-      elsif T < T1 + T2 then
-         return Velocity_At_Stage (T - (T1), 2);
-      elsif T < 2.0 * T1 + T2 then
-         return Velocity_At_Stage (T - (T1 + T2), 3);
-      elsif T < 2.0 * T1 + T2 + T3 then
-         return Velocity_At_Stage (T - (2.0 * T1 + T2), 4);
-      elsif T < 3.0 * T1 + T2 + T3 then
-         return Velocity_At_Stage (T - (2.0 * T1 + T2 + T3), 5);
-      elsif T < 3.0 * T1 + 2.0 * T2 + T3 then
-         return Velocity_At_Stage (T - (3.0 * T1 + T2 + T3), 6);
-      elsif T < 4.0 * T1 + 2.0 * T2 + T3 then
-         return Velocity_At_Stage (T - (3.0 * T1 + 2.0 * T2 + T3), 7);
-      elsif T < 4.0 * T1 + 2.0 * T2 + T3 + T4 then
-         return Velocity_At_Stage (T - (4.0 * T1 + 2.0 * T2 + T3), 8);
-      elsif T < 5.0 * T1 + 2.0 * T2 + T3 + T4 then
-         return Velocity_At_Stage (T - (4.0 * T1 + 2.0 * T2 + T3 + T4), 9);
-      elsif T < 5.0 * T1 + 3.0 * T2 + T3 + T4 then
-         return Velocity_At_Stage (T - (5.0 * T1 + 2.0 * T2 + T3 + T4), 10);
-      elsif T < 6.0 * T1 + 3.0 * T2 + T3 + T4 then
-         return Velocity_At_Stage (T - (5.0 * T1 + 3.0 * T2 + T3 + T4), 11);
-      elsif T < 6.0 * T1 + 3.0 * T2 + 2.0 * T3 + T4 then
-         return Velocity_At_Stage (T - (6.0 * T1 + 3.0 * T2 + T3 + T4), 12);
-      elsif T < 7.0 * T1 + 3.0 * T2 + 2.0 * T3 + T4 then
-         return Velocity_At_Stage (T - (6.0 * T1 + 3.0 * T2 + 2.0 * T3 + T4), 13);
-      elsif T < 7.0 * T1 + 4.0 * T2 + 2.0 * T3 + T4 then
-         return Velocity_At_Stage (T - (7.0 * T1 + 3.0 * T2 + 2.0 * T3 + T4), 14);
-      else
-         return Velocity_At_Stage (T - (7.0 * T1 + 4.0 * T2 + 2.0 * T3 + T4), 15);
-      end if;
-   end Velocity_At_Time;
-
-   function Distance_At_Time
-     (Profile : Feedrate_Profile_Times; T : Time; Max_Crackle : Crackle; Start_Vel : Velocity) return Length
-   is
-      T1 : constant Time := Profile (1);
-      T2 : constant Time := Profile (2);
-      T3 : constant Time := Profile (3);
-      T4 : constant Time := Profile (4);
-      Cm : constant Crackle := Max_Crackle;
-
-      type Profile_State is record
-         Sn   : Snap;
-         Jr   : Jerk;
-         Acc  : Acceleration;
-         Vel  : Velocity;
-         Dist : Length;
-      end record;
-
-      Zero_State : constant Profile_State :=
-        (Sn => 0.0 * mm / s**4, Jr => 0.0 * mm / s**3, Acc => 0.0 * mm / s**2, Vel => 0.0 * mm / s, Dist => 0.0 * mm);
-
-      function Local_Distance (State : Profile_State; DT : Time; Stage_Crackle : Crackle) return Length;
-      --  Return the distance contribution beyond Start_Vel * T from State after DT.
-
-      function Local_Velocity (State : Profile_State; DT : Time; Stage_Crackle : Crackle) return Velocity;
-      --  Return the velocity contribution from State after DT.
-
-      procedure Advance (State : in out Profile_State; DT : Time; Stage_Crackle : Crackle);
-      --  Advance State through a complete stage of duration DT and constant crackle Stage_Crackle.
-
-      function Stage_Crackle_For (Stage : Feedrate_Profile_Stage_Index) return Crackle;
-      --  Return the constant crackle for Stage.
-
-      function Checkpoint_4 return Profile_State;
-      --  Return the state at the start of stage 4.  This avoids cancellation from stages 1..3.
-
-      function Checkpoint_8 return Profile_State;
-      --  Return the state at the start of stage 8.  This avoids cancellation from stages 1..7.
-
-      function Checkpoint_12 return Profile_State;
-      --  Return the state at the start of stage 12.  This avoids cancellation from stages 8..11.
-
-      function Local_Distance (State : Profile_State; DT : Time; Stage_Crackle : Crackle) return Length is
-      begin
-         return
-           DT
-           * (State.Vel
-              + DT * (State.Acc / 2.0 + DT * (State.Jr / 6.0 + DT * (State.Sn / 24.0 + DT * Stage_Crackle / 120.0))));
-      end Local_Distance;
-
-      function Local_Velocity (State : Profile_State; DT : Time; Stage_Crackle : Crackle) return Velocity is
-      begin
-         return DT * (State.Acc + DT * (State.Jr / 2.0 + DT * (State.Sn / 6.0 + DT * Stage_Crackle / 24.0)));
-      end Local_Velocity;
-
-      procedure Advance (State : in out Profile_State; DT : Time; Stage_Crackle : Crackle) is
-         Old : constant Profile_State := State;
-      begin
-         State.Dist := Old.Dist + Local_Distance (Old, DT, Stage_Crackle);
-         State.Vel := Old.Vel + Local_Velocity (Old, DT, Stage_Crackle);
-         State.Acc := Old.Acc + DT * (Old.Jr + DT * (Old.Sn / 2.0 + DT * Stage_Crackle / 6.0));
-         State.Jr := Old.Jr + DT * (Old.Sn + DT * Stage_Crackle / 2.0);
-         State.Sn := Old.Sn + DT * Stage_Crackle;
-      end Advance;
-
-      function Stage_Crackle_For (Stage : Feedrate_Profile_Stage_Index) return Crackle is
-      begin
-         case Stage is
-            when 1 | 7 | 11 | 13 =>
-               return Cm;
-
-            when 3 | 5 | 9 | 15  =>
-               return -Cm;
-
-            when others          =>
-               return 0.0 * mm / s**5;
-         end case;
-      end Stage_Crackle_For;
-
-      function Checkpoint_4 return Profile_State is
-      begin
-         return
-           (Sn   => 0.0 * mm / s**4,
-            Jr   => Cm * T1 * (T1 + T2),
-            Acc  => Cm * T1 * (T1 + T2) * (2.0 * T1 + T2) / 2.0,
-            Vel  => Cm * T1 * (T1 + T2) * (7.0 * T1**2 + 7.0 * T1 * T2 + 2.0 * T2**2) / 12.0,
-            Dist => Cm * T1 * (T1 + T2) * (2.0 * T1 + T2) * (3.0 * T1**2 + 3.0 * T1 * T2 + T2**2) / 24.0);
-      end Checkpoint_4;
-
-      function Checkpoint_8 return Profile_State is
-      begin
-         return
-           (Sn   => 0.0 * mm / s**4,
-            Jr   => 0.0 * mm / s**3,
-            Acc  => Cm * T1 * (T1 + T2) * (2.0 * T1 + T2 + T3),
-            Vel  => Cm * T1 * (T1 + T2) * (2.0 * T1 + T2 + T3) * (4.0 * T1 + 2.0 * T2 + T3) / 2.0,
-            Dist =>
-              Cm
-              * T1
-              * (T1 + T2)
-              * (2.0 * T1 + T2 + T3)
-              * (27.0 * T1**2 + 27.0 * T1 * T2 + 14.0 * T1 * T3 + 7.0 * T2**2 + 7.0 * T2 * T3 + 2.0 * T3**2)
-              / 12.0);
-      end Checkpoint_8;
-
-      function Checkpoint_12 return Profile_State is
-      begin
-         return
-           (Sn   => 0.0 * mm / s**4,
-            Jr   => -Cm * T1 * (T1 + T2),
-            Acc  => Cm * T1 * (T1 + T2) * (2.0 * T1 + T2 + 2.0 * T3) / 2.0,
-            Vel  =>
-              Cm
-              * T1
-              * (T1 + T2)
-              * (89.0 * T1**2 + 89.0 * T1 * T2 + 60.0 * T1 * T3 + 24.0 * T1 * T4 + 22.0 * T2**2 + 30.0 * T2 * T3
-                 + 12.0 * T2 * T4
-                 + 6.0 * T3**2
-                 + 12.0 * T3 * T4)
-              / 12.0,
-            Dist =>
-              Cm
-              * T1
-              * (T1 + T2)
-              * (390.0 * T1**3 + 585.0 * T1**2 * T2 + 302.0 * T1**2 * T3 + 192.0 * T1**2 * T4 + 293.0 * T1 * T2**2
-                 + 302.0 * T1 * T2 * T3
-                 + 192.0 * T1 * T2 * T4
-                 + 60.0 * T1 * T3**2
-                 + 120.0 * T1 * T3 * T4
-                 + 24.0 * T1 * T4**2
-                 + 49.0 * T2**3
-                 + 76.0 * T2**2 * T3
-                 + 48.0 * T2**2 * T4
-                 + 30.0 * T2 * T3**2
-                 + 60.0 * T2 * T3 * T4
-                 + 12.0 * T2 * T4**2
-                 + 4.0 * T3**3
-                 + 12.0 * T3**2 * T4
-                 + 12.0 * T3 * T4**2)
-              / 24.0);
-      end Checkpoint_12;
-
-      Stage : Feedrate_Profile_Stage_Index := 1;
-      DT    : Time := 0.0 * s;
-      State : Profile_State := Zero_State;
-
-   begin
-      pragma Assert (T <= Total_Time (Profile));
-      pragma Assert (T >= 0.0 * s);
-
-      if T < T1 then
-         Stage := 1;
-         DT := T;
-      elsif T < T1 + T2 then
-         Stage := 2;
-         DT := T - T1;
-      elsif T < 2.0 * T1 + T2 then
-         Stage := 3;
-         DT := T - (T1 + T2);
-      elsif T < 2.0 * T1 + T2 + T3 then
-         Stage := 4;
-         DT := T - (2.0 * T1 + T2);
-      elsif T < 3.0 * T1 + T2 + T3 then
-         Stage := 5;
-         DT := T - (2.0 * T1 + T2 + T3);
-      elsif T < 3.0 * T1 + 2.0 * T2 + T3 then
-         Stage := 6;
-         DT := T - (3.0 * T1 + T2 + T3);
-      elsif T < 4.0 * T1 + 2.0 * T2 + T3 then
-         Stage := 7;
-         DT := T - (3.0 * T1 + 2.0 * T2 + T3);
-      elsif T < 4.0 * T1 + 2.0 * T2 + T3 + T4 then
-         Stage := 8;
-         DT := T - (4.0 * T1 + 2.0 * T2 + T3);
-      elsif T < 5.0 * T1 + 2.0 * T2 + T3 + T4 then
-         Stage := 9;
-         DT := T - (4.0 * T1 + 2.0 * T2 + T3 + T4);
-      elsif T < 5.0 * T1 + 3.0 * T2 + T3 + T4 then
-         Stage := 10;
-         DT := T - (5.0 * T1 + 2.0 * T2 + T3 + T4);
-      elsif T < 6.0 * T1 + 3.0 * T2 + T3 + T4 then
-         Stage := 11;
-         DT := T - (5.0 * T1 + 3.0 * T2 + T3 + T4);
-      elsif T < 6.0 * T1 + 3.0 * T2 + 2.0 * T3 + T4 then
-         Stage := 12;
-         DT := T - (6.0 * T1 + 3.0 * T2 + T3 + T4);
-      elsif T < 7.0 * T1 + 3.0 * T2 + 2.0 * T3 + T4 then
-         Stage := 13;
-         DT := T - (6.0 * T1 + 3.0 * T2 + 2.0 * T3 + T4);
-      elsif T < 7.0 * T1 + 4.0 * T2 + 2.0 * T3 + T4 then
-         Stage := 14;
-         DT := T - (7.0 * T1 + 3.0 * T2 + 2.0 * T3 + T4);
-      else
-         Stage := 15;
-         DT := T - (7.0 * T1 + 4.0 * T2 + 2.0 * T3 + T4);
-      end if;
-
-      case Stage is
-         when 1 .. 3   =>
-            State := Zero_State;
-            if Stage >= 2 then
-               Advance (State, T1, Cm);
-            end if;
-            if Stage >= 3 then
-               Advance (State, T2, 0.0 * mm / s**5);
-            end if;
-
-         when 4 .. 7   =>
-            State := Checkpoint_4;
-            if Stage >= 5 then
-               Advance (State, T3, 0.0 * mm / s**5);
-            end if;
-            if Stage >= 6 then
-               Advance (State, T1, -Cm);
-            end if;
-            if Stage >= 7 then
-               Advance (State, T2, 0.0 * mm / s**5);
-            end if;
-
-         when 8 .. 11  =>
-            State := Checkpoint_8;
-            if Stage >= 9 then
-               Advance (State, T4, 0.0 * mm / s**5);
-            end if;
-            if Stage >= 10 then
-               Advance (State, T1, -Cm);
-            end if;
-            if Stage >= 11 then
-               Advance (State, T2, 0.0 * mm / s**5);
-            end if;
-
-         when 12 .. 15 =>
-            State := Checkpoint_12;
-            if Stage >= 13 then
-               Advance (State, T3, 0.0 * mm / s**5);
-            end if;
-            if Stage >= 14 then
-               Advance (State, T1, Cm);
-            end if;
-            if Stage = 15 then
-               Advance (State, T2, 0.0 * mm / s**5);
-            end if;
-      end case;
-
-      return Start_Vel * T + State.Dist + Local_Distance (State, DT, Stage_Crackle_For (Stage));
-   end Distance_At_Time;
-
-   function Crackle_At_Time (Profile : Feedrate_Profile; T : Time; Max_Crackle : Crackle) return Crackle is
-   begin
-      pragma Assert (T <= Total_Time (Profile));
-
-      if T <= Total_Time (Profile.Accel) then
-         return Crackle_At_Time (Profile.Accel, T, Max_Crackle);
-      elsif T < Total_Time (Profile.Accel) + Profile.Coast then
-         return 0.0 * mm / s**5;
-      else
-         declare
-            Decel_T : constant Time :=
-              Time'Min (T - (Total_Time (Profile.Accel) + Profile.Coast), Total_Time (Profile.Decel));
-         begin
-            return Crackle_At_Time (Profile.Decel, Decel_T, -Max_Crackle);
-         end;
-      end if;
-   end Crackle_At_Time;
-
-   function Snap_At_Time (Profile : Feedrate_Profile; T : Time; Max_Crackle : Crackle) return Snap is
-   begin
-      pragma Assert (T <= Total_Time (Profile.Accel) + Profile.Coast + Total_Time (Profile.Decel));
-      pragma Assert (T <= Total_Time (Profile));
-
-      if T <= Total_Time (Profile.Accel) then
-         return Snap_At_Time (Profile.Accel, T, Max_Crackle);
-      elsif T < Total_Time (Profile.Accel) + Profile.Coast then
-         return 0.0 * mm / s**4;
-      else
-         declare
-            Decel_T : constant Time :=
-              Time'Min (T - (Total_Time (Profile.Accel) + Profile.Coast), Total_Time (Profile.Decel));
-         begin
-            return Snap_At_Time (Profile.Decel, Decel_T, -Max_Crackle);
-         end;
-      end if;
-   end Snap_At_Time;
-
-   function Jerk_At_Time (Profile : Feedrate_Profile; T : Time; Max_Crackle : Crackle) return Jerk is
-   begin
-      pragma Assert (T <= Total_Time (Profile));
-
-      if T <= Total_Time (Profile.Accel) then
-         return Jerk_At_Time (Profile.Accel, T, Max_Crackle);
-      elsif T < Total_Time (Profile.Accel) + Profile.Coast then
-         return 0.0 * mm / s**3;
-      else
-         declare
-            Decel_T : constant Time :=
-              Time'Min (T - (Total_Time (Profile.Accel) + Profile.Coast), Total_Time (Profile.Decel));
-         begin
-            return Jerk_At_Time (Profile.Decel, Decel_T, -Max_Crackle);
-         end;
-      end if;
-   end Jerk_At_Time;
-
-   function Acceleration_At_Time (Profile : Feedrate_Profile; T : Time; Max_Crackle : Crackle) return Acceleration is
-   begin
-      pragma Assert (T <= Total_Time (Profile));
-
-      if T <= Total_Time (Profile.Accel) then
-         return Acceleration_At_Time (Profile.Accel, T, Max_Crackle);
-      elsif T < Total_Time (Profile.Accel) + Profile.Coast then
-         return 0.0 * mm / s**2;
-      else
-         declare
-            Decel_T : constant Time :=
-              Time'Min (T - (Total_Time (Profile.Accel) + Profile.Coast), Total_Time (Profile.Decel));
-         begin
-            return Acceleration_At_Time (Profile.Decel, Decel_T, -Max_Crackle);
-         end;
-      end if;
-   end Acceleration_At_Time;
-
-   function Velocity_At_Time
-     (Profile : Feedrate_Profile; T : Time; Max_Crackle : Crackle; Start_Vel : Velocity) return Velocity is
-   begin
-      pragma Assert (T <= Total_Time (Profile));
-
-      if T <= Total_Time (Profile.Accel) then
-         return Velocity_At_Time (Profile.Accel, T, Max_Crackle, Start_Vel);
-      end if;
-
-      declare
-         --  Only the later phases start from the end of acceleration.
-         Mid_Vel : constant Velocity :=
-           Velocity_At_Time (Profile.Accel, Total_Time (Profile.Accel), Max_Crackle, Start_Vel);
-      begin
-         if T < Total_Time (Profile.Accel) + Profile.Coast then
-            return Mid_Vel;
-         else
-            declare
-               Decel_T : constant Time :=
-                 Time'Min (T - (Total_Time (Profile.Accel) + Profile.Coast), Total_Time (Profile.Decel));
-            begin
-               return Velocity_At_Time (Profile.Decel, Decel_T, -Max_Crackle, Mid_Vel);
-            end;
-         end if;
-      end;
-   end Velocity_At_Time;
-
-   function Distance_At_Time
-     (Profile : Feedrate_Profile; T : Time; Max_Crackle : Crackle; Start_Vel : Velocity) return Length is
-   begin
-      pragma Assert (T <= Total_Time (Profile));
-
-      if T <= Total_Time (Profile.Accel) then
-         return Distance_At_Time (Profile.Accel, T, Max_Crackle, Start_Vel);
-      end if;
-
-      declare
-         --  Only the later phases start from the end of acceleration.
-         Mid_Vel    : constant Velocity :=
-           Velocity_At_Time (Profile.Accel, Total_Time (Profile.Accel), Max_Crackle, Start_Vel);
-         Accel_Dist : constant Length :=
-           Distance_At_Time (Profile.Accel, Total_Time (Profile.Accel), Max_Crackle, Start_Vel);
-      begin
-         if T < Total_Time (Profile.Accel) + Profile.Coast then
-            return Accel_Dist + Mid_Vel * (T - Total_Time (Profile.Accel));
-         else
-            declare
-               Mid_Dist : constant Length := Mid_Vel * Profile.Coast;
-               Decel_T  : constant Time :=
-                 Time'Min (T - (Total_Time (Profile.Accel) + Profile.Coast), Total_Time (Profile.Decel));
-            begin
-               return Accel_Dist + Mid_Dist + Distance_At_Time (Profile.Decel, Decel_T, -Max_Crackle, Mid_Vel);
-            end;
-         end if;
-      end;
-   end Distance_At_Time;
-
-   function Optimal_Profile_For_Distance_Internal
-     (Start_Vel        : Velocity;
-      Distance         : Length;
-      Acceleration_Max : Acceleration;
-      Jerk_Max         : Jerk;
-      Snap_Max         : Snap;
-      Crackle_Max      : Crackle) return Internal_Profile_Result
-   is
-      D      : constant Length := Distance;
-      Vs     : constant Velocity := Start_Vel;
-      Am     : constant Acceleration := Acceleration_Max;
-      Jm     : constant Jerk := Jerk_Max;
-      Sm     : constant Snap := Snap_Max;
-      Cm     : constant Crackle := Crackle_Max;
-      Cases  : array (Feedrate_Profile_Times_Index) of Feedrate_Profile_Times;
-      Region : Constraint_Region;
-      T2, T3 : Time;
-
-      function Solve_Distance_At_Time
-        (Profile : Feedrate_Profile_Times; Variable : Feedrate_Profile_Times_Index) return Internal_Profile_Result;
-      --  Solve one profile time variable so the profile covers the requested distance.
-
-      function Solve_Distance_At_Time
-        (Profile : Feedrate_Profile_Times; Variable : Feedrate_Profile_Times_Index) return Internal_Profile_Result
-      is
-         Result : Feedrate_Profile_Times := Profile;
-
-         Lower : Time := 0.0 * s;
-         Upper : Time := 86_400.0 * s;
-         --  A maximum of 24 hours should be more than enough.
-
-         type Casted_Time is mod 2**64;
-         function Cast_Time is new Ada.Unchecked_Conversion (Time, Casted_Time);
-         function Cast_Time is new Ada.Unchecked_Conversion (Casted_Time, Time);
-      begin
-         --  This probably breaks when not using IEEE 754 floats or on other weird systems, so try to check for
-         --  that.
-         pragma Assert (Time'Size = 64);
-         pragma Assert (Casted_Time'Size = 64);
-         pragma Assert (Cast_Time (86_400.0 * s) = 4_680_673_776_000_565_248);
-         pragma Assert (Cast_Time (0.123_45 * s) = 4_593_559_930_647_147_132);
-
-         loop
-            Result (Variable) := Cast_Time (Cast_Time (Lower) + (Cast_Time (Upper) - Cast_Time (Lower)) / 2);
-            pragma
-              Annotate (Xcov, Exempt_On, "Binary search convergence depends on floating-point rounding direction.");
-            exit when Lower = Result (Variable) or else Upper = Result (Variable);
-            pragma Annotate (Xcov, Exempt_Off);
-            if Fast_Distance_At_Max_Time (Result, Cm, Vs) <= D then
-               Lower := Result (Variable);
-            else
-               Upper := Result (Variable);
-            end if;
-         end loop;
-
-         return (Result, Region, Integer (Variable));
-      end Solve_Distance_At_Time;
-
-   begin
-      if not (D >= 0.0 * mm and then D <= Length'Last and then Vs >= 0.0 * mm / s and then Vs <= Velocity'Last)
-        or else not Derivative_Limits_Are_Valid (Am, Jm, Sm, Cm)
-      then
-         raise Constraint_Error with "Invalid distance-profile inputs.";
-      elsif Am = 0.0 * mm / s**2 or else Jm = 0.0 * mm / s**3 or else Sm = 0.0 * mm / s**4 or else Cm = 0.0 * mm / s**5
-      then
-         if D = 0.0 * mm then
-            return ([others => 0.0 * s], Region_5, 1);
-         elsif Vs > 0.0 * mm / s then
-            declare
-               Coast_Time : constant Time := D / Vs;
-            begin
-               if not (Coast_Time > 0.0 * s and then Coast_Time <= Time'Last) then
-                  raise Constraint_Error with "Unrepresentable constant-speed duration.";
-               end if;
-               return ([0.0 * s, 0.0 * s, 0.0 * s, Coast_Time], Region_5, 4);
-            end;
-         else
-            raise Constraint_Error with "Positive distance from rest requires positive derivative limits.";
-         end if;
-      end if;
-      --  Each region test is algebraically equivalent to a phase time being nonnegative. Test the computed phase time
-      --  itself, since a rearranged test rounds differently and can select a region whose phase time is negative.
-      T2 := Jm / Sm - Sm / Cm;
-      if T2 > 0.0 * s then
-         --  Sm ** 2 < Jm * Cm
-         T3 := Am / Jm - Jm / Sm - Sm / Cm;
-         if T3 >= 0.0 * s then
-            --  Am >= Jm * (Jm / Sm + Sm / Cm)
-            Region := Region_1;
-            Cases :=
-              [
-               --  Reachable: Sm, Jm, Am (Test Case D1.4)
-               4 => [Sm / Cm, T2, T3, 0.0 * s],
-               --  Reachable: Sm, Jm (Test Case D1.3)
-               3 => [Sm / Cm, T2, 0.0 * s, 0.0 * s],
-               --  Reachable: Sm (Test Case D1.2)
-               2 => [Sm / Cm, 0.0 * s, 0.0 * s, 0.0 * s],
-               --  Reachable: None (Test Case D1.1)
-               1 => [0.0 * s, 0.0 * s, 0.0 * s, 0.0 * s]];
-         else
-            T2 := Dimensionless_Math.Sqrt (0.25 * Sm**2 / Cm**2 + Am / Sm) - 1.5 * Sm / Cm;
-            if T2 >= 0.0 * s then
-               --  Am >= 2.0 * Sm ** 3 / Cm ** 2
-               Region := Region_2;
-               Cases :=
-                 [
-                  --  Reachable: Sm, Am (Test Case D2.4)
-                  4 => [Sm / Cm, T2, 0.0 * s, 0.0 * s],
-                  --  Impossible case.
-                  3 => [Sm / Cm, T2, 0.0 * s, 0.0 * s],
-                  --  Reachable: Sm (Test Case D2.2)
-                  2 => [Sm / Cm, 0.0 * s, 0.0 * s, 0.0 * s],
-                  --  Reachable: None (Test Case D2.1)
-                  1 => [0.0 * s, 0.0 * s, 0.0 * s, 0.0 * s]];
-            else
-               Region := Region_3;
-               Cases :=
-                 [
-                  --  Reachable: Am (Test Case D3.4)
-                  4 => [(0.5 * Am / Cm)**(1 / 3), 0.0 * s, 0.0 * s, 0.0 * s],
-                  --  Impossible case.
-                  3 => [(0.5 * Am / Cm)**(1 / 3), 0.0 * s, 0.0 * s, 0.0 * s],
-                  --  Impossible case.
-                  2 => [(0.5 * Am / Cm)**(1 / 3), 0.0 * s, 0.0 * s, 0.0 * s],
-                  --  Reachable: None (Test Case D3.1)
-                  1 => [0.0 * s, 0.0 * s, 0.0 * s, 0.0 * s]];
-            end if;
-         end if;
-      else
-         T3 := Am / Jm - 2.0 * Dimensionless_Math.Sqrt (Jm / Cm);
-         if T3 > 0.0 * s then
-            --  Am > 2.0 * Jm * Dimensionless_Math.Sqrt (Jm / Cm)
-            Region := Region_4;
-            Cases :=
-              [
-               --  Reachable: Jm, Am (Test Case D4.4)
-               4 => [Dimensionless_Math.Sqrt (Jm / Cm), 0.0 * s, T3, 0.0 * s],
-               --  Reachable: Jm (Test Case D4.3)
-               3 => [Dimensionless_Math.Sqrt (Jm / Cm), 0.0 * s, 0.0 * s, 0.0 * s],
-               --  Impossible case.
-               2 => [Dimensionless_Math.Sqrt (Jm / Cm), 0.0 * s, 0.0 * s, 0.0 * s],
-               --  Reachable: None (Test Case D4.1)
-               1 => [0.0 * s, 0.0 * s, 0.0 * s, 0.0 * s]];
-         else
-            Region := Region_5;
-            Cases :=
-              [
-               --  Reachable: Am (Test Case D5.4)
-               4 => [(Am / (2.0 * Cm))**(1 / 3), 0.0 * s, 0.0 * s, 0.0 * s],
-               --  Impossible case.
-               3 => [(Am / (2.0 * Cm))**(1 / 3), 0.0 * s, 0.0 * s, 0.0 * s],
-               --  Impossible case.
-               2 => [(Am / (2.0 * Cm))**(1 / 3), 0.0 * s, 0.0 * s, 0.0 * s],
-               --  Reachable: None (Test Case D5.1)
-               1 => [0.0 * s, 0.0 * s, 0.0 * s, 0.0 * s]];
-         end if;
-      end if;
-
-      for I in reverse Cases'Range loop
-         if I = Cases'First or else D > Fast_Distance_At_Max_Time (Cases (I), Cm, Vs) then
-            return Solve_Distance_At_Time (Cases (I), I);
-            --  There are simple analytical solutions for a lot of these, but this is already fast so there is no
-            --  reason to optimise it.
-
-         end if;
-      end loop;
-
-      pragma Annotate (Xcov, Exempt_On, "Unreachable.");
-      raise Program_Error;
-      pragma Annotate (Xcov, Exempt_Off);
-   end Optimal_Profile_For_Distance_Internal;
-
-   function Optimal_Profile_For_Distance
-     (Start_Vel        : Velocity;
-      Distance         : Length;
-      Acceleration_Max : Acceleration;
-      Jerk_Max         : Jerk;
-      Snap_Max         : Snap;
-      Crackle_Max      : Crackle) return Feedrate_Profile_Times is
-   begin
-      return
-        Optimal_Profile_For_Distance_Internal (Start_Vel, Distance, Acceleration_Max, Jerk_Max, Snap_Max, Crackle_Max)
-          .Profile;
-   end Optimal_Profile_For_Distance;
-
-   function Optimal_Profile_For_Delta_V_Internal
-     (Delta_V : Velocity; Acceleration_Max : Acceleration; Jerk_Max : Jerk; Snap_Max : Snap; Crackle_Max : Crackle)
-      return Internal_Profile_Result
-   is
-      Vd     : constant Velocity := abs Delta_V;
-      Am     : constant Acceleration := Acceleration_Max;
-      Jm     : constant Jerk := Jerk_Max;
-      Sm     : constant Snap := Snap_Max;
-      Cm     : constant Crackle := Crackle_Max;
-      Region : Constraint_Region;
-      T2, T3 : Time;
-      T4     : Time;
-
-      function Solve_Velocity_At_Time
-        (Profile : Feedrate_Profile_Times; Variable : Feedrate_Profile_Times_Index; Target : Velocity)
-         return Internal_Profile_Result;
-      --  Solve one profile time variable so the profile reaches Target velocity.
-
-      function Solve_Velocity_At_Time
-        (Profile : Feedrate_Profile_Times; Variable : Feedrate_Profile_Times_Index; Target : Velocity)
-         return Internal_Profile_Result
-      is
-         Result : Feedrate_Profile_Times := Profile;
-
-         Lower : Time := 0.0 * s;
-         Upper : Time := 86_400.0 * s;
-         --  A maximum of 24 hours should be more than enough.
-
-         type Casted_Time is mod 2**64;
-         function Cast_Time is new Ada.Unchecked_Conversion (Time, Casted_Time);
-         function Cast_Time is new Ada.Unchecked_Conversion (Casted_Time, Time);
-      begin
-         --  This probably breaks when not using IEEE 754 floats or on other weird systems, so try to check for
-         --  that.
-         pragma Assert (Time'Size = 64);
-         pragma Assert (Casted_Time'Size = 64);
-         pragma Assert (Cast_Time (86_400.0 * s) = 4_680_673_776_000_565_248);
-         pragma Assert (Cast_Time (0.123_45 * s) = 4_593_559_930_647_147_132);
-
-         loop
-            Result (Variable) := Cast_Time (Cast_Time (Lower) + (Cast_Time (Upper) - Cast_Time (Lower)) / 2);
-            pragma
-              Annotate (Xcov, Exempt_On, "Binary search convergence depends on floating-point rounding direction.");
-            exit when Lower = Result (Variable) or else Upper = Result (Variable);
-            pragma Annotate (Xcov, Exempt_Off);
-            if Fast_Velocity_At_Max_Time (Result, Cm, 0.0 * mm / s) <= Target then
-               Lower := Result (Variable);
-            else
-               Upper := Result (Variable);
-            end if;
-         end loop;
-
-         return (Result, Region, Integer (Variable));
-      end Solve_Velocity_At_Time;
-   begin
-      if not (Vd <= Velocity'Last) or else not Derivative_Limits_Are_Valid (Am, Jm, Sm, Cm) then
-         raise Constraint_Error with "Invalid velocity-profile inputs.";
-      elsif Am = 0.0 * mm / s**2 or else Jm = 0.0 * mm / s**3 or else Sm = 0.0 * mm / s**4 or else Cm = 0.0 * mm / s**5
-      then
-         if Vd = 0.0 * mm / s then
-            return ([others => 0.0 * s], Region_5, 1);
-         end if;
-         raise Constraint_Error with "A velocity change requires positive derivative limits.";
-      end if;
-      --  This function is called a lot more than Optimal_Profile_For_Distance, so we use simple analytical solutions
-      --  where they exist. In the one case where we resort to Solve_Velocity_At_Time, the analytical solution that
-      --  Mathematica outputs involves a Cm**18, which is far outside the range of Dimensioned_Float for reasonable
-      --  values of Cm.
-      --
-      --  For reference:
-      --  ToRadicals[
-      --    Solve[
-      --      With[
-      --        {T1 = Sm/Cm, T3 = 0, T4 = 0},
-      --        v == Cm*T1*(T1 + T2)*(2*T1 + T2 + T3)*(4*T1 + 2*T2 + T3 + T4)
-      --      ],
-      --      T2,
-      --      NonNegativeReals
-      --    ]
-      --  ]
-      --
-      --  As in Optimal_Profile_For_Distance_Internal, each case is selected by testing the sign of the computed phase
-      --  time it would use, with the equivalent algebraic condition noted beside each test.
-      T2 := Jm / Sm - Sm / Cm;
-      if T2 > 0.0 * s then
-         --  Sm ** 2 < Jm * Cm
-         T3 := Am / Jm - Jm / Sm - Sm / Cm;
-         if T3 >= 0.0 * s then
-            --  Am >= Jm * (Jm / Sm + Sm / Cm)
-            Region := Region_1;
-            T4 := Vd / Am - Am / Jm - Jm / Sm - Sm / Cm;
-            if T4 > 0.0 * s then
-               --  Vd > Am * (Am / Jm + Jm / Sm + Sm / Cm)
-               --  Reachable: Sm, Jm, Am (Test Case V1.4)
-               return ([Sm / Cm, T2, T3, T4], Region, 4);
-            end if;
-            T3 := 0.5 * Dimensionless_Math.Sqrt ((Jm / Sm + Sm / Cm)**2 + 4.0 * Vd / Jm) - 1.5 * (Jm / Sm + Sm / Cm);
-            if T3 > 0.0 * s then
-               --  Vd > 2.0 * Jm * (Jm / Sm + Sm / Cm) ** 2
-               --  Reachable: Sm, Jm (Test Case V1.3)
-               return ([Sm / Cm, T2, T3, 0.0 * s], Region, 3);
-            elsif Vd > 8.0 * Sm**4 / Cm**3 then
-               --  Reachable: Sm (Test Case V1.2)
-               return Solve_Velocity_At_Time ([Sm / Cm, 0.0 * s, 0.0 * s, 0.0 * s], 2, Vd);
-            else
-               --  Reachable: None (Test Case V1.1)
-               return
-                 ([Dimensionless_Math.Sqrt (Dimensionless_Math.Sqrt (0.125 * Vd / Cm)), 0.0 * s, 0.0 * s, 0.0 * s],
-                  Region,
-                  1);
-            end if;
-         end if;
-         T2 := Dimensionless_Math.Sqrt (0.25 * Sm**2 / Cm**2 + Am / Sm) - 1.5 * Sm / Cm;
-         if T2 >= 0.0 * s then
-            --  Am >= 2.0 * Sm ** 3 / Cm ** 2
-            Region := Region_2;
-            T4 := Vd / Am - Sm / Cm - 2.0 * Dimensionless_Math.Sqrt (0.25 * Sm**2 / Cm**2 + Am / Sm);
-            if T4 > 0.0 * s then
-               --  Vd > Am * (2.0 * Dimensionless_Math.Sqrt (0.25 * Sm ** 2 / Cm ** 2 + Am / Sm) + Sm / Cm)
-               --  Reachable: Sm, Am (Test Case V2.4)
-               return ([Sm / Cm, T2, 0.0 * s, T4], Region, 4);
-            elsif Vd > 8.0 * Sm**4 / Cm**3 then
-               --  Reachable: Sm (Test Case V2.2)
-               return Solve_Velocity_At_Time ([Sm / Cm, 0.0 * s, 0.0 * s, 0.0 * s], 2, Vd);
-            else
-               --  Reachable: None (Test Case V2.1)
-               return
-                 ([Dimensionless_Math.Sqrt (Dimensionless_Math.Sqrt (0.125 * Vd / Cm)), 0.0 * s, 0.0 * s, 0.0 * s],
-                  Region,
-                  1);
-            end if;
-         else
-            Region := Region_3;
-            T4 := Vd / Am - 4.0 * (0.5 * Am / Cm)**(1 / 3);
-            if T4 > 0.0 * s then
-               --  Vd > 8.0 * Cm * (0.5 * Am / Cm) ** (4 / 3)
-               --  Reachable: Am (Test Case V3.4)
-               return ([(0.5 * Am / Cm)**(1 / 3), 0.0 * s, 0.0 * s, T4], Region, 4);
-            else
-               --  Reachable: None (Test Case V3.1)
-               return
-                 ([Dimensionless_Math.Sqrt (Dimensionless_Math.Sqrt (0.125 * Vd / Cm)), 0.0 * s, 0.0 * s, 0.0 * s],
-                  Region,
-                  1);
-            end if;
-         end if;
-      else
-         T3 := Am / Jm - 2.0 * Dimensionless_Math.Sqrt (Jm / Cm);
-         if T3 > 0.0 * s then
-            --  Am > 2.0 * Jm * Dimensionless_Math.Sqrt (Jm / Cm)
-            Region := Region_4;
-            T4 := Vd / Am - Am / Jm - 2.0 * Dimensionless_Math.Sqrt (Jm / Cm);
-            if T4 > 0.0 * s then
-               --  Vd > Am * (Am / Jm + 2.0 * Dimensionless_Math.Sqrt (Jm / Cm))
-               --  Reachable: Jm, Am (Test Case V4.4)
-               return ([Dimensionless_Math.Sqrt (Jm / Cm), 0.0 * s, T3, T4], Region, 4);
-            end if;
-            T3 := Dimensionless_Math.Sqrt (Jm / Cm + Vd / Jm) - 3.0 * Dimensionless_Math.Sqrt (Jm / Cm);
-            if T3 > 0.0 * s then
-               --  Vd > 8.0 * Jm ** 2 / Cm
-               --  Reachable: Jm (Test Case V4.3)
-               return ([Dimensionless_Math.Sqrt (Jm / Cm), 0.0 * s, T3, 0.0 * s], Region, 3);
-            else
-               --  Reachable: None (Test Case V4.1)
-               return
-                 ([Dimensionless_Math.Sqrt (Dimensionless_Math.Sqrt (0.125 * Vd / Cm)), 0.0 * s, 0.0 * s, 0.0 * s],
-                  Region,
-                  1);
-            end if;
-         else
-            Region := Region_5;
-            T4 := Vd / Am - 4.0 * (0.5 * Am / Cm)**(1 / 3);
-            if T4 > 0.0 * s then
-               --  Vd > 8.0 * Cm * (0.5 * Am / Cm) ** (4 / 3)
-               --  Reachable: Am (Test Case V5.4)
-               return ([(0.5 * Am / Cm)**(1 / 3), 0.0 * s, 0.0 * s, T4], Region, 4);
-            else
-               --  Reachable: None (Test Case V5.1)
-               return
-                 ([Dimensionless_Math.Sqrt (Dimensionless_Math.Sqrt (0.125 * Vd / Cm)), 0.0 * s, 0.0 * s, 0.0 * s],
-                  Region,
-                  1);
-            end if;
-         end if;
-      end if;
-   end Optimal_Profile_For_Delta_V_Internal;
-
-   function Optimal_Profile_For_Delta_V
-     (Delta_V : Velocity; Acceleration_Max : Acceleration; Jerk_Max : Jerk; Snap_Max : Snap; Crackle_Max : Crackle)
-      return Feedrate_Profile_Times is
-   begin
-      return Optimal_Profile_For_Delta_V_Internal (Delta_V, Acceleration_Max, Jerk_Max, Snap_Max, Crackle_Max).Profile;
-   end Optimal_Profile_For_Delta_V;
-
-   function Optimal_Full_Profile
-     (Start_Vel        : Velocity;
-      Max_Vel          : Velocity;
-      End_Vel          : Velocity;
-      Distance         : Length;
-      Acceleration_Max : Acceleration;
-      Jerk_Max         : Jerk;
-      Snap_Max         : Snap;
-      Crackle_Max      : Crackle) return Feedrate_Profile
-   is
-      Profile : Feedrate_Profile;
-   begin
-      if not (Distance >= 0.0 * mm
-              and then Distance <= Length'Last
-              and then Start_Vel >= 0.0 * mm / s
-              and then Start_Vel <= Velocity'Last
-              and then End_Vel >= 0.0 * mm / s
-              and then End_Vel <= Velocity'Last
-              and then Max_Vel >= 0.0 * mm / s
-              and then Max_Vel <= Velocity'Last)
-        or else not Derivative_Limits_Are_Valid (Acceleration_Max, Jerk_Max, Snap_Max, Crackle_Max)
-      then
-         raise Constraint_Error with "Invalid full-profile inputs.";
-      end if;
-      if Max_Vel < Start_Vel then
-         raise Constraint_Error with "Max_Vel can not be smaller than Start_Vel.";
-      end if;
-
-      if Max_Vel < End_Vel then
-         raise Constraint_Error with "Max_Vel can not be smaller than End_Vel.";
-      end if;
-
-      if Distance = 0.0 * mm then
-         if Start_Vel /= End_Vel then
-            raise Constraint_Error with "A zero-distance profile cannot change velocity.";
-         end if;
-         return (Accel => [others => 0.0 * s], Coast => 0.0 * s, Decel => [others => 0.0 * s]);
-      end if;
-
-      if Acceleration_Max = 0.0 * mm / s**2
-        or else Jerk_Max = 0.0 * mm / s**3
-        or else Snap_Max = 0.0 * mm / s**4
-        or else Crackle_Max = 0.0 * mm / s**5
-      then
-         if Start_Vel /= End_Vel or else Start_Vel = 0.0 * mm / s then
-            raise Constraint_Error with "This motion requires positive derivative limits.";
-         end if;
-         Profile := (Accel => [others => 0.0 * s], Coast => Distance / Start_Vel, Decel => [others => 0.0 * s]);
-         if not Profile_Is_Valid (Profile, Distance, Start_Vel, End_Vel, Crackle_Max) then
-            raise Constraint_Error with "Unrepresentable constant-speed profile.";
-         end if;
-         return Profile;
-      end if;
-
-      if Max_Vel = 0.0 * mm / s then
-         raise Constraint_Error with "Positive distance requires positive velocity.";
-      end if;
-
-      declare
-         Profile : constant Feedrate_Profile_Times :=
-           Optimal_Profile_For_Delta_V (Start_Vel - End_Vel, Acceleration_Max, Jerk_Max, Snap_Max, Crackle_Max);
-
-         Profile_Distance : constant Length :=
-           Fast_Distance_At_Max_Time
-             (Profile,
-              (if Start_Vel < End_Vel then Crackle_Max / (mm / s**5) else -Crackle_Max / (mm / s**5))
-              * (mm / s**5), --  Temporarily drop the dimension otherwise gnatcov breaks it.
-              Start_Vel);
-      begin
-         if Distance < Profile_Distance then
-            raise Constraint_Error with "End_Vel is not reachable under given constraints.";
-         end if;
-      end;
-
-      Profile.Accel :=
-        Optimal_Profile_For_Delta_V (Start_Vel - Max_Vel, Acceleration_Max, Jerk_Max, Snap_Max, Crackle_Max);
-      Profile.Decel :=
-        (if Start_Vel = End_Vel
-         then Profile.Accel
-         else Optimal_Profile_For_Delta_V (End_Vel - Max_Vel, Acceleration_Max, Jerk_Max, Snap_Max, Crackle_Max));
-
-      declare
-         Accel_Distance : Length := Fast_Distance_At_Max_Time (Profile.Accel, Crackle_Max, Start_Vel);
-         Decel_Distance : Length := Fast_Distance_At_Max_Time (Profile.Decel, -Crackle_Max, Max_Vel);
-      begin
-         if Accel_Distance + Decel_Distance <= Distance then
-            Profile.Coast := (Distance - Accel_Distance - Decel_Distance) / Max_Vel;
-         else
-            Profile.Coast := 0.0 * s;
-            declare
-               type Casted_Vel is mod 2**64;
-               function Cast_Vel is new Ada.Unchecked_Conversion (Velocity, Casted_Vel);
-               function Cast_Vel is new Ada.Unchecked_Conversion (Casted_Vel, Velocity);
-               Upper : Velocity := Max_Vel;
-               Lower : Velocity := Velocity'Max (Start_Vel, End_Vel);
-               Mid   : Velocity;
-            begin
-               --  This probably breaks when not using IEEE 754 floats or on other weird systems, so try to check
-               --  for that.
-               pragma Assert (Velocity'Size = 64);
-               pragma Assert (Casted_Vel'Size = 64);
-               pragma Assert (Cast_Vel (86_400.0 * mm / s) = 4_680_673_776_000_565_248);
-               pragma Assert (Cast_Vel (0.123_45 * mm / s) = 4_593_559_930_647_147_132);
-
-               loop
-                  Mid := Cast_Vel (Cast_Vel (Lower) + (Cast_Vel (Upper) - Cast_Vel (Lower)) / 2);
-                  pragma
-                    Annotate
-                      (Xcov, Exempt_On, "Binary search convergence depends on floating-point rounding direction.");
-                  exit when Lower = Mid or else Upper = Mid;
-                  pragma Annotate (Xcov, Exempt_Off);
-
-                  Profile.Accel :=
-                    Optimal_Profile_For_Delta_V (Start_Vel - Mid, Acceleration_Max, Jerk_Max, Snap_Max, Crackle_Max);
-                  Profile.Decel :=
-                    (if Start_Vel = End_Vel
-                     then Profile.Accel
-                     else
-                       Optimal_Profile_For_Delta_V (End_Vel - Mid, Acceleration_Max, Jerk_Max, Snap_Max, Crackle_Max));
-
-                  Accel_Distance := Fast_Distance_At_Max_Time (Profile.Accel, Crackle_Max, Start_Vel);
-                  Decel_Distance := Fast_Distance_At_Max_Time (Profile.Decel, -Crackle_Max, Mid);
-
-                  if Accel_Distance + Decel_Distance <= Distance then
-                     Lower := Mid;
-                  else
-                     Upper := Mid;
-                  end if;
-               end loop;
-
-               Profile.Accel :=
-                 Optimal_Profile_For_Delta_V (Start_Vel - Lower, Acceleration_Max, Jerk_Max, Snap_Max, Crackle_Max);
-               Profile.Decel :=
-                 (if Start_Vel = End_Vel
-                  then Profile.Accel
-                  else
-                    Optimal_Profile_For_Delta_V (End_Vel - Lower, Acceleration_Max, Jerk_Max, Snap_Max, Crackle_Max));
-
-               Accel_Distance := Fast_Distance_At_Max_Time (Profile.Accel, Crackle_Max, Start_Vel);
-               Decel_Distance := Fast_Distance_At_Max_Time (Profile.Decel, -Crackle_Max, Lower);
-
-               if Lower > 0.0 * mm / s and then Accel_Distance + Decel_Distance < Distance then
-                  Profile.Coast := (Distance - Accel_Distance - Decel_Distance) / Lower;
-               end if;
-            end;
-         end if;
-      end;
-
-      if not Profile_Is_Valid (Profile, Distance, Start_Vel, End_Vel, Crackle_Max) then
-         raise Constraint_Error with "The generated profile cannot represent the requested motion.";
-      end if;
-      return Profile;
-   end Optimal_Full_Profile;
+      return Search (Lower, Upper, Lower_Residual, Upper_Residual, Relative_Tolerance, Guess, Use_Model);
+   end Largest_Nonpositive;
 
 end Prunt.Motion_Planner;
