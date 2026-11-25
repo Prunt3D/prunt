@@ -136,7 +136,7 @@ export function initGcodeEntryView() {
             entry.state = 'Failed';
             entry.failureMessage = error instanceof Error
                 ? error.message
-                : t('ui.control.sendFailed', 'Failed to send command.');
+                : t('ui.control.sendFailed', 'Could not send the command.');
             render();
         }
     });
@@ -423,18 +423,18 @@ function findCommandMatches(fragment: string): IndexedGcodeCommand[] {
 function renderStatus(status: HTMLElement) {
     if (schemaLoadFailed) {
         status.className = 'gcode-entry-status error-message';
-        status.textContent = t('ui.gcodeEntry.loadFailed', 'Failed to load G-Code schema.');
+        status.textContent = t('ui.gcodeEntry.loadFailed', 'Could not load the G-code command list.');
         return;
     }
 
     if (!schemaReady) {
         status.className = 'gcode-entry-status text-muted';
-        status.textContent = t('ui.gcodeEntry.loading', 'Loading G-Code schema...');
+        status.textContent = t('ui.gcodeEntry.loading', 'Loading G-code reference…');
         return;
     }
 
     status.className = 'gcode-entry-status text-muted';
-    status.textContent = t('ui.gcodeEntry.subtitle', 'Type a command to see matching commands and argument candidates.');
+    status.textContent = t('ui.gcodeEntry.subtitle', 'Type a G-code command to see matching commands and available arguments.');
 }
 
 function renderHistory(history: HTMLElement) {
@@ -483,8 +483,8 @@ function renderHistory(history: HTMLElement) {
             const note = document.createElement('p');
             note.className = 'gcode-entry-command-note';
             note.textContent = entry.state === 'Lost'
-                ? t('ui.gcodeEntry.lostNote', 'The connection dropped before this command ended, so its result is unknown.')
-                : t('ui.gcodeEntry.updatesMissedNote', 'The connection dropped before this command ended, so some of its output may be missing.');
+                ? t('ui.gcodeEntry.lostNote', 'The connection dropped before this command finished, so its result is unknown.')
+                : t('ui.gcodeEntry.updatesMissedNote', 'The connection dropped before this command finished, so some of its output may be missing.');
             card.appendChild(note);
         }
 
@@ -506,7 +506,7 @@ function renderHistory(history: HTMLElement) {
 function commandStateLabel(state: CommandCardState): string {
     switch (state) {
         case 'Submitting':
-            return t('ui.gcodeEntry.submitting', 'Submitting');
+            return t('ui.gcodeEntry.submitting', 'Sending');
         case 'Queued':
             return t('ui.gcodeEntry.queued', 'Queued');
         case 'Running':
@@ -531,13 +531,13 @@ function renderPopup(input: HTMLInputElement, popup: HTMLElement) {
     }
 
     if (schemaLoadFailed) {
-        popup.appendChild(createPopupMessage(t('ui.gcodeEntry.loadFailed', 'Failed to load G-Code schema.')));
+        popup.appendChild(createPopupMessage(t('ui.gcodeEntry.loadFailed', 'Could not load the G-code command list.')));
         popup.classList.add('visible');
         return;
     }
 
     if (!schemaReady) {
-        popup.appendChild(createPopupMessage(t('ui.gcodeEntry.loading', 'Loading G-Code schema...')));
+        popup.appendChild(createPopupMessage(t('ui.gcodeEntry.loading', 'Loading G-code reference…')));
         popup.classList.add('visible');
         return;
     }
@@ -561,7 +561,7 @@ function renderPopup(input: HTMLInputElement, popup: HTMLElement) {
             popup.appendChild(createCommandCandidateButton(input, command));
         }
     } else if (state.commandFragment) {
-        popup.appendChild(createPopupMessage(t('ui.gcodeEntry.noMatches', 'No matching G-Code commands.')));
+        popup.appendChild(createPopupMessage(t('ui.gcodeEntry.noMatches', 'No matching G-code commands.')));
     } else {
         popup.appendChild(createSectionTitle(t('ui.gcodeEntry.matchingCommands', 'Matching commands')));
         for (const command of indexedCommands.slice(0, MAX_COMMAND_CANDIDATES)) {

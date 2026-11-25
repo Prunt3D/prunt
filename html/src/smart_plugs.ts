@@ -36,7 +36,7 @@ export function initSmartPlug() {
         try {
             await switchSmartPlug(enabled);
         } catch (cause) {
-            error.textContent = `${t('ui.smartPlugs.switchFailed', 'Unable to switch smart plug')}: ${String(cause)}`;
+            error.textContent = `${t('ui.smartPlugs.switchFailed', 'Could not switch the smart plug')}: ${String(cause)}`;
             error.hidden = false;
         } finally {
             pending = false;

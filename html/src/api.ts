@@ -97,7 +97,7 @@ export async function estimateFile(filename: string) {
 
 export class EstimateBusyError extends Error {
     constructor() {
-        super("Can not estimate a file while G-code is queued or running");
+        super("Cannot estimate a file while G-code is queued or running");
         this.name = "EstimateBusyError";
     }
 }

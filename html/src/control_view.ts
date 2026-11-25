@@ -1,5 +1,6 @@
 import { listUploads, uploadFile, uploadUrl, runFile, restartServer, estimateFile, EstimateBusyError } from './api.js';
 import { onLocaleChange, t } from './localization.js';
+import { notify } from './notices.js';
 import { formatDuration } from './status_view.js';
 import { ServerException, wsClient } from './ws.js';
 
@@ -71,10 +72,10 @@ async function uploadNow(file: File) {
     try {
         await uploadFile(file);
         await refreshFileList();
-        alert(t('ui.control.fileUploaded', 'File uploaded successfully.'));
+        notify(t('ui.control.fileUploaded', 'File uploaded.'));
     } catch (e) {
         console.error(e);
-        alert(t('ui.control.fileUploadFailed', 'Failed to upload file'));
+        notify(t('ui.control.fileUploadFailed', 'Could not upload the file.'), 'error');
     }
 }
 
@@ -82,7 +83,7 @@ async function refreshFileList() {
     const fileListEl = document.getElementById('file-list');
     if (!fileListEl) return;
 
-    fileListEl.replaceChildren(createMessageItem(t('ui.control.loadingFiles', 'Loading...')));
+    fileListEl.replaceChildren(createMessageItem(t('ui.control.loadingFiles', 'Loading files…')));
     try {
         const files = await listUploads();
         fileListEl.replaceChildren();
@@ -118,7 +119,7 @@ async function refreshFileList() {
             const btnEstimate = document.createElement('button');
             btnEstimate.className = 'btn btn-sm btn-secondary';
             btnEstimate.innerText = t('ui.control.estimate', 'Estimate');
-            btnEstimate.title = t('ui.control.estimateHint', 'Estimate the print time as if the file started now, without running it.');
+            btnEstimate.title = t('ui.control.estimateHint', 'Estimate how long this file would take if started now, without moving the machine.');
             actions.appendChild(btnEstimate);
 
             const download = document.createElement('a');
@@ -134,10 +135,10 @@ async function refreshFileList() {
             btnRun.addEventListener('click', async () => {
                 try {
                     await runFile(filename);
-                    alert(t('ui.control.runningFile', 'Now running {filename}', { filename }));
+                    notify(t('ui.control.runningFile', 'Now running {filename}.', { filename }));
                 } catch (e) {
                     console.error(e);
-                    alert(t('ui.control.runFailed', 'Failed to run file'));
+                    notify(t('ui.control.runFailed', 'Could not run the file.'), 'error');
                 }
             });
 
@@ -146,9 +147,9 @@ async function refreshFileList() {
                     await estimateFile(filename);
                 } catch (e) {
                     console.error(e);
-                    alert(e instanceof EstimateBusyError
-                        ? t('ui.control.estimateBusy', 'A file can only be estimated while no G-code is queued or running.')
-                        : t('ui.control.estimateFailed', 'Failed to estimate file'));
+                    notify(e instanceof EstimateBusyError
+                        ? t('ui.control.estimateBusy', 'Cannot estimate a file while G-code is running or queued.')
+                        : t('ui.control.estimateFailed', 'Could not estimate the file.'), 'error');
                 }
             });
 
@@ -157,12 +158,13 @@ async function refreshFileList() {
         refreshEstimateLines();
     } catch (e) {
         console.error(e);
-        fileListEl.replaceChildren(createMessageItem(t('ui.control.fileListError', 'Error loading file list.')));
+        fileListEl.replaceChildren(createMessageItem(t('ui.control.fileListError', 'Could not load the file list.')));
     }
 }
 
 function setupServerActions() {
     const btnRestart = document.getElementById('btn-restart-server') as HTMLButtonElement | null;
+    const dialog = document.getElementById('restart-server-dialog') as HTMLDialogElement | null;
 
     if (btnRestart) {
         // Wait for the server's authoritative error state before allowing a restart.
@@ -172,15 +174,20 @@ function setupServerActions() {
         });
     }
 
-    btnRestart?.addEventListener('click', async () => {
-        if (confirm(t('ui.control.restartConfirm', 'Are you sure you want to restart the server?'))) {
-            try {
-                await restartServer();
-                alert(t('ui.control.restartSent', 'Server restart command sent.'));
-            } catch (e) {
-                console.error(e);
-                alert(t('ui.control.restartFailed', 'Failed to restart server.'));
-            }
+    // A restart ends whatever is running, so it asks first, in a dialog with its own E-stop button rather than with
+    // confirm(), which would block the whole page.
+    btnRestart?.addEventListener('click', () => {
+        if (dialog && !dialog.open) dialog.showModal();
+    });
+    document.getElementById('btn-restart-server-keep')?.addEventListener('click', () => dialog?.close());
+    document.getElementById('btn-restart-server-confirm')?.addEventListener('click', async () => {
+        dialog?.close();
+        try {
+            await restartServer();
+            notify(t('ui.control.restartSent', 'Restart request sent. The page will reload when the server is back.'));
+        } catch (e) {
+            console.error(e);
+            notify(t('ui.control.restartFailed', 'Could not restart the server.'), 'error');
         }
     });
 }
@@ -203,15 +210,17 @@ function estimateText(state: string, estimate: Record<string, any>): string {
     const total = typeof estimate['Total time'] === 'number' ? estimate['Total time'] : NaN;
     if (state === 'estimating') {
         const percent = typeof estimate['Accounted for'] === 'number' ? Math.round(estimate['Accounted for']) : 0;
-        return t('ui.control.estimating', 'Estimating: {time} so far, {percent} % of the file accounted for', { time: formatDuration(total), percent });
+        return t('ui.control.estimating', 'Estimating… {time} so far ({percent} % processed)', { time: formatDuration(total), percent });
     }
     if (state === 'cancelled') return t('ui.control.estimateCancelled', 'Estimate cancelled');
     if (state !== 'estimated') return '';
 
-    let text = t('ui.control.estimated', 'Estimated print time {time}', { time: formatDuration(total) });
+    let text = t('ui.control.estimated', 'Estimated time: {time}', { time: formatDuration(total) });
     const waits = typeof estimate['Unknown waits'] === 'number' ? estimate['Unknown waits'] : 0;
-    if (waits > 0) {
-        text += t('ui.control.estimatedWaits', ', plus {count} waits of unknown length ({reasons})', { count: waits, reasons: estimate.Waits ?? '' });
+    if (waits === 1) {
+        text += t('ui.control.estimatedWaitSingle', ', plus 1 wait of unknown duration ({reasons})', { reasons: estimate.Waits ?? '' });
+    } else if (waits > 1) {
+        text += t('ui.control.estimatedWaits', ', plus {count} waits of unknown duration ({reasons})', { count: waits, reasons: estimate.Waits ?? '' });
     }
     const problemLine = typeof estimate['Problem line'] === 'number' ? estimate['Problem line'] : 0;
     if (problemLine > 0) {

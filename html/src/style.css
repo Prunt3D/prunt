@@ -698,8 +698,8 @@ input:focus-visible + .slider { outline: 2px solid var(--focus); outline-offset:
 .modal-content { display: flex; flex-direction: column; max-height: 80vh; max-height: min(80dvh, calc(100dvh - 32px)); overflow-y: auto; }
 .modal-header { display: flex; flex-shrink: 0; justify-content: space-between; align-items: center; gap: var(--space-3); padding: var(--space-4) var(--space-6); border-bottom: var(--stroke-frame) solid var(--ink); }
 .modal-header h3 { margin: 0; font-size: 24px; line-height: 1.1; letter-spacing: .02em; }
-.firmware-update-modal, .cancel-gcode-modal { max-width: 520px; }
-.firmware-update-body, .cancel-gcode-body { min-height: 0; overflow-y: auto; padding: var(--space-6); line-height: 1.6; }
+.firmware-update-modal, .cancel-gcode-modal, .restart-server-modal { max-width: 520px; }
+.firmware-update-body, .cancel-gcode-body, .restart-server-body { min-height: 0; overflow-y: auto; padding: var(--space-6); line-height: 1.6; }
 .config-changes-modal { max-width: 720px; }
 .config-changes-body { min-height: 0; overflow-y: auto; padding: var(--space-6); line-height: 1.5; }
 .config-changes-body > p { margin: 0 0 var(--space-4); }
@@ -733,6 +733,26 @@ input:focus-visible + .slider { outline: 2px solid var(--focus); outline-offset:
 .config-change-before { color: var(--ink-muted); text-decoration: line-through; }
 .config-change-note { font-size: 13px; color: var(--caution); }
 .modal-footer { flex-shrink: 0; padding: var(--space-3) var(--space-6); border-top: var(--stroke-hair) solid var(--construction); display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--space-2); }
+
+/* ---------- Notices ---------- */
+
+/* Bottom right, clear of the top bar's E-stop. The region itself lets clicks through to the page below it. */
+.notices {
+  position: fixed; right: var(--space-4); bottom: var(--space-4); z-index: 30; display: flex; flex-direction: column;
+  gap: var(--space-2); width: min(420px, calc(100vw - 2 * var(--space-4))); pointer-events: none;
+}
+.notices > div { display: flex; flex-direction: column; gap: var(--space-2); }
+.notice {
+  display: flex; align-items: flex-start; gap: var(--space-3); padding: var(--space-3) var(--space-3) var(--space-3) var(--space-4);
+  border: var(--stroke-frame) solid var(--ink); background: var(--sheet); color: var(--ink); pointer-events: auto;
+}
+.notice[data-tone="error"] { border-color: var(--fault); background: var(--fault-soft); }
+.notice p { flex: 1; margin: 0; line-height: 1.5; white-space: pre-line; overflow-wrap: anywhere; }
+.notice-dismiss {
+  flex-shrink: 0; width: 24px; height: 24px; padding: 0; border: var(--stroke-thin) solid var(--construction);
+  background: transparent; color: var(--ink-muted); cursor: pointer; font-family: var(--font-mono); line-height: 1;
+}
+.notice-dismiss:hover { border-color: var(--ink); color: var(--ink); }
 
 .theme-select { font-size: 14px; }
 
@@ -821,7 +841,7 @@ input:focus-visible + .slider { outline: 2px solid var(--focus); outline-offset:
   .config-browser .form-control-row { flex-wrap: wrap; }
   .config-browser .form-control-row > input { flex-basis: 120px; }
   .config-browser .form-control-row > span { flex-shrink: 1; overflow-wrap: anywhere; }
-  .modal-header, .modal-footer, .firmware-update-body, .cancel-gcode-body { padding: var(--space-4); }
+  .modal-header, .modal-footer, .firmware-update-body, .cancel-gcode-body, .restart-server-body { padding: var(--space-4); }
   .smart-plug { padding-inline: 16px; }
   .server-exception-banner { grid-template-columns: minmax(0, 1fr); }
   .server-exception-banner strong { border-right: 0; border-bottom: var(--stroke-frame) solid currentColor; padding: var(--space-2) var(--space-4); }

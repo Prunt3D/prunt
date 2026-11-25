@@ -9,6 +9,7 @@ import { initSmartPlug } from './smart_plugs.js';
 import { initLogView } from './log_view.js';
 import { initSetupView } from './setup_view.js';
 import { initLocalization, onLocaleChange, setTranslatedText, t } from './localization.js';
+import { notify } from './notices.js';
 import { activateView, setNavigationOpen } from './navigation.js';
 
 export async function initUI() {
@@ -74,7 +75,7 @@ function setupUpdatePrompt() {
                 title.textContent = t('ui.update.requiredTitle', 'Firmware update required');
                 message.textContent = t(
                     'ui.update.requiredMessage',
-                    'The controller firmware must be updated before Prunt can start. Confirm when you are ready to begin.'
+                    'The board firmware needs to be updated before Prunt can start. Click Update firmware when you are ready to begin.'
                 );
                 allowButton.textContent = t('ui.update.allow', 'Update firmware');
                 allowButton.hidden = false;
@@ -86,7 +87,7 @@ function setupUpdatePrompt() {
                 title.textContent = t('ui.update.runningTitle', 'Updating firmware');
                 message.textContent = t(
                     'ui.update.runningMessage',
-                    'The firmware update is in progress.'
+                    'Updating the board firmware… Please wait for it to finish.'
                 );
                 allowButton.hidden = true;
                 allowButton.disabled = true;
@@ -110,7 +111,7 @@ function setupUpdatePrompt() {
         } catch (error) {
             console.error(error);
             allowButton.disabled = false;
-            alert(t('ui.update.allowFailed', 'Failed to start the firmware update.'));
+            notify(t('ui.update.allowFailed', 'Could not start the firmware update.'), 'error');
         }
     });
 
@@ -136,9 +137,11 @@ function updateServerExceptionBanner(serverException: ServerException | null) {
 
     const isFatal = serverException.Fatal === true;
     banner.classList.toggle('fatal', isFatal);
-    title.textContent = isFatal
-        ? t('ui.serverException.fatalTitle', 'Fatal server error')
-        : t('ui.serverException.title', 'Server error');
+    setTranslatedText(
+        title,
+        isFatal ? 'ui.serverException.fatalTitle' : 'ui.serverException.title',
+        isFatal ? 'Fatal server error' : 'Server error'
+    );
     message.textContent = serverException.Message;
     banner.hidden = false;
 }
@@ -187,7 +190,7 @@ function setupGlobalControls() {
             console.log("Machine paused");
         } catch (e) {
             console.error(e);
-            alert(t('ui.global.pauseFailed', 'Failed to pause machine.'));
+            notify(t('ui.global.pauseFailed', 'Could not pause the machine.'), 'error');
         }
     });
 
@@ -197,7 +200,7 @@ function setupGlobalControls() {
             console.log("Machine resumed");
         } catch (e) {
             console.error(e);
-            alert(t('ui.global.resumeFailed', 'Failed to resume machine.'));
+            notify(t('ui.global.resumeFailed', 'Could not resume the machine.'), 'error');
         }
     });
 
@@ -217,7 +220,7 @@ function setupEmergencyStopControl() {
             } catch (e) {
                 console.error(e);
                 const reason = e instanceof Error ? e.message : String(e);
-                alert(t('ui.global.emergencyStopFailed', 'Emergency stop failed: {reason}', { reason }));
+                notify(t('ui.global.emergencyStopFailed', 'Emergency stop failed: {reason}', { reason }), 'error');
             }
         });
     }
@@ -247,7 +250,7 @@ function setupCancelControl() {
         } catch (e) {
             console.error(e);
             const reason = e instanceof Error ? e.message : String(e);
-            alert(t('ui.global.cancelFailed', 'Failed to cancel G-code: {reason}', { reason }));
+            notify(t('ui.global.cancelFailed', 'Could not cancel G-code: {reason}', { reason }), 'error');
         } finally {
             setTranslatedText(btnCancel, 'ui.global.cancel', 'Cancel');
             btnCancel.disabled = false;

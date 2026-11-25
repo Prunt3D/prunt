@@ -5,7 +5,7 @@
     <meta http-equiv="Content-Security-Policy" content="script-src 'self'; object-src 'none'; base-uri 'self'">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content">
     <meta name="color-scheme" content="light dark">
-    <title data-i18n="ui.app.title">Prunt User Interface</title>
+    <title data-i18n="ui.app.title">Prunt</title>
     <link rel="icon" href="favicon.ico" sizes="32x32">
     <link rel="icon" href="favicon.svg" type="image/svg+xml" media="(prefers-color-scheme: light)">
     <link rel="icon" href="favicon-dark.svg" type="image/svg+xml" media="(prefers-color-scheme: dark)">
@@ -17,7 +17,7 @@
 </head>
 <body>
     <div id="server-exception-banner" class="server-exception-banner" role="alert" aria-live="assertive" hidden>
-        <strong id="server-exception-title">Server error</strong>
+        <strong id="server-exception-title" data-i18n="ui.serverException.title">Server error</strong>
         <pre id="server-exception-message"></pre>
     </div>
 
@@ -27,7 +27,7 @@
                 <h3 id="firmware-update-title">Firmware update required</h3>
             </div>
             <div class="firmware-update-body">
-                <p id="firmware-update-message">The board firmware must be updated before Prunt can start. Confirm when you are ready to begin.</p>
+                <p id="firmware-update-message">The board firmware needs to be updated before Prunt can start. Click Update firmware when you are ready to begin.</p>
             </div>
             <div class="modal-footer">
                 <button id="btn-allow-firmware-update" class="btn btn-primary">Update firmware</button>
@@ -42,7 +42,7 @@
                 <button type="button" class="btn btn-emergency-stop" data-i18n="ui.global.emergencyStop" title="Immediately stop all motors and heaters, even while homing. You will need to restart the server to resume." data-i18n-title="ui.global.emergencyStopHint">E-stop</button>
             </div>
             <div class="cancel-gcode-body">
-                <p id="cancel-gcode-message" data-i18n="ui.global.cancelMessage">The machine stops where it is, and the running file and every queued command are discarded. A cancelled file can not be resumed.</p>
+                <p id="cancel-gcode-message" data-i18n="ui.global.cancelMessage">Motion already sent to the machine runs on for a few seconds as it slows to a stop, so the machine may not stop where it is now. The running file and all queued commands are then discarded. A cancelled file cannot be resumed. To stop at once, even while homing, use E-stop.</p>
             </div>
             <div class="modal-footer">
                 <button type="button" id="btn-cancel-gcode-keep" class="btn btn-secondary" autofocus data-i18n="ui.global.cancelKeep">Keep running</button>
@@ -60,11 +60,33 @@
             <div id="config-changes-body" class="config-changes-body" tabindex="-1"></div>
             <div id="config-changes-update" class="config-changes-update" role="alert" hidden>
                 <p id="config-changes-update-message"></p>
-                <button type="button" id="btn-config-changes-update" class="btn btn-sm btn-secondary">Show the new changes</button>
+                <button type="button" id="btn-config-changes-update" class="btn btn-sm btn-secondary">Show new changes</button>
             </div>
             <div id="config-changes-actions" class="modal-footer"></div>
         </div>
     </dialog>
+
+    <dialog id="restart-server-dialog" class="modal restart-server-modal" aria-labelledby="restart-server-title" aria-describedby="restart-server-message">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h3 id="restart-server-title" data-i18n="ui.control.restartTitle">Restart the server?</h3>
+                <button type="button" class="btn btn-emergency-stop" data-i18n="ui.global.emergencyStop" title="Immediately stop all motors and heaters, even while homing. You will need to restart the server to resume." data-i18n-title="ui.global.emergencyStopHint">E-stop</button>
+            </div>
+            <div class="restart-server-body">
+                <p id="restart-server-message" data-i18n="ui.control.restartConfirm">Restarting ends whatever is running, resets the hardware and starts again with the saved configuration. This page reloads once the server is back.</p>
+            </div>
+            <div class="modal-footer">
+                <button type="button" id="btn-restart-server-keep" class="btn btn-secondary" autofocus data-i18n="ui.control.restartKeep">Keep running</button>
+                <button type="button" id="btn-restart-server-confirm" class="btn btn-danger" data-i18n="ui.control.restartServer">Restart server</button>
+            </div>
+        </div>
+    </dialog>
+
+    <!-- Results of actions, shown without blocking the page so the E-stop stays usable. See notices.ts. -->
+    <div class="notices">
+        <div id="notices-alert" role="alert"></div>
+        <div id="notices-status" role="status"></div>
+    </div>
 
     <header class="topbar">
         <div class="brand-controls">
@@ -90,10 +112,10 @@
             </div>
         </div>
         <div class="global-controls">
-            <button id="btn-emergency-stop" class="btn btn-emergency-stop" data-i18n="ui.global.emergencyStop" title="Stop every motor and heater at once, even while homing. Restart the server to continue." data-i18n-title="ui.global.emergencyStopHint">E-stop</button>
+            <button id="btn-emergency-stop" class="btn btn-emergency-stop" data-i18n="ui.global.emergencyStop" title="Immediately stop all motors and heaters, even while homing. You will need to restart the server to resume." data-i18n-title="ui.global.emergencyStopHint">E-stop</button>
             <button id="btn-pause" class="btn btn-warning" data-i18n="ui.global.pause">Pause</button>
             <button id="btn-resume" class="btn btn-success" data-i18n="ui.global.resume">Resume</button>
-            <button id="btn-cancel" class="btn btn-danger" data-i18n="ui.global.cancel" title="Stop the machine and discard the running file and every queued command." data-i18n-title="ui.global.cancelHint">Cancel</button>
+            <button id="btn-cancel" class="btn btn-danger" data-i18n="ui.global.cancel" title="Stop the current job and clear all queued commands." data-i18n-title="ui.global.cancelHint">Cancel</button>
             <span id="connection-status" class="status-indicator disconnected" data-i18n="ui.connection.disconnected">Disconnected</span>
         </div>
     </header>
@@ -121,10 +143,10 @@
                     <span data-i18n="ui.nav.config">Configuration</span>
                     <span class="nav-error-icon" title="Configuration contains errors" data-i18n-title="ui.nav.configErrors"></span>
                 </button></li>
-                <li><button type="button" class="nav-item" data-target="control-view" data-i18n="ui.nav.control">Machine Control</button></li>
+                <li><button type="button" class="nav-item" data-target="control-view" data-i18n="ui.nav.control">Machine control</button></li>
                 <li><button type="button" class="nav-item" data-target="setup-view" data-i18n="ui.nav.setup">Setup</button></li>
-                <li><button type="button" class="nav-item" data-target="gcode-entry-view" data-i18n="ui.nav.gcodeEntry">G-Code Entry</button></li>
-                <li><button type="button" class="nav-item" data-target="gcode-explorer-view" data-i18n="ui.nav.gcode">G-Code Explorer</button></li>
+                <li><button type="button" class="nav-item" data-target="gcode-entry-view" data-i18n="ui.nav.gcodeEntry">G-code entry</button></li>
+                <li><button type="button" class="nav-item" data-target="gcode-explorer-view" data-i18n="ui.nav.gcode">G-code explorer</button></li>
                 <li><button type="button" class="nav-item" data-target="log-view">
                     <span data-i18n="ui.nav.log">Log</span>
                     <span id="log-unread-count" class="log-unread-count" hidden></span>
@@ -133,9 +155,9 @@
             <div class="sidebar-footer">
                 <label for="theme-select" class="sidebar-footer-title" data-i18n="ui.sidebar.theme">Theme</label>
                 <select id="theme-select" class="theme-select">
-                    <option value="auto" data-i18n="ui.theme.auto">System Auto</option>
-                    <option value="light" data-i18n="ui.theme.light">Light Mode</option>
-                    <option value="dark" data-i18n="ui.theme.dark">Dark Mode</option>
+                    <option value="auto" data-i18n="ui.theme.auto">System</option>
+                    <option value="light" data-i18n="ui.theme.light">Light</option>
+                    <option value="dark" data-i18n="ui.theme.dark">Dark</option>
                 </select>
             </div>
             <div class="sidebar-footer">
@@ -176,7 +198,7 @@
                             <span class="sr-only" data-i18n="ui.config.searchLabel">Search all settings</span>
                             <input type="search" id="config-search" placeholder="Find a setting…" data-i18n-placeholder="ui.config.searchPlaceholder">
                         </label>
-                        <button id="btn-save-config" class="btn btn-primary" data-i18n="ui.config.saveChanges">Save Changes</button>
+                        <button id="btn-save-config" class="btn btn-primary" data-i18n="ui.config.saveChanges">Save changes</button>
                     </div>
                 </div>
                 <div id="config-stored-changes" class="config-stored-changes" role="status" hidden>
@@ -190,10 +212,10 @@
                 <div class="config-browser">
                     <aside class="config-category-sidebar">
                         <h3 data-i18n="ui.config.categoriesLabel">Categories</h3>
-                        <nav id="config-categories" aria-label="Configuration categories"></nav>
+                        <nav id="config-categories" aria-label="Categories"></nav>
                         <details class="config-display-options">
                             <summary data-i18n="ui.config.displayOptions">Display options</summary>
-                            <label><input type="checkbox" id="config-dev-mode-toggle"><span data-i18n="ui.config.devMode">Dev Mode</span></label>
+                            <label><input type="checkbox" id="config-dev-mode-toggle"><span data-i18n="ui.config.devMode">Developer mode</span></label>
                             <label><input type="checkbox" id="config-experimental-toggle"><span data-i18n="ui.config.showExperimental">Show experimental options</span></label>
                         </details>
                     </aside>
@@ -212,49 +234,49 @@
 
             <section id="control-view" class="view">
                 <div class="view-header">
-                    <h2 data-i18n="ui.control.title">Machine Control & Files</h2>
+                    <h2 data-i18n="ui.control.title">Machine control &amp; files</h2>
                 </div>
                 
                 <div class="machine-control-layout">
                     <section class="machine-control-section file-upload-section">
-                        <h3 data-i18n="ui.control.fileUpload">File Upload</h3>
+                        <h3 data-i18n="ui.control.fileUpload">File upload</h3>
                         <button type="button" class="drop-zone" id="drop-zone">
-                            <span data-i18n="ui.control.dropZone">Drag & Drop G-Code file here or click to select</span>
+                            <span data-i18n="ui.control.dropZone">Drop a G-code file here, or click to browse</span>
                         </button>
                         <input type="file" id="file-input" hidden>
                     </section>
 
                     <section class="machine-control-section uploaded-files-section">
-                        <h3 data-i18n="ui.control.uploadedFiles">Uploaded Files</h3>
+                        <h3 data-i18n="ui.control.uploadedFiles">Uploaded files</h3>
                         <ul id="file-list" class="file-list">
                             <!-- Files injected here -->
                         </ul>
                     </section>
 
                     <section class="machine-control-section system-actions-section">
-                        <h3 data-i18n="ui.control.systemActions">System Actions</h3>
-                        <button id="btn-restart-server" class="btn btn-danger" data-i18n="ui.control.restartServer" disabled>Restart Server</button>
+                        <h3 data-i18n="ui.control.systemActions">System actions</h3>
+                        <button id="btn-restart-server" class="btn btn-danger" data-i18n="ui.control.restartServer" disabled>Restart server</button>
                     </section>
                 </div>
             </section>
 
             <section id="setup-view" class="view">
                 <div class="view-header">
-                    <h2 data-i18n="ui.setup.title">Setup Wizards</h2>
+                    <h2 data-i18n="ui.setup.title">Setup wizards</h2>
                 </div>
                 <div id="setup-content" class="setup-content"></div>
             </section>
 
             <section id="gcode-entry-view" class="view">
                 <div class="view-header">
-                    <h2 data-i18n="ui.gcodeEntry.title">G-Code Entry</h2>
+                    <h2 data-i18n="ui.gcodeEntry.title">G-code entry</h2>
                 </div>
 
                 <div class="gcode-entry-layout">
                     <div class="gcode-entry-panel">
                         <div id="gcode-entry-history" class="gcode-entry-history" aria-live="polite"></div>
                         <p id="gcode-entry-status" class="gcode-entry-status text-muted" data-i18n="ui.gcodeEntry.loading">
-                            Loading G-Code schema...
+                            Loading G-code reference…
                         </p>
                         <div class="gcode-entry-input-shell">
                             <div id="gcode-entry-popup" class="gcode-entry-popup" aria-live="polite"></div>
@@ -276,14 +298,14 @@
 
             <section id="gcode-explorer-view" class="view">
                 <div class="view-header">
-                    <h2 data-i18n="ui.gcode.title">G-Code Explorer</h2>
+                    <h2 data-i18n="ui.gcode.title">G-code explorer</h2>
                     <div class="header-actions">
                         <label class="gcode-group-control">
                             <span class="toggle-switch">
                                 <input type="checkbox" id="gcode-group-toggle" checked>
                                 <span class="slider"></span>
                             </span>
-                            <span class="toggle-label" data-i18n="ui.gcode.groupByModule">Group by Module</span>
+                            <span class="toggle-label" data-i18n="ui.gcode.groupByModule">Group by module</span>
                         </label>
                     </div>
                 </div>

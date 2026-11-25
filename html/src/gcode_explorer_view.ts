@@ -40,7 +40,7 @@ export async function initGcodeExplorerView() {
         console.error("Failed to fetch gcode schema", e);
         const error = document.createElement('p');
         error.className = 'error-message error-block';
-        error.innerText = t('ui.gcode.loadFailed', 'Failed to load G-Code schema.');
+        error.innerText = t('ui.gcode.loadFailed', 'Could not load the G-code command list.');
         container.replaceChildren(error);
     }
 }
@@ -95,7 +95,7 @@ function renderGcodeExplorer(container: HTMLElement, schema: any) {
     if (container.children.length === 0) {
         const empty = document.createElement('p');
         empty.className = 'text-muted';
-        empty.innerText = t('ui.gcode.noCommands', 'No G-Code commands available.');
+        empty.innerText = t('ui.gcode.noCommands', 'No G-code commands available.');
         container.replaceChildren(empty);
     }
 }

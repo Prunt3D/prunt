@@ -210,7 +210,7 @@ function renderList(): HTMLElement {
     const section = el('section', 'setup-list');
     section.appendChild(el('h3', '', t('ui.setup.available', 'Available wizards')));
     if (!wizards.length) {
-        section.appendChild(el('p', 'description', t('ui.setup.none', 'The running modules offer no setup wizards.')));
+        section.appendChild(el('p', 'description', t('ui.setup.none', 'No setup wizards are available.')));
         return section;
     }
 
@@ -249,7 +249,7 @@ function renderList(): HTMLElement {
         }
         if (startFailure?.wizard === wizard.ID) card.appendChild(el('p', 'setup-reason', startFailure.message));
         const start = button(t('ui.setup.start', 'Start'), 'btn btn-primary', () => void start_(wizard.ID), busy || !wizard.Available);
-        if (busy) start.title = t('ui.setup.busy', 'Another setup wizard is running.');
+        if (busy) start.title = t('ui.setup.busy', 'Another setup wizard is already running.');
         card.appendChild(start);
         section.appendChild(card);
     }
@@ -291,10 +291,10 @@ function renderRun(run: WizardState): HTMLElement {
     if (run.Phase === 'WORKING' || run.Phase === 'STARTING' || (run.Phase === 'WAITING_FOR_ANSWER' && !waiting)) {
         section.appendChild(el('p', 'setup-working', t('ui.setup.working', 'Working…')));
     }
-    if (run.Phase === 'FINISHED') section.appendChild(el('p', 'setup-outcome', t('ui.setup.finished', 'The wizard has finished.')));
-    if (run.Phase === 'CANCELLED') section.appendChild(el('p', 'setup-outcome', t('ui.setup.cancelled', 'The wizard was cancelled.')));
+    if (run.Phase === 'FINISHED') section.appendChild(el('p', 'setup-outcome', t('ui.setup.finished', 'Setup wizard finished.')));
+    if (run.Phase === 'CANCELLED') section.appendChild(el('p', 'setup-outcome', t('ui.setup.cancelled', 'Setup wizard cancelled.')));
     if (run.Phase === 'FAILED') {
-        section.appendChild(el('p', 'setup-reason', t('ui.setup.failed', 'The wizard failed: {message}', { message: run.Message })));
+        section.appendChild(el('p', 'setup-reason', t('ui.setup.failed', 'Setup wizard failed: {message}', { message: run.Message })));
     }
     if (feedback) section.appendChild(el('p', 'setup-reason', feedback));
 

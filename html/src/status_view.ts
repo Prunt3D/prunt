@@ -138,7 +138,9 @@ let layout: Layout = loadLayout();
 let bindings: (() => void)[] = [];
 let charts: Chart[] = [];
 const historyTimes: number[] = [];
-const historyValues = new Map<string, number[]>();
+// A missing sample is null, never NaN: uPlot treats null as a gap but takes NaN as a value, so one NaN in a plot's
+// window would make its shared y scale NaN and blank every series in it.
+const historyValues = new Map<string, (number | null)[]>();
 let lastSampleMs = 0;
 
 const chartResizeObserver = new ResizeObserver(entries => {
@@ -503,7 +505,7 @@ const CELLS: CellDef[][] = [
     ],
     [
         { id: 'fans', title: () => t('ui.status.cell.fans', 'Fans'), available: () => hasGroup(FANS, 'Speed') || enabledTachometers().length > 0, build: buildFanCell },
-        { id: 'inputs', title: () => t('ui.status.cell.inputs', 'Inputs and drivers'), available: () => hasGroup(SWITCHES, 'Triggered') || !!schema[DRIVERS], build: buildInputCell },
+        { id: 'inputs', title: () => t('ui.status.cell.inputs', 'Inputs & drivers'), available: () => hasGroup(SWITCHES, 'Triggered') || !!schema[DRIVERS], build: buildInputCell },
     ],
 ];
 
@@ -553,7 +555,7 @@ function renderHiddenCells(hidden: CellDef[]) {
     strip.replaceChildren();
     strip.hidden = !editing;
     if (!editing) return;
-    strip.appendChild(el('p', 'st-hint', t('ui.status.editHint', 'Hide the parts of the overview you don\'t need. Chart any number with the plot buttons in All values.')));
+    strip.appendChild(el('p', 'st-hint', t('ui.status.editHint', 'Hide overview panels you do not need. To chart any numeric value, click its plot button in All values below.')));
     for (const def of hidden) {
         const show = el('button', 'btn btn-sm', t('ui.status.show', 'Show {cell}', { cell: def.title() }));
         show.type = 'button';
@@ -610,7 +612,7 @@ function buildEstimate(cell: HTMLElement): () => void {
     const problem = el('div', 'st-wait st-problem');
     const problemText = el('span');
     problem.append(el('b', '', t('ui.status.estimate.problemLabel', 'Will stop')), problemText);
-    const note = el('p', 'st-estimate-note', t('ui.status.estimate.assumption', 'Estimates assume that motion planning keeps up with the machine.'));
+    const note = el('p', 'st-estimate-note', t('ui.status.estimate.assumption', 'Estimates assume the controller can plan moves as fast as the machine runs.'));
     block.append(bar, headline, detail, waits, problem, note);
     cell.appendChild(block);
 
@@ -642,25 +644,25 @@ function buildEstimate(cell: HTMLElement): () => void {
         let main = '';
         let sub = '';
         if (phase === 'estimating') {
-            main = t('ui.status.estimate.estimating', 'Estimating print time');
-            sub = t('ui.status.estimate.soFar', '{time} so far, {percent} of {file} accounted for', {
+            main = t('ui.status.estimate.estimating', 'Estimating print time…');
+            sub = t('ui.status.estimate.soFar', '{time} so far ({percent} of {file} processed)', {
                 time: formatDuration(total),
                 percent: formatPercent(numberAt(REPORTER, ESTIMATE, 'Accounted for') / 100),
                 file: shortName,
             });
         } else if (phase === 'cancelled') {
-            main = t('ui.status.estimate.cancelled', 'Estimate of {file} cancelled', { file: shortName });
+            main = t('ui.status.estimate.cancelled', 'Estimate cancelled for {file}', { file: shortName });
         } else if (running) {
             main = t('ui.status.estimate.left', '{time} left', { time: formatDuration(left) });
             if (Number.isFinite(error) && error >= 1) main += ` ${t('ui.status.estimate.within', '(± {time})', { time: formatDuration(error) })}`;
             if (unknownLeft > 0) {
-                sub = t('ui.status.estimate.finishAfterWaits', 'Done about {time}, after the waits below', { time: formatClock(new Date(Date.now() + left * 1000)) });
+                sub = t('ui.status.estimate.finishAfterWaits', 'Finishes around {time}, plus the waits below', { time: formatClock(new Date(Date.now() + left * 1000)) });
             } else {
-                sub = t('ui.status.estimate.finish', 'Done about {time}', { time: formatClock(new Date(Date.now() + left * 1000)) });
+                sub = t('ui.status.estimate.finish', 'Finishes around {time}', { time: formatClock(new Date(Date.now() + left * 1000)) });
             }
-            sub += ` · ${t('ui.status.estimate.total', 'Estimated {time} in all', { time: formatDuration(total) })}`;
+            sub += ` · ${t('ui.status.estimate.total', 'Estimated total: {time}', { time: formatDuration(total) })}`;
         } else {
-            main = t('ui.status.estimate.estimated', 'Estimated {time}', { time: formatDuration(total) });
+            main = t('ui.status.estimate.estimated', 'Estimated time: {time}', { time: formatDuration(total) });
             sub = shortName;
         }
         setText(headline, main);
@@ -669,11 +671,17 @@ function buildEstimate(cell: HTMLElement): () => void {
 
         const waitCount = running ? unknownLeft : unknown;
         waits.hidden = !(waitCount > 0);
-        setText(waits, waitCount > 0
-            ? t(running ? 'ui.status.estimate.waitsLeft' : 'ui.status.estimate.waits',
-                running ? 'Plus {count} waits of unknown length ahead: {reasons}' : 'Plus {count} waits of unknown length: {reasons}',
-                { count: formatNumber(waitCount, 0, true), reasons })
-            : '');
+        let waitsText = '';
+        if (waitCount === 1) {
+            waitsText = running
+                ? t('ui.status.estimate.waitLeftSingle', 'Plus 1 wait of unknown duration remaining: {reasons}', { reasons })
+                : t('ui.status.estimate.waitSingle', 'Plus 1 wait of unknown duration: {reasons}', { reasons });
+        } else if (waitCount > 1) {
+            waitsText = running
+                ? t('ui.status.estimate.waitsLeft', 'Plus {count} waits of unknown duration remaining: {reasons}', { count: formatNumber(waitCount, 0, true), reasons })
+                : t('ui.status.estimate.waits', 'Plus {count} waits of unknown duration: {reasons}', { count: formatNumber(waitCount, 0, true), reasons });
+        }
+        setText(waits, waitsText);
 
         const problemLine = numberAt(REPORTER, ESTIMATE, 'Problem line');
         problem.hidden = !(problemLine > 0);
@@ -1018,13 +1026,13 @@ function buildMotionCell(cell: HTMLElement) {
     if (keysOf(REPORTER, LIVE_OVERRIDES).includes('Feedrate scale')) {
         rates.appendChild(overrideStepper(
             t('ui.status.feed', 'Feed'), LIVE_OVERRIDES, 'Feedrate scale', () => 100,
-            percent => t('ui.status.action.feed', 'Feed {percent} %', { percent }),
+            percent => t('ui.status.action.feed', 'Set feed to {percent} %', { percent }),
             setFeedrateScale, feedback));
     }
     if (keysOf(REPORTER, LIVE_OVERRIDES).includes('Flow scale')) {
         rates.appendChild(overrideStepper(
             t('ui.status.flow', 'Flow'), LIVE_OVERRIDES, 'Flow scale', maxFlowPercent,
-            percent => t('ui.status.action.flow', 'Flow {percent} %', { percent }),
+            percent => t('ui.status.action.flow', 'Set flow to {percent} %', { percent }),
             setFlowScale, feedback));
     }
     if (hasGroup(MOTION, 'Modal state')) {
@@ -1185,7 +1193,7 @@ function heaterTargetControl(row: TemperatureRow, feedback: HTMLElement): HTMLEl
     input.min = '0';
     input.step = 'any';
     input.inputMode = 'decimal';
-    input.setAttribute('aria-label', t('ui.status.targetFor', 'New target for {heater}', { heater: row.title }));
+    input.setAttribute('aria-label', t('ui.status.targetFor', 'Target temperature for {heater}', { heater: row.title }));
     const apply = button(t('ui.status.set', 'Set'));
     const off = button(t('ui.status.turnOff', 'Off'));
     control.append(el('span', 'st-label', t('ui.status.target', 'target')), input, el('span', 'st-step-unit', '°C'), apply, off);
@@ -1197,8 +1205,8 @@ function heaterTargetControl(row: TemperatureRow, feedback: HTMLElement): HTMLEl
         }
         input.value = '';
         const action = target === 0
-            ? t('ui.status.action.heaterOff', '{heater} off', { heater: row.title })
-            : t('ui.status.action.heater', '{heater} to {target} °C', { heater: row.title, target: formatNumber(target, Number.isInteger(target) ? 0 : 1) });
+            ? t('ui.status.action.heaterOff', 'Turn off {heater}', { heater: row.title })
+            : t('ui.status.action.heater', 'Set {heater} to {target} °C', { heater: row.title, target: formatNumber(target, Number.isInteger(target) ? 0 : 1) });
         void runControl(feedback, action, () => setHeaterTarget(row.name, target));
     };
     apply.addEventListener('click', () => send(input.value === '' ? NaN : Number(input.value)));
@@ -1462,10 +1470,11 @@ function sampleHistory(time: number) {
                 const id = pathKey(module, group, key);
                 let series = historyValues.get(id);
                 if (!series) {
-                    series = new Array(historyTimes.length - 1).fill(NaN);
+                    series = new Array<number | null>(historyTimes.length - 1).fill(null);
                     historyValues.set(id, series);
                 }
-                series.push(numberAt(module, group, key));
+                const v = numberAt(module, group, key);
+                series.push(Number.isFinite(v) ? v : null);
             }
         }
     }

@@ -69,14 +69,16 @@ export function initLogView() {
         }
     };
 
-    output.addEventListener('scroll', () => {
+    const updateFollowOutput = () => {
         if (output.clientHeight > 0) {
             followOutput = isScrolledToBottom(output);
             if (followOutput) {
                 markReadIfVisible();
             }
         }
-    });
+    };
+
+    output.addEventListener('scroll', updateFollowOutput);
 
     clearButton.addEventListener('click', () => {
         followOutput = true;
@@ -85,13 +87,21 @@ export function initLogView() {
         showEmptyState(output);
     });
 
-    new MutationObserver(() => {
-        if (logView.classList.contains('active') && followOutput) {
-            requestAnimationFrame(() => {
-                output.scrollTop = output.scrollHeight;
-                markReadIfVisible();
-            });
+    // The browser fires no scroll event when a layout change moves the end of the log without moving scrollTop, for
+    // example when the window grows until nothing overflows while the output is scrolled to the top, so followOutput
+    // is also checked again on every resize. Hidden views are not displayed, so this also runs when the log view is
+    // shown again.
+    const recheckOutput = () => {
+        if (followOutput) {
+            output.scrollTop = output.scrollHeight;
         }
+        updateFollowOutput();
+    };
+    new ResizeObserver(recheckOutput).observe(output);
+    // Leaving the log view and coming back before the browser reports the hidden size leaves the resize observer
+    // nothing new to report, so the output is also checked whenever the view is shown.
+    new MutationObserver(() => {
+        if (logView.classList.contains('active')) recheckOutput();
     }).observe(logView, { attributes: true, attributeFilter: ['class'] });
 
     onLocaleChange(() => {

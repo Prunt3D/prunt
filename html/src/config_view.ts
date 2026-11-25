@@ -2,6 +2,7 @@ import { fetchConfigSchema, fetchConfigValues, patchConfigValues } from './api.j
 import { renderDescription } from './description_markup.js';
 import { ConfigCategory, configCategoriesFromSchema, configCategoryForProperty, matchesConfigSearch } from './config_browser.js';
 import { revealConfigElement } from './navigation.js';
+import { notify } from './notices.js';
 import { onWizardsChanged, showWizard, wizardLinksFor } from './setup_view.js';
 import { wsClient } from './ws.js';
 import {
@@ -56,7 +57,7 @@ function addWizardLinks(fieldDiv: HTMLElement, path: string[]) {
         button.type = 'button';
         button.className = 'btn btn-sm btn-secondary config-wizard-link';
         const title = t(`wizard.${link.wizard.ID}.title`, link.wizard.Title);
-        button.textContent = t('ui.setup.configLink', '{title}…', { title });
+        button.textContent = t('ui.setup.configLink', 'Run {title}…', { title });
         button.addEventListener('click', () => showWizard(link.wizard.ID, link.parameters));
         holder.appendChild(button);
     }
@@ -792,7 +793,7 @@ function createVariantInput(path: string[], value: any, schema: any): HTMLElemen
         option => {
             const label = translateConfigLabel([...path, 'Children', option], option);
             return schema.Children[option].Experimental
-                ? t('ui.config.experimentalOption', '{label} (Experimental)', { label })
+                ? t('ui.config.experimentalOption', '{label} (experimental)', { label })
                 : label;
         }
     );
@@ -1413,8 +1414,8 @@ function updateStoredChangesUI() {
         banner.hidden = !pendingStored && !noticeFrom;
         banner.classList.toggle('is-notice', !pendingStored);
         message.textContent = pendingStored
-            ? t('ui.config.changes.pendingBanner', 'The stored configuration was changed elsewhere after this page loaded it. Your edits are not saved.')
-            : t('ui.config.changes.loadedBanner', 'The stored configuration was changed elsewhere. You had no unsaved edits, so this page now shows the new values.');
+            ? t('ui.config.changes.pendingBanner', 'The saved configuration changed elsewhere since this page loaded. Your edits have not been saved.')
+            : t('ui.config.changes.loadedBanner', 'The saved configuration changed elsewhere. Because you had no unsaved edits, this page has been updated automatically.');
         review.textContent = pendingStored
             ? t('ui.config.changes.review', 'Review changes')
             : t('ui.config.changes.show', 'Show changes');
@@ -1430,9 +1431,9 @@ function updateStoredChangesUI() {
         const newest = latestStored?.revision ?? baseRevision;
         update.hidden = !shownChanges || newest === shownChanges.revision;
         updateMessage.textContent = shownChanges?.stored
-            ? t('ui.config.changes.moreWhileOpen', 'More changes were saved elsewhere while this was open, and they are not in this list. If you save, they are shown to you before anything is saved.')
-            : t('ui.config.changes.moreWhileOpenNotice', 'More changes were saved elsewhere while this was open, and they are not in this list.');
-        updateButton.textContent = t('ui.config.changes.showNew', 'Show the new changes');
+            ? t('ui.config.changes.moreWhileOpen', 'More changes were saved elsewhere while this dialog was open and are not listed here. You will be shown those changes before anything is saved.')
+            : t('ui.config.changes.moreWhileOpenNotice', 'More changes were saved elsewhere while this dialog was open and are not listed here.');
+        updateButton.textContent = t('ui.config.changes.showNew', 'Show new changes');
     }
 }
 
@@ -1558,19 +1559,19 @@ function renderChangesDialog(mode: ChangesDialogMode, options: ChangesDialogOpti
                 : t('ui.config.changes.saveTitle', 'Not saved: configuration changed elsewhere');
             intro.textContent = options.again
                 ? t('ui.config.changes.saveAgainIntro',
-                    'More changes were saved elsewhere while you were reviewing, so nothing was saved. Only the changes you have not seen yet are listed. Your edits already include the changes you kept.')
+                    'Nothing was saved because more changes were saved elsewhere while you were reviewing. Only the new changes are listed below. The form already has the changes you reviewed earlier, except where your own edits replaced them.')
                 : t('ui.config.changes.saveIntro',
-                    'The stored configuration changed after this page loaded it, so nothing was saved. Settings are also saved by G-code such as M500 and by other browser tabs. Keep your edits on top of the changes below, or discard your edits.');
+                    'Nothing was saved because the configuration was updated elsewhere (for example, by M500 or another browser tab) after this page loaded. You can apply your edits on top of the changes below, or discard your edits.');
             break;
         case 'review':
             title.textContent = t('ui.config.changes.reviewTitle', 'Configuration changed elsewhere');
             intro.textContent = t('ui.config.changes.reviewIntro',
-                'The stored configuration changed after this page loaded it, and your edits are not saved. Keep your edits on top of the changes below, or discard your edits.');
+                'The saved configuration was updated elsewhere after this page loaded, and your edits are not saved yet. You can apply your edits on top of the changes below, or discard your edits.');
             break;
         case 'notice':
             title.textContent = t('ui.config.changes.noticeTitle', 'Configuration changed elsewhere');
             intro.textContent = t('ui.config.changes.noticeIntro',
-                'The stored configuration changed after this page loaded it. You had no unsaved edits, so this page now shows these values.');
+                'The saved configuration was updated elsewhere. Because you had no unsaved edits, this page now shows the new values below.');
             break;
     }
 
@@ -1586,7 +1587,7 @@ function renderChangesDialog(mode: ChangesDialogMode, options: ChangesDialogOpti
             overlapCount++;
             return changeListItem(change, {
                 kind: 'conflict',
-                text: t('ui.config.changes.conflict', 'You also edited this, to {value}. Keeping your edits replaces the stored value.', {
+                text: t('ui.config.changes.conflict', 'You also changed this to {value}. Keeping your edits will replace the saved value.', {
                     value: overlapping.map(edit => formatConfigValue(edit.path, edit.after)).join(', ')
                 })
             }, isNew);
@@ -1604,7 +1605,7 @@ function renderChangesDialog(mode: ChangesDialogMode, options: ChangesDialogOpti
         if (change.path[0] === 'Config' && editedModules.has(change.path[1])) {
             return changeListItem(change, {
                 kind: 'related',
-                text: t('ui.config.changes.related', 'You edited other settings in {module}. Check that they still fit with this change.', {
+                text: t('ui.config.changes.related', 'You also edited other settings in {module}. Make sure they still work together with this change.', {
                     module: translateConfigLabel(change.path.slice(0, 2), change.path[1])
                 })
             }, isNew);
@@ -1626,7 +1627,7 @@ function renderChangesDialog(mode: ChangesDialogMode, options: ChangesDialogOpti
         }
         const storedValue = valueAt(stored!.values, edit.path);
         return changeListItem(edit, overlapping && !sameJSON(edit.after, storedValue)
-            ? { kind: 'conflict', text: t('ui.config.changes.conflictEdit', 'Also changed elsewhere, to {value}.', { value: formatConfigValue(edit.path, storedValue) }) }
+            ? { kind: 'conflict', text: t('ui.config.changes.conflictEdit', 'Also changed elsewhere to {value}.', { value: formatConfigValue(edit.path, storedValue) }) }
             : null);
     });
 
@@ -1637,11 +1638,11 @@ function renderChangesDialog(mode: ChangesDialogMode, options: ChangesDialogOpti
         warning.className = 'config-changes-warning';
         const overlap = document.createElement('p');
         overlap.textContent = overlapCount > 0
-            ? t('ui.config.changes.overlapCount', 'Settings edited both here and elsewhere: {count}. Keeping your edits replaces their stored values.', { count: overlapCount })
-            : t('ui.config.changes.noOverlap', 'None of these settings were also edited here.');
+            ? t('ui.config.changes.overlapCount', 'Settings edited both here and elsewhere: {count}. Keeping your edits will replace their saved values.', { count: overlapCount })
+            : t('ui.config.changes.noOverlap', 'None of these settings overlap with your edits.');
         const interaction = document.createElement('p');
         interaction.textContent = t('ui.config.changes.interaction',
-            "Changes to different settings can still conflict. Check that your edits still make sense with these changes. Keep my edits puts them on top of these changes in the form without saving, so you can check the result first.");
+            'Changes to different settings can still interact. Click "Keep my edits" to apply your edits on top of these changes in the form without saving, so you can review the result first.');
         warning.append(overlap, interaction);
         body.appendChild(warning);
     }
@@ -1710,7 +1711,7 @@ async function saveConfiguration(options: { afterReview?: boolean } = {}) {
                 revealConfigElement(input.closest<HTMLElement>('.form-group') || input);
                 input.focus();
                 input.reportValidity();
-                alert(t('ui.config.validationFailed', 'Validation failed. Please correct the highlighted fields.'));
+                notify(t('ui.config.validationFailed', 'Please fix the highlighted fields before saving.'), 'error');
                 return;
             }
         }
@@ -1725,7 +1726,7 @@ async function saveConfiguration(options: { afterReview?: boolean } = {}) {
             const working = workingValues();
             const patches = working ? modulePatches(baseValues, working) : {};
             if (!working || Object.keys(patches).length === 0) {
-                alert(t('ui.config.noChanges', 'There are no unsaved edits.'));
+                notify(t('ui.config.noChanges', 'No unsaved changes.'));
                 return;
             }
 
@@ -1762,20 +1763,20 @@ async function saveConfiguration(options: { afterReview?: boolean } = {}) {
 
             const inFlightNote = Object.keys(editedInFlight).length > 0
                 ? '\n\n' + t('ui.config.editedWhileSaving',
-                    'Edits made while saving were not saved. Save again to keep them.')
+                    'Changes made while saving were not included. Click Save changes again to save them.')
                 : '';
             if (!applied) {
-                alert(t('ui.config.notSaved', 'The configuration was not saved. Please correct the highlighted errors.'));
+                notify(t('ui.config.notSaved', 'Configuration was not saved. Please fix the highlighted errors.'), 'error');
             } else if (currentErrors.length > 0) {
-                alert(t('ui.config.savedWithErrors', 'Saved with errors. Please check the notifications.')
-                    + inFlightNote);
+                notify(t('ui.config.savedWithErrors', 'Configuration saved, but some settings have errors. Check the highlighted notices.')
+                    + inFlightNote, 'error');
             } else {
-                alert(t('ui.config.saved', 'Configuration saved successfully!') + inFlightNote);
+                notify(t('ui.config.saved', 'Configuration saved.') + inFlightNote, 'info', inFlightNote !== '');
             }
         });
     } catch (e) {
         console.error("Save failed", e);
-        alert(t('ui.config.saveFailed', 'Failed to save configuration. Network error.'));
+        notify(t('ui.config.saveFailed', 'Could not save configuration due to a network error.'), 'error');
     } finally {
         saving = false;
         setSaveBusy(false);
@@ -1828,7 +1829,7 @@ function handleErrors(errors: any[]) {
 
         if (errSpan) {
             errSpan.classList.add('server-error');
-            const msgWithNote = `${err.Message} (${t('ui.config.serverErrorSuffix', 'Will only be rechecked after saving')})`;
+            const msgWithNote = `${err.Message} (${t('ui.config.serverErrorSuffix', 'rechecked after saving')})`;
             if (!errSpan.classList.contains('d-none')) {
                 errSpan.innerText += '\n' + msgWithNote;
             } else {
@@ -1839,7 +1840,7 @@ function handleErrors(errors: any[]) {
         } else if (globalErrors) {
             hasGlobal = true;
             const p = document.createElement('p');
-            p.innerText = `${err.Path.join(' -> ')}: ${err.Message} (${t('ui.config.serverErrorSuffix', 'Will only be rechecked after saving')})`;
+            p.innerText = `${err.Path.join(' -> ')}: ${err.Message} (${t('ui.config.serverErrorSuffix', 'rechecked after saving')})`;
             globalErrors.appendChild(p);
         }
 
