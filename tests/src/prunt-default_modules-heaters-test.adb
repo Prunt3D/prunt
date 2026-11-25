@@ -26,6 +26,8 @@ package body Prunt.Default_Modules.Heaters.Test is
 
    type Mock_Planner is new Planner_Interface with record
       Reject_Queue : Boolean := False;
+      Queued_Ramp  : access Duration := null;
+      --  Receives the ramp duration of each queued temperature wait unless null.
    end record;
 
    overriding
@@ -117,8 +119,19 @@ package body Prunt.Default_Modules.Heaters.Test is
          raise Gcode_Temporarily_Rejected_Error;
       elsif Extra_Data not in Heater_Temperature_Wait then
          raise Program_Error with "Expected a heater temperature wait.";
+      elsif This.Queued_Ramp /= null then
+         This.Queued_Ramp.all := Heater_Temperature_Wait (Extra_Data).Ramp_Duration;
       end if;
    end Flush;
+
+   type Mock_Pause_Context is new Pause_Context with null record;
+
+   overriding
+   function Get_Pause_Position (This : Mock_Pause_Context) return Position
+   is (raise Program_Error);
+   overriding
+   function Get_Last_Command_Index (This : Mock_Pause_Context) return Command_Index
+   is (raise Program_Error);
 
    protected type Mock_Thermistors is new My_Modules.Module_Instance_Parent
    and Thermistors_Module.Module_Instance_Interface with
@@ -340,6 +353,7 @@ package body Prunt.Default_Modules.Heaters.Test is
       Module_Instance (Heater_Ref.Get.Element.all).Validate_Extrusion_Setpoints;
 
       Settings.Heaters (H).Cold_Extrusion_Prevention := (Kind => Enabled, Minimum_Temperature => 170.0 * celsius);
+      Settings.Heaters (H).Pause_Action := (Kind => Set_Pause_Target, Target => 0.0 * celsius);
       Heater_Ref.Set (Create_Heater'Access);
       declare
          Instance : Module_Instance renames Module_Instance (Heater_Ref.Get.Element.all);
@@ -419,18 +433,124 @@ package body Prunt.Default_Modules.Heaters.Test is
          Instance.Handle_Cancel (0, 0, [others => 0.0 * mm]);
          Expect_Rejection;
 
+         --  Cancelling pauses first, and the reset that follows abandons the pause cycle without a resume, so the
+         --  pause target applied by the pause plan stays on the hardware and must be what later lines are checked
+         --  against, not the target saved before the pause.
+         Queue_Target (200.0 * celsius);
          Instance.Record_Heater_Target (H, 200.0 * celsius);
-         Instance.Save_Pause_Targets;
-         Instance.Record_Heater_Target (H, 0.0 * celsius);
-         Queue_Target (150.0 * celsius);
-         Instance.Handle_Cancel (0, 0, [others => 0.0 * mm]);
          Instance.Validate_Extrusion_Setpoints;
-         --  Resume restores the pre-pause target, not the temporary pause override.
-         Instance.Clear_Pause_Targets;
+         Instance.Handle_Pause (Planner, Mock_Pause_Context'(null record));
+         Instance.Record_Heater_Target (H, 0.0 * celsius);
+         Instance.Validate_Extrusion_Setpoints;
          Instance.Handle_Cancel (0, 0, [others => 0.0 * mm]);
          Expect_Rejection;
+         declare
+            Cleared : Boolean := False;
+         begin
+            begin
+               declare
+                  Unused : constant Heater_Target_Array := Instance.Get_Pause_Targets;
+               begin
+                  null;
+               end;
+            exception
+               when Constraint_Error =>
+                  Cleared := True;
+            end;
+            T.Assert (Cleared, "cancelling drops the targets saved by the abandoned pause");
+         end;
       end;
    end Test_Cold_Extrusion_Setpoints;
+
+   procedure Test_Bed_Wait_Ramp_Duration (T : in out Trendy_Test.Operation'Class) is
+      Device     : constant Module := (My_Modules.Module with null record);
+      Status     : constant Status_Manager.Status_Data_Collection :=
+        Status_Manager.Build_Collection (["Heaters" => Device.Status_Schema]);
+      Settings   : User_Config;
+      Sensor_Ref : My_Modules.Module_Instance_Shared_Pointers.Ref;
+      Heater_Ref : My_Modules.Module_Instance_Shared_Pointers.Ref;
+      Queued     : aliased Duration := 0.0;
+      Planner    : constant Mock_Planner := (Reject_Queue => False, Queued_Ramp => Queued'Unchecked_Access);
+      Smallest   : constant Dimensionless := Dimensionless (Duration'Small);
+      Above_Last : constant Dimensionless := Dimensionless (Duration'Last);
+      --  Duration'Last is not a Dimensionless machine number and rounds up to this.
+
+      type Accepted_Ramp is record
+         Ramp      : Dimensionless;
+         Low, High : Duration;
+      end record;
+
+      Accepted : constant array (Positive range <>) of Accepted_Ramp :=
+        [(0.0, 0.0, 0.0),
+         (Smallest, Duration'Small, Duration'Small),
+         (60.0, 60.0, 60.0),
+         (Dimensionless'Pred (Above_Last), Duration'Last - 0.000_01, Duration'Last)];
+      Rejected : constant array (Positive range <>) of Dimensionless :=
+        [-1.0, 1.0E-10, Dimensionless'Pred (Smallest), Above_Last, 1.0E12];
+
+      function Create_Sensor return My_Modules.Module_Instance_Parent'Class;
+      function Create_Heater return My_Modules.Module_Instance_Parent'Class;
+      procedure Queue (Heat_Or_Cool : Boolean; Ramp : Dimensionless);
+
+      function Create_Sensor return My_Modules.Module_Instance_Parent'Class is
+      begin
+         return Result : Mock_Thermistors;
+      end Create_Sensor;
+
+      function Create_Heater return My_Modules.Module_Instance_Parent'Class is
+      begin
+         return Result : Module_Instance do
+            Result.Initialize
+              (Settings,
+               Status.Get_Emitter ("Heaters"),
+               Sensor_Ref,
+               My_Modules.Module_Instance_Shared_Pointers.Null_Ref);
+         end return;
+      end Create_Heater;
+
+      procedure Queue (Heat_Or_Cool : Boolean; Ramp : Dimensionless) is
+      begin
+         if Heat_Or_Cool then
+            Wait_For_Bed_Temperature_Heat_Or_Cool (Heater_Ref, Planner, 60.0, Ramp);
+         else
+            Wait_For_Bed_Temperature_Heat (Heater_Ref, Planner, 60.0, Ramp);
+         end if;
+      end Queue;
+   begin
+      T.Register;
+      Settings.Gcode_Defaults := (others => (Kind => Enabled, Heater => Heater_Name'First));
+      Settings.Heaters (Heater_Name'First) := (Kind => Enabled, others => <>);
+      Sensor_Ref.Set (Create_Sensor'Access);
+      Heater_Ref.Set (Create_Heater'Access);
+
+      for Heat_Or_Cool in Boolean loop
+         for Ramp of Accepted loop
+            Queued := -1.0;
+            Queue (Heat_Or_Cool, Ramp.Ramp);
+            T.Assert
+              (Queued in Ramp.Low .. Ramp.High,
+               "M190 T" & Ramp.Ramp'Image & " queues a ramp of" & Queued'Image & ", expected" & Ramp.Low'Image);
+         end loop;
+
+         --  These used to be queued and then fail in the step generator, either converting to Duration or dividing by a
+         --  ramp which converted to zero.
+         for Ramp of Rejected loop
+            Queued := -1.0;
+            declare
+               Raised : Boolean := False;
+            begin
+               begin
+                  Queue (Heat_Or_Cool, Ramp);
+               exception
+                  when E : Gcode_Bad_Inputs_Error =>
+                     Raised := Ada.Strings.Fixed.Index (Ada.Exceptions.Exception_Message (E), "T parameter") /= 0;
+               end;
+               T.Assert (Raised, "M190 T" & Ramp'Image & " is rejected as a bad T parameter");
+               T.Assert (Queued = -1.0, "M190 T" & Ramp'Image & " is rejected before it is queued");
+            end;
+         end loop;
+      end loop;
+   end Test_Bed_Wait_Ramp_Duration;
 
    procedure Test_Heater_Release (T : in out Trendy_Test.Operation'Class) is
       Device      : constant Module := (My_Modules.Module with null record);
@@ -540,6 +660,7 @@ package body Prunt.Default_Modules.Heaters.Test is
    is (Trendy_Test.Test_Group'
          [Test_Cold_Extrusion'Unrestricted_Access,
           Test_Cold_Extrusion_Setpoints'Unrestricted_Access,
+          Test_Bed_Wait_Ramp_Duration'Unrestricted_Access,
           Test_Heater_Release'Unrestricted_Access]);
 
 end Prunt.Default_Modules.Heaters.Test;

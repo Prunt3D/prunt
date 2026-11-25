@@ -19,6 +19,7 @@
 
 with Ada.Exceptions.Is_Null_Occurrence;
 with Ada.Text_IO;
+with Prunt.UTF_8_Text_IO;
 
 package body Prunt.Exception_Occurrence_Holders is
 
@@ -46,7 +47,7 @@ package body Prunt.Exception_Occurrence_Holders is
             Fatal_Occurrence_Stored := True;
          end if;
 
-         Ada.Text_IO.Put_Line (Ada.Exceptions.Exception_Information (Occurrence));
+         UTF_8_Text_IO.Put_Line (Ada.Exceptions.Exception_Information (Occurrence));
          Ada.Text_IO.Flush;
       end Set_Fatal;
 
@@ -72,7 +73,7 @@ package body Prunt.Exception_Occurrence_Holders is
             Ada.Exceptions.Save_Occurrence (Data, Occurrence);
          end if;
 
-         Ada.Text_IO.Put_Line (Ada.Exceptions.Exception_Information (Occurrence));
+         UTF_8_Text_IO.Put_Line (Ada.Exceptions.Exception_Information (Occurrence));
          Ada.Text_IO.Flush;
       end Set_Recoverable;
 

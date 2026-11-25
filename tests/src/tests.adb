@@ -39,6 +39,8 @@ with Prunt.Default_Modules.Heaters.Test;
 with Prunt.Default_Modules.Input_Shapers;
 with Prunt.Default_Modules.Homing.No_Input_Switches_Test;
 with Prunt.Default_Modules.Input_Shapers.Test;
+with Prunt.Default_Modules.Internal_Status_Reporter;
+with Prunt.Default_Modules.Internal_Status_Reporter.Test;
 with Prunt.Default_Modules.Config_Saving;
 with Prunt.Default_Modules.Idle_Emitter;
 with Prunt.Default_Modules.Machine_Idle_Timeout;
@@ -81,6 +83,7 @@ with Prunt.Step_Generator_Timing_Test;
 with Prunt.Thermistors.Test;
 with Prunt.Motion_Planner.Trajectory.Test;
 with Prunt.TMC2240_Test_UART;
+with Prunt.UTF_8_Text_IO.Test;
 with Prunt.Worker_Release_Test_Support;
 with Trendy_Test.Reports;
 
@@ -247,6 +250,23 @@ procedure Tests is
        (Request_Smart_Plug_Shutdown => Request_Smart_Plug_Shutdown);
    package Smart_Plugs_Test is new Smart_Plugs_Module.Test (Power_Trace);
    package Power_Control_Test is new Power_Control_Module.Test (Power_Trace);
+
+   function Status_Reporter_Position return Prunt.Position is
+      use type Prunt.Length;
+   begin
+      return [others => 0.0 * Prunt.mm];
+   end Status_Reporter_Position;
+   function Status_Reporter_File_Name return VSS.Strings.Virtual_String
+   is (VSS.Strings.Empty_Virtual_String);
+   function Status_Reporter_Line return Prunt.File_Line_Count
+   is (0);
+   function Status_Reporter_Paused return Boolean
+   is (False);
+   function Status_Reporter_Axis_Is_Homed (Axis : Prunt.Axis_Name) return Boolean
+   is (True);
+   package Internal_Status_Reporter_Module is new
+     Machine_Idle_Timeout_Test_Default_Modules.Internal_Status_Reporter
+   package Internal_Status_Reporter_Test is new Internal_Status_Reporter_Module.Test;
    package Dispatch_Helpers is new Prunt.Controller_Helpers (Machine_Idle_Timeout_Test_Controller_Types);
 
    procedure Test_Smart_Plugs_Gcode_Routing (T : in out Trendy_Test.Operation'Class) is
@@ -447,6 +467,7 @@ begin
    Trendy_Test.Register (Trendy_Test.Test_Group'[Test_Smart_Plugs_Gcode_Routing'Unrestricted_Access]);
    Trendy_Test.Register (Smart_Plugs_Test.All_Tests);
    Trendy_Test.Register (Power_Control_Test.All_Tests);
+   Trendy_Test.Register (Internal_Status_Reporter_Test.All_Tests);
    Trendy_Test.Register (Motor_Drivers_Test.All_Tests);
    Trendy_Test.Register (Basic_Motor_Drivers_Test.All_Tests);
    Trendy_Test.Register (Kinematics_Test.All_Tests);
@@ -485,6 +506,7 @@ begin
    Trendy_Test.Register (Prunt.Step_Generator_Timing_Test.All_Tests);
    Trendy_Test.Register (Prunt.Thermistors.Test.All_Tests);
    Trendy_Test.Register (Prunt.Motion_Planner.Trajectory.Test.All_Tests);
+   Trendy_Test.Register (Prunt.UTF_8_Text_IO.Test.All_Tests);
 
    if Is_Xcov_Dump then
       pragma Annotate (Xcov, Dump_Buffers, "individual_test-tests.(startup)");

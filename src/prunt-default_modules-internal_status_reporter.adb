@@ -248,8 +248,8 @@ package body Prunt.Default_Modules.Internal_Status_Reporter is
    is
       Interval : Duration;
    begin
-      if S < 0.1 then
-         raise Gcode_Bad_Inputs_Error with "Position auto-report interval must be 0.1 or higher.";
+      if S /= 0.0 and then S < 0.1 then
+         raise Gcode_Bad_Inputs_Error with "Position auto-report interval must be 0 (disabled) or 0.1 or higher.";
       end if;
 
       if S > Dimensionless (Duration'Last) then

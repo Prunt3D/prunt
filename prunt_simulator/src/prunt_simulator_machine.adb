@@ -22,6 +22,7 @@ with Ada.Environment_Variables;
 with Ada.Strings;       use Ada.Strings;
 with Ada.Strings.Fixed; use Ada.Strings.Fixed;
 with Ada.Text_IO;
+with Prunt.UTF_8_Text_IO;
 with Prunt_Simulator_Hardware;
 with Prunt_Simulator_Samples;
 
@@ -488,9 +489,6 @@ package body Prunt_Simulator_Machine is
          --  adapter to have reported the cause already. The mark must happen even if reporting fails, or idle waits
          --  and producers would wait forever for this task.
          begin
-            Ada.Text_IO.Put_Line
-              (Ada.Text_IO.Standard_Error,
-               "Prunt simulator executor error: " & Ada.Exceptions.Exception_Information (Occurrence));
             if Error_Callback /= null then
                Error_Callback.all (Occurrence, True);
             end if;
@@ -500,6 +498,17 @@ package body Prunt_Simulator_Machine is
                raise;
          end;
          Command_Queue.Mark_Executor_Failed;
+
+         --  Only now, as writing blocks for as long as a stalled reader leaves the pipe full, and the controller must
+         --  not wait for that to learn of the failure and shut down.
+         begin
+            Prunt.UTF_8_Text_IO.Put_Line
+              (Ada.Text_IO.Standard_Error,
+               "Prunt simulator executor error: " & Ada.Exceptions.Exception_Information (Occurrence));
+         exception
+            when others =>
+               null;
+         end;
    end Executor;
 
    procedure Set_Reporters (Last_Command : Last_Command_Reporter; Error : Error_Reporter) is

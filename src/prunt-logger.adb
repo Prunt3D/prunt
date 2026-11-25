@@ -19,6 +19,7 @@
 
 with Ada.Exceptions;
 with Ada.Text_IO;
+with Prunt.UTF_8_Text_IO;
 with VSS.Strings.Conversions;
 
 package body Prunt.Logger is
@@ -87,7 +88,7 @@ package body Prunt.Logger is
       loop
          Message_Queue.Dequeue (Message);
          List_Handler.Update_If_Required (Receivers);
-         Ada.Text_IO.Put_Line (Conversions.To_UTF_8_String (Message));
+         UTF_8_Text_IO.Put_Line (Conversions.To_UTF_8_String (Message));
          Ada.Text_IO.Flush;
          for R of Receivers loop
             if R /= null then
@@ -95,8 +96,8 @@ package body Prunt.Logger is
                   R (Message);
                exception
                   when E : others =>
-                     Ada.Text_IO.Put_Line ("Exception in log pusher:");
-                     Ada.Text_IO.Put_Line (Ada.Exceptions.Exception_Information (E));
+                     UTF_8_Text_IO.Put_Line ("Exception in log pusher:");
+                     UTF_8_Text_IO.Put_Line (Ada.Exceptions.Exception_Information (E));
                end;
             end if;
          end loop;

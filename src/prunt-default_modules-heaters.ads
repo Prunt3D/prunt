@@ -292,7 +292,9 @@ private
       Target                          : Temperature;
       Check_Hysteresis                : Temperature;
       Wait_Only_If_Heating            : Boolean;
-      Ramp_Duration                   : Time;
+      Ramp_Duration                   : Duration;
+      --  Zero for no ramp. This is a Duration rather than a Time so that the G-code handler, which can reject the
+      --  command, does the conversion instead of the step generator.
       Ramp_Only_If_Heating            : Boolean;
    end record;
 
@@ -426,6 +428,10 @@ private
    function To_Heater_Parameters (Config : User_Config_Heater) return Heater_Parameters;
    --  Convert a heater configuration.
 
+   function Ramp_Duration_Parameter (T : Dimensionless) return Duration;
+   --  Convert the T parameter of M190 to a ramp duration, rejecting values which do not convert to zero or a positive
+   --  Duration.
+
    Extrusion_Sample_Period       : constant Duration := 0.05;
    Extrusion_Permission_Lifetime : constant Duration := 0.5;
    Extrusion_Allowed_Until       : Ada.Real_Time.Time := Ada.Real_Time.Time_Last
@@ -535,7 +541,7 @@ private
         (Heater               : Heater_Name;
          Target               : Temperature;
          Wait_Only_If_Heating : Boolean;
-         Ramp_Duration        : Time;
+         Ramp_Duration        : Duration;
          Ramp_Only_If_Heating : Boolean) return Heater_Temperature_Wait;
 
       function Validate_Target (Heater : Heater_Name; Target : Temperature) return Dummy_Type;

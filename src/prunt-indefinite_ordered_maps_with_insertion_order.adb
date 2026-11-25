@@ -115,8 +115,15 @@ package body Prunt.Indefinite_Ordered_Maps_With_Insertion_Order is
    end Reference;
 
    procedure Insert (Container : in out Map; Key : Key_Type; New_Item : Element_Type) is
+      Position : Inner_Maps.Cursor;
+      Inserted : Boolean;
    begin
-      Container.Map.Insert (Key, New_Item);
+      --  The inner map's own duplicate-key check is a container check, which -gnatp suppresses in release builds. An
+      --  explicit raise is never suppressed, so a present key cannot leave a second entry in Insertions.
+      Container.Map.Insert (Key, New_Item, Position, Inserted);
+      if not Inserted then
+         raise Constraint_Error with "attempt to insert key already in map";
+      end if;
       Container.Insertions.Append (Key);
    end Insert;
 
@@ -336,13 +343,11 @@ package body Prunt.Indefinite_Ordered_Maps_With_Insertion_Order is
    begin
       return Result : Map do
          for I of Left.Insertions loop
-            Result.Map.Insert (I, Left.Map.Element (I));
-            Result.Insertions.Append (I);
+            Result.Insert (I, Left.Map.Element (I));
          end loop;
 
          for I of Right.Insertions loop
-            Result.Map.Insert (I, Right.Map.Element (I));
-            Result.Insertions.Append (I);
+            Result.Insert (I, Right.Map.Element (I));
          end loop;
       end return;
    end "&";

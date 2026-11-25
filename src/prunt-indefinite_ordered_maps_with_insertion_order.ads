@@ -95,6 +95,7 @@ is
 
    procedure Insert (Container : in out Map; Key : Key_Type; New_Item : Element_Type);
    --  Insert New_Item under a previously absent Key and record it as the most recently inserted element.
+   --  Raise Constraint_Error, leaving Container unchanged, when Key is already present.
 
    function First (Container : Map) return Cursor;
    --  Return the cursor for the earliest inserted element, or No_Element when Container is empty.
@@ -162,6 +163,7 @@ is
 
    function "&" (Left, Right : Map) return Map;
    --  Concatenate two disjoint maps while preserving each operand's insertion order.
+   --  Raise Constraint_Error when the operands share a key.
 
 private
 

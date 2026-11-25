@@ -30,6 +30,70 @@ package body Prunt.Indefinite_Ordered_Maps_With_Insertion_Order_Test is
 
    use Test_Maps;
 
+   --  The release profile compiles with -gnatp, which suppresses Container_Checks in every instance, including the
+   --  duplicate-key check of the inner Ada map. This instance has the same checks as a release build.
+   package Release_Checks is
+      pragma Suppress (Container_Checks);
+
+      package Maps is new
+        Prunt.Indefinite_Ordered_Maps_With_Insertion_Order (Key_Type => Integer, Element_Type => String);
+   end Release_Checks;
+
+   generic
+      with package Maps is new
+        Prunt.Indefinite_Ordered_Maps_With_Insertion_Order
+          (Key_Type => Integer, Element_Type => String, others => <>);
+   procedure Check_Duplicate_Keys (T : in out Trendy_Test.Operation'Class);
+
+   procedure Check_Duplicate_Keys (T : in out Trendy_Test.Operation'Class) is
+      use type Maps.Map;
+
+      function Iteration_Length (M : Maps.Map) return Count_Type is
+         Result : Count_Type := 0;
+      begin
+         for Position in M.Iterate loop
+            Result := @ + 1;
+         end loop;
+         return Result;
+      end Iteration_Length;
+
+      M     : Maps.Map;
+      Right : Maps.Map;
+   begin
+      M.Insert (1, "A");
+      M.Insert (2, "B");
+
+      begin
+         M.Insert (1, "C");
+         T.Fail ("Inserting a present key must raise Constraint_Error");
+      exception
+         when Constraint_Error =>
+            null;
+      end;
+
+      T.Assert (M.Length = 2 and then Iteration_Length (M) = 2);
+      T.Assert (M.Element (1) = "A");
+      M.Delete (1);
+      T.Assert (M.Length = 1 and then Iteration_Length (M) = 1 and then M.First_Key = 2);
+
+      Right.Insert (3, "C");
+      Right.Insert (2, "D");
+
+      begin
+         declare
+            Result : constant Maps.Map := M & Right;
+         begin
+            T.Fail ("Concatenating maps with a shared key must raise Constraint_Error, got" & Result.Length'Image);
+         end;
+      exception
+         when Constraint_Error =>
+            null;
+      end;
+
+      M.Reverse_Clear;
+      T.Assert (M.Is_Empty);
+   end Check_Duplicate_Keys;
+
    procedure Test_Concatenation (T : in out Trendy_Test.Operation'Class) is
    begin
       T.Register;
@@ -111,6 +175,16 @@ package body Prunt.Indefinite_Ordered_Maps_With_Insertion_Order_Test is
       T.Assert (M.First_Key = 1);
       T.Assert (M.Last_Key = 3);
    end Test_Delete;
+
+   procedure Test_Duplicate_Keys (T : in out Trendy_Test.Operation'Class) is
+      procedure Check_Checked is new Check_Duplicate_Keys (Test_Maps);
+      procedure Check_Release is new Check_Duplicate_Keys (Release_Checks.Maps);
+   begin
+      T.Register;
+
+      Check_Checked (T);
+      Check_Release (T);
+   end Test_Duplicate_Keys;
 
    procedure Test_Empty (T : in out Trendy_Test.Operation'Class) is
    begin
@@ -600,6 +674,7 @@ package body Prunt.Indefinite_Ordered_Maps_With_Insertion_Order_Test is
          Test_Constant_Reference_Cursor'Access,
          Test_Contains'Access,
          Test_Delete'Access,
+         Test_Duplicate_Keys'Access,
          Test_Empty'Access,
          Test_Exclude_Missing'Access,
          Test_Find'Access,

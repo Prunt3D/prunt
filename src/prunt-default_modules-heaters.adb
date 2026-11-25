@@ -166,21 +166,21 @@ package body Prunt.Default_Modules.Heaters is
          & (+Dimensionless'Image (This.Target / celsius))
          & " °C.");
 
-      if This.Ramp_Duration > 0.0 * s
+      if This.Ramp_Duration > 0.0
         and then (not This.Ramp_Only_If_Heating or else Ramp_Start_Temperature < This.Target)
       then
          Heaters_Module_Instance.Set_Blocking_Tracker ("Waiting for heater temperature.");
 
          declare
-            Ramp_Start  : constant Ada.Real_Time.Time := Ada.Real_Time.Clock;
-            Ramp_Second : constant Duration := Duration (This.Ramp_Duration / s);
+            Ramp_Start : constant Ada.Real_Time.Time := Ada.Real_Time.Clock;
          begin
             loop
                declare
                   Ratio : constant Dimensionless :=
                     Dimensionless'Min
                       (1.0,
-                       Dimensionless (Ada.Real_Time.To_Duration (Ada.Real_Time.Clock - Ramp_Start) / Ramp_Second));
+                       Dimensionless
+                         (Ada.Real_Time.To_Duration (Ada.Real_Time.Clock - Ramp_Start) / This.Ramp_Duration));
                begin
                   Set_Target (Ramp_Start_Temperature + (This.Target - Ramp_Start_Temperature) * Ratio);
                   exit when Ratio >= 1.0;
@@ -620,7 +620,7 @@ package body Prunt.Default_Modules.Heaters is
                     (Heater               => H,
                      Target               => Saved_Pause_Targets (H),
                      Wait_Only_If_Heating => True,
-                     Ramp_Duration        => 0.0 * Prunt.s,
+                     Ramp_Duration        => 0.0,
                      Ramp_Only_If_Heating => True));
             end if;
          end loop;
@@ -680,8 +680,11 @@ package body Prunt.Default_Modules.Heaters is
          pragma Unreferenced (Executed_Corner_ID, Cancellation_Barrier_ID, Current_Position);
       begin
          --  Hardware target commands take effect when processed, so Current_Targets is authoritative after the
-         --  cancellation barrier. If paused, resume will restore the targets saved before the pause override.
-         Planned_Targets := (if Pause_Targets_Valid then Pause_Targets else Current_Targets);
+         --  cancellation barrier. Cancelling always pauses first and then resets the step generator, which abandons
+         --  the pause cycle without running Handle_Resume, so any pause override stays on the hardware and the targets
+         --  saved before it are never restored.
+         Planned_Targets := Current_Targets;
+         Clear_Pause_Targets;
       end Handle_Cancel;
 
       procedure Save_Pause_Targets is
@@ -708,7 +711,7 @@ package body Prunt.Default_Modules.Heaters is
         (Heater               : Heater_Name;
          Target               : Temperature;
          Wait_Only_If_Heating : Boolean;
-         Ramp_Duration        : Time;
+         Ramp_Duration        : Duration;
          Ramp_Only_If_Heating : Boolean) return Heater_Temperature_Wait
       is
          Self_Ref_Strong : My_Modules.Module_Instance_Shared_Pointers.Ref;
@@ -845,7 +848,7 @@ package body Prunt.Default_Modules.Heaters is
            (Heater               => Heater,
             Target               => S * celsius,
             Wait_Only_If_Heating => True,
-            Ramp_Duration        => 0.0 * Prunt.s,
+            Ramp_Duration        => 0.0,
             Ramp_Only_If_Heating => True));
       This.Record_Planned_Target (Heater, S * celsius);
    end Wait_For_Hotend_Temperature_Heat;
@@ -866,7 +869,7 @@ package body Prunt.Default_Modules.Heaters is
            (Heater               => Heater,
             Target               => R * celsius,
             Wait_Only_If_Heating => False,
-            Ramp_Duration        => 0.0 * Prunt.s,
+            Ramp_Duration        => 0.0,
             Ramp_Only_If_Heating => True));
       This.Record_Planned_Target (Heater, R * celsius);
    end Wait_For_Hotend_Temperature_Heat_Or_Cool;
@@ -893,26 +896,43 @@ package body Prunt.Default_Modules.Heaters is
       This.Record_Planned_Target (Heater, S * celsius);
    end Set_Chamber_Temperature;
 
+   function Ramp_Duration_Parameter (T : Dimensionless) return Duration is
+   begin
+      --  Release builds do not range check the conversion below, where a T above Duration'Last gives a garbage
+      --  Duration (Duration'First on x86-64) instead of raising. Dimensionless (Duration'Last) rounds up to the
+      --  nearest Dimensionless above Duration'Last, hence >= rather than >. The conversion truncates, so the lower
+      --  bound keeps the result nonzero.
+      if T < 0.0 then
+         raise Gcode_Bad_Inputs_Error with "The T parameter must not be less than 0.";
+      elsif T = 0.0 then
+         return 0.0;
+      elsif T < Dimensionless (Duration'Small) then
+         raise Gcode_Bad_Inputs_Error
+           with "The T parameter must be 0 or at least" & Duration'Image (Duration'Small) & ".";
+      elsif T >= Dimensionless (Duration'Last) then
+         raise Gcode_Bad_Inputs_Error with "The T parameter must not be greater than" & Duration'Last'Image & ".";
+      end if;
+
+      return Duration (T);
+   end Ramp_Duration_Parameter;
+
    procedure Wait_For_Bed_Temperature_Heat
      (Self_Ref : My_Modules.Module_Instance_Shared_Pointers.Ref;
       Planner  : Planner_Interface'Class;
       S        : Dimensionless;
       T        : Dimensionless := 0.0)
    is
-      This   : Module_Instance renames Module_Instance (Self_Ref.Get.Element.all);
-      Config : constant User_Config := This.Get_Config;
-      Heater : constant Heater_Name := This.Get_Default_Heater (Config.Gcode_Defaults.Bed, "bed");
+      This          : Module_Instance renames Module_Instance (Self_Ref.Get.Element.all);
+      Config        : constant User_Config := This.Get_Config;
+      Heater        : constant Heater_Name := This.Get_Default_Heater (Config.Gcode_Defaults.Bed, "bed");
+      Ramp_Duration : constant Duration := Ramp_Duration_Parameter (T);
    begin
-      if T < 0.0 then
-         raise Gcode_Bad_Inputs_Error with "The T parameter must not be less than 0.";
-      end if;
-
       Planner.Flush
         (This.Build_Temperature_Wait
            (Heater               => Heater,
             Target               => S * celsius,
             Wait_Only_If_Heating => True,
-            Ramp_Duration        => T * Prunt.s,
+            Ramp_Duration        => Ramp_Duration,
             Ramp_Only_If_Heating => True));
       This.Record_Planned_Target (Heater, S * celsius);
    end Wait_For_Bed_Temperature_Heat;
@@ -923,20 +943,17 @@ package body Prunt.Default_Modules.Heaters is
       R        : Dimensionless;
       T        : Dimensionless := 0.0)
    is
-      This   : Module_Instance renames Module_Instance (Self_Ref.Get.Element.all);
-      Config : constant User_Config := This.Get_Config;
-      Heater : constant Heater_Name := This.Get_Default_Heater (Config.Gcode_Defaults.Bed, "bed");
+      This          : Module_Instance renames Module_Instance (Self_Ref.Get.Element.all);
+      Config        : constant User_Config := This.Get_Config;
+      Heater        : constant Heater_Name := This.Get_Default_Heater (Config.Gcode_Defaults.Bed, "bed");
+      Ramp_Duration : constant Duration := Ramp_Duration_Parameter (T);
    begin
-      if T < 0.0 then
-         raise Gcode_Bad_Inputs_Error with "The T parameter must not be less than 0.";
-      end if;
-
       Planner.Flush
         (This.Build_Temperature_Wait
            (Heater               => Heater,
             Target               => R * celsius,
             Wait_Only_If_Heating => False,
-            Ramp_Duration        => T * Prunt.s,
+            Ramp_Duration        => Ramp_Duration,
             Ramp_Only_If_Heating => False));
       This.Record_Planned_Target (Heater, R * celsius);
    end Wait_For_Bed_Temperature_Heat_Or_Cool;
@@ -953,7 +970,7 @@ package body Prunt.Default_Modules.Heaters is
            (Heater               => Heater,
             Target               => S * celsius,
             Wait_Only_If_Heating => True,
-            Ramp_Duration        => 0.0 * Prunt.s,
+            Ramp_Duration        => 0.0,
             Ramp_Only_If_Heating => False));
       This.Record_Planned_Target (Heater, S * celsius);
    end Wait_For_Chamber_Temperature_Heat;
@@ -970,7 +987,7 @@ package body Prunt.Default_Modules.Heaters is
            (Heater               => Heater,
             Target               => R * celsius,
             Wait_Only_If_Heating => False,
-            Ramp_Duration        => 0.0 * Prunt.s,
+            Ramp_Duration        => 0.0,
             Ramp_Only_If_Heating => False));
       This.Record_Planned_Target (Heater, R * celsius);
    end Wait_For_Chamber_Temperature_Heat_Or_Cool;

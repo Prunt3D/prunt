@@ -25,6 +25,7 @@ with Ada.Strings.Fixed; use Ada.Strings.Fixed;
 with Ada.Text_IO;
 with GNAT.Sockets;      use GNAT.Sockets;
 with Interfaces;
+with Prunt.UTF_8_Text_IO;
 with Prunt_Simulator_Samples;
 
 package body Prunt_Simulator_Telemetry_Server is
@@ -305,7 +306,7 @@ package body Prunt_Simulator_Telemetry_Server is
                      when Socket_Error =>
                         null;
                      when E : others =>
-                        Ada.Text_IO.Put_Line
+                        Prunt.UTF_8_Text_IO.Put_Line
                           (Ada.Text_IO.Standard_Error,
                            "Simulator telemetry request failed: " & Ada.Exceptions.Exception_Information (E));
                   end;
@@ -332,7 +333,7 @@ package body Prunt_Simulator_Telemetry_Server is
             Close_Socket (Listener);
             Listener := No_Socket;
          end if;
-         Ada.Text_IO.Put_Line
+         Prunt.UTF_8_Text_IO.Put_Line
            (Ada.Text_IO.Standard_Error,
             "Simulator telemetry server stopped: " & Ada.Exceptions.Exception_Information (E));
    end Telemetry_Task;
