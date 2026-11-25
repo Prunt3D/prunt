@@ -1,0 +1,36 @@
+{
+  "description": "Report config errors for a post-homing position and a Must_Be_At_Position prerequisite position that are outside the workspace wherever the other axes are. Both used to pass startup and only fail at G28. homing_unhomed_axis_outside_workspace covers a Set_To_Value position outside the workspace, which is not an error.",
+  "config": {
+    "Homing": {
+      "Homing": {
+        "Axes": {
+          "X_AXIS": {
+            "Prerequisites": {
+              "Z_AXIS": {
+                "Kind": {
+                  "Selected": "Must_Be_At_Position",
+                  "Children": {
+                    "Must_Be_At_Position": { "Must_Be_At_Position": { "Position": 400.0 } }
+                  }
+                }
+              }
+            }
+          },
+          "Y_AXIS": { "Move_To_After": -5.0 }
+        }
+      }
+    }
+  },
+  "expect": {
+    "config_errors": [
+      {
+        "path_ends_with": ["Y_AXIS", "Move_To_After"],
+        "message_contains": "The post-homing position is outside the configured workspace."
+      },
+      {
+        "path_ends_with": ["Must_Be_At_Position", "Position"],
+        "message_contains": "This prerequisite position is outside the configured workspace."
+      }
+    ]
+  }
+}

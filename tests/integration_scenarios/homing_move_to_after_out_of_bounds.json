@@ -1,0 +1,38 @@
+{
+  "description": "Reject G28 when a post-homing position is outside the workspace because of where an axis homed earlier in the same G28 is, without moving there or stopping the machine. Each post-homing position alone is inside the circular workspace of radius 20, so startup accepts them, but once X has moved to 15, Y = 15 is outside it. Homing X alone then still works, from where the rejected G28 left it.",
+  "config": {
+    "Kinematics": {
+      "Kinematics": {
+        "Workspace_Bounds": {
+          "Kind": {
+            "Selected": "Circular",
+            "Children": {
+              "Circular": { "Radius": 20.0 }
+            }
+          }
+        }
+      }
+    },
+    "Homing": {
+      "Homing": {
+        "Axes": {
+          "X_AXIS": { "Move_To_After": 15.0 },
+          "Y_AXIS": { "Move_To_After": 15.0 }
+        }
+      }
+    }
+  },
+  "actions": [
+    { "kind": "submit_gcode", "command": "G28" },
+    { "kind": "submit_gcode", "command": "G28 X" },
+    { "kind": "submit_gcode", "command": "G1 X10 F600" },
+    { "kind": "wait_idle", "timeout_s": 20.0 }
+  ],
+  "expect": {
+    "final_position": { "X": 10.0, "Y": 0.0, "Z": 0.0, "E": 0.0 },
+    "final_position_offset": { "X": -15.0, "Y": 0.0, "Z": 0.0, "E": 0.0 },
+    "max_sample_position": { "Y": 0.05 },
+    "position_tolerance": 0.05,
+    "min_samples": 1
+  }
+}

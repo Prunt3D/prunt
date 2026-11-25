@@ -1667,10 +1667,124 @@ package body Prunt.Integration_Test_Harness is
       pragma Unreferenced (File);
    end Record_Final_Trace;
 
+   procedure Check_Expected_Config_Errors (Overlay : JSON_Value; Expected : JSON_Array);
+   --  Apply Overlay through the controller config patch path, which also loads the modules on the result, and check
+   --  that the reported errors are exactly Expected. Each entry of Expected is an object whose "path_ends_with" array
+   --  is the end of the error's config path and whose "message_contains" is part of its message.
+
+   procedure Check_Expected_Config_Errors (Overlay : JSON_Value; Expected : JSON_Array) is
+      Result : Virtual_String;
+      Errors : Config.Config_Error_Vectors.Vector;
+   begin
+      Controller_Instance.Apply_Untrusted_Config_Patch
+        (Write
+           (Prunt.Integration_Config_Overlays.Config_Patch_For_Overlay
+              (Controller_Instance.Get_Config_Schema_String, Overlay)),
+         Result,
+         Errors);
+
+      declare
+         type Error_Flags is array (1 .. Natural (Errors.Length)) of Boolean;
+
+         Matched_To : array (Error_Flags'Range) of Natural := [others => 0];
+         --  The index in Expected of the expectation to which each reported error is assigned, or 0.
+         Reported   : Unbounded_String;
+
+         function Error_Image (Error : Config.Config_Error) return String;
+         --  Return the path of Error, with its elements joined by "/", and its message.
+
+         function Error_Image (Error : Config.Config_Error) return String is
+            Image : Unbounded_String;
+         begin
+            for Element of Error.Path loop
+               Append (Image, "/" & VSS.Strings.Conversions.To_UTF_8_String (Element));
+            end loop;
+            return To_String (Image) & ": " & VSS.Strings.Conversions.To_UTF_8_String (Error.Message);
+         end Error_Image;
+
+         procedure Fail (Message : String);
+         --  Print the reported errors, which can be too long for an exception message, and raise Program_Error.
+
+         procedure Fail (Message : String) is
+         begin
+            Ada.Text_IO.Put_Line (Ada.Text_IO.Standard_Error, "Reported config errors:" & To_String (Reported));
+            raise Program_Error with Message;
+         end Fail;
+
+         function Matches (Error : Config.Config_Error; Expected_Error : JSON_Value) return Boolean;
+
+         function Matches (Error : Config.Config_Error; Expected_Error : JSON_Value) return Boolean is
+            Suffix  : constant JSON_Array := Expected_Error.Get_Array ("path_ends_with");
+            Message : constant String :=
+              VSS.Strings.Conversions.To_UTF_8_String (Virtual_String'(Expected_Error.Get ("message_contains").Get));
+            Offset  : constant Integer := Natural (Error.Path.Length) - Prunt.JSON.Length (Suffix);
+         begin
+            if Offset < 0 then
+               return False;
+            end if;
+
+            for I in 1 .. Prunt.JSON.Length (Suffix) loop
+               if VSS.Strings.Conversions.To_UTF_8_String (Error.Path (Offset + I))
+                 /= VSS.Strings.Conversions.To_UTF_8_String (Virtual_String'(Get (Suffix, I).Get))
+               then
+                  return False;
+               end if;
+            end loop;
+
+            return
+              Ada.Strings.Fixed.Index (VSS.Strings.Conversions.To_UTF_8_String (Error.Message), Message) /= 0;
+         end Matches;
+
+         function Assign (Expected_Index : Positive; Visited : in out Error_Flags) return Boolean;
+         --  Assign a reported error which it matches to expectation Expected_Index, if need be moving errors assigned
+         --  earlier to other errors that their expectations also match, and not trying any error in Visited again.
+         --  Taking the first free match instead would let an expectation with a broad pattern take the only error
+         --  that a later, narrower one matches, even though every expectation could have had its own error.
+
+         function Assign (Expected_Index : Positive; Visited : in out Error_Flags) return Boolean is
+         begin
+            for I in Visited'Range loop
+               if not Visited (I) and then Matches (Errors (I), Get (Expected, Expected_Index)) then
+                  Visited (I) := True;
+                  if Matched_To (I) = 0 or else Assign (Matched_To (I), Visited) then
+                     Matched_To (I) := Expected_Index;
+                     return True;
+                  end if;
+               end if;
+            end loop;
+            return False;
+         end Assign;
+      begin
+         for Error of Errors loop
+            Append (Reported, ASCII.LF & "  " & Error_Image (Error));
+         end loop;
+
+         for Expected_Index in 1 .. Prunt.JSON.Length (Expected) loop
+            declare
+               Visited : Error_Flags := [others => False];
+            begin
+               if not Assign (Expected_Index, Visited) then
+                  Fail
+                    ("Expected config error "
+                     & VSS.Strings.Conversions.To_UTF_8_String (Write (Get (Expected, Expected_Index)))
+                     & " was not reported.");
+               end if;
+            end;
+         end loop;
+
+         if Natural (Errors.Length) /= Prunt.JSON.Length (Expected) then
+            Fail ("Unexpected config errors were reported.");
+         end if;
+      end;
+   end Check_Expected_Config_Errors;
+
    procedure Run_Scenario (Name : String; Xcov_Dump : Boolean) is
       Scenario                     : constant JSON_Value := Read_File (Find_Scenario_Path (Name)).Value;
       Expected_Controller_Failure  : constant String := Expected_Controller_Failure_Contains (Scenario);
       Expecting_Controller_Failure : constant Boolean := Expected_Controller_Failure /= "";
+      Expecting_Config_Errors      : constant Boolean :=
+        Scenario.Has_Field ("expect") and then Scenario.Get ("expect").Has_Field ("config_errors");
+      --  A scenario expecting config errors only checks them. A configuration with errors cannot start the machine.
       Observed_Controller_Failure  : Boolean := False;
       task type Controller_Task_Type;
 
@@ -1719,54 +1833,58 @@ package body Prunt.Integration_Test_Harness is
       Controller_Task_State.Clear;
       Ada.Directories.Create_Path ("integration_traces");
 
-      if Scenario.Has_Field ("config") then
-         Prunt.Integration_Config_Overlays.Apply_Config_Overlay
-           (Controller_Instance.Get_Config_Schema_String,
-            Scenario.Get ("config"),
-            Controller_Instance.Apply_Untrusted_Config_Patch'Access);
-         Controller_Instance.Reset_Live_Config_To_Stored;
-      end if;
-
-      Runner := new Controller_Task_Type;
-      Machine.Wait_Until_Started;
-      Wait_For_Gcode_Ready;
-      Machine.Clear_Trace;
-      Log_Event ("machine", "scenario_start");
-
-      if Scenario.Has_Field ("actions") then
-         for Action of Scenario.Get_Array ("actions") loop
-            begin
-               Run_Action
-                 (Action,
-                  Controller_Instance.Submit_Gcode_Command'Access,
-                  Controller_Instance.Submit_Gcode_File'Access,
-                  Controller_Instance.Cancel_Gcode'Access);
-            exception
-               when others =>
-                  if Expecting_Controller_Failure and then Controller_Task_State.Stopped then
-                     Check_Expected_Controller_Failure;
-                     exit;
-                  else
-                     raise;
-                  end if;
-            end;
-
-            if Expecting_Controller_Failure and then Controller_Task_State.Stopped then
-               Check_Expected_Controller_Failure;
-               exit;
-            end if;
-         end loop;
-      end if;
-
-      if Expecting_Controller_Failure then
-         if not Observed_Controller_Failure then
-            Check_Expected_Controller_Failure;
-         end if;
+      if Expecting_Config_Errors then
+         Check_Expected_Config_Errors (Scenario.Get ("config"), Scenario.Get ("expect").Get_Array ("config_errors"));
       else
-         Advance_Until_Idle (10.0);
+         if Scenario.Has_Field ("config") then
+            Prunt.Integration_Config_Overlays.Apply_Config_Overlay
+              (Controller_Instance.Get_Config_Schema_String,
+               Scenario.Get ("config"),
+               Controller_Instance.Apply_Untrusted_Config_Patch'Access);
+            Controller_Instance.Reset_Live_Config_To_Stored;
+         end if;
 
-         if Scenario.Has_Field ("expect") then
-            Run_Expectations (Scenario.Get ("expect"));
+         Runner := new Controller_Task_Type;
+         Machine.Wait_Until_Started;
+         Wait_For_Gcode_Ready;
+         Machine.Clear_Trace;
+         Log_Event ("machine", "scenario_start");
+
+         if Scenario.Has_Field ("actions") then
+            for Action of Scenario.Get_Array ("actions") loop
+               begin
+                  Run_Action
+                    (Action,
+                     Controller_Instance.Submit_Gcode_Command'Access,
+                     Controller_Instance.Submit_Gcode_File'Access,
+                     Controller_Instance.Cancel_Gcode'Access);
+               exception
+                  when others =>
+                     if Expecting_Controller_Failure and then Controller_Task_State.Stopped then
+                        Check_Expected_Controller_Failure;
+                        exit;
+                     else
+                        raise;
+                     end if;
+               end;
+
+               if Expecting_Controller_Failure and then Controller_Task_State.Stopped then
+                  Check_Expected_Controller_Failure;
+                  exit;
+               end if;
+            end loop;
+         end if;
+
+         if Expecting_Controller_Failure then
+            if not Observed_Controller_Failure then
+               Check_Expected_Controller_Failure;
+            end if;
+         else
+            Advance_Until_Idle (10.0);
+
+            if Scenario.Has_Field ("expect") then
+               Run_Expectations (Scenario.Get ("expect"));
+            end if;
          end if;
       end if;
 

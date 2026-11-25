@@ -31,6 +31,7 @@ with Prunt.Default_Modules.Blocking_Tracker;
 with Prunt.Default_Modules.Thermistors;
 with Prunt.Default_Modules.Heaters;
 with Prunt.Default_Modules.Heaters.Test;
+with Prunt.Default_Modules.Homing.No_Input_Switches_Test;
 with Prunt.Default_Modules.Config_Saving;
 with Prunt.Default_Modules.Idle_Emitter;
 with Prunt.Default_Modules.Machine_Idle_Timeout;
@@ -262,6 +263,56 @@ procedure Tests is
        (Get_Report_Count   => Get_Timeout_Report_Count,
         Reset_Report_Count => Reset_Timeout_Report_Count);
 
+   type No_Input_Switch_Name is range 1 .. 0;
+   --  Hardware without input switches, such as a board with only basic motor drivers.
+   package No_Input_Switch_Controller_Types is new
+     Prunt.Controller_Generic_Types
+       (Motor_Name                   => Machine_Idle_Timeout_Test_Name,
+        Heater_Name                  => Machine_Idle_Timeout_Test_Name,
+        Thermistor_Name              => Machine_Idle_Timeout_Test_Name,
+        Board_Temperature_Probe_Name => Machine_Idle_Timeout_Test_Name,
+        Fan_Name                     => Machine_Idle_Timeout_Test_Name,
+        Tachometer_Name              => Machine_Idle_Timeout_Test_Name,
+        Input_Switch_Name            => No_Input_Switch_Name);
+   package No_Input_Switch_Default_Modules is new
+     Prunt.Default_Modules
+       (My_Controller_Generic_Types => No_Input_Switch_Controller_Types,
+        My_Logger                   => Machine_Idle_Timeout_Test_Logger,
+        Worker_Stop_Timeout         => 2.0);
+   package No_Input_Switch_Config_Saving is new No_Input_Switch_Default_Modules.Config_Saving;
+   package No_Input_Switch_Motor_Drivers is new No_Input_Switch_Default_Modules.Motor_Drivers;
+   No_Input_Switch_Motor_Hardware : constant No_Input_Switch_Controller_Types.Motor_Hardware_Parameters_Array_Type :=
+     [others =>
+        (Kind                      => Prunt.Basic_Motor_Kind,
+         Maximum_Delta_Per_Command => 1.0,
+         Enable                    => null,
+         Disable                   => null)];
+   --  Without input switches there can be no TMC2240 motors, whose DIAG0 output needs one.
+   package No_Input_Switch_Basic_Motor_Drivers is new
+     No_Input_Switch_Default_Modules.Basic_Motor_Drivers
+       (Motor_Hardware       => No_Input_Switch_Motor_Hardware,
+        Motor_Drivers_Module => No_Input_Switch_Motor_Drivers);
+   package No_Input_Switch_TMC2240_Drivers is new
+     No_Input_Switch_Default_Modules.TMC2240_Drivers
+   package No_Input_Switch_Transforms is new
+     Prunt.Kinematic_Transforms (Machine_Idle_Timeout_Test_Name, No_Input_Switch_Controller_Types.Motor_Position);
+   package No_Input_Switch_Kinematics is new
+     No_Input_Switch_Default_Modules.Kinematics
+       (Transforms           => No_Input_Switch_Transforms,
+        Config_Saving_Module => No_Input_Switch_Config_Saving,
+        Motor_Drivers_Module => No_Input_Switch_Motor_Drivers);
+   package No_Input_Switch_Input_Switches is new
+     No_Input_Switch_Default_Modules.Input_Switches (Input_Switch_Hardware => []);
+   package No_Input_Switch_Homing is new
+     No_Input_Switch_Default_Modules.Homing
+       (Config_Saving_Module   => No_Input_Switch_Config_Saving,
+        Kinematics_Module      => No_Input_Switch_Kinematics,
+        Input_Switches_Module  => No_Input_Switch_Input_Switches,
+        TMC2240_Drivers_Module => No_Input_Switch_TMC2240_Drivers,
+        Interpolation_Time     => 0.000_1 * Prunt.s);
+   package No_Input_Switch_Homing_Test is new
+     No_Input_Switch_Homing.No_Input_Switches_Test (Basic_Motor_Drivers_Module => No_Input_Switch_Basic_Motor_Drivers);
+
    package Moving_Averages_Float is new Prunt.Moving_Averages (Float);
    package Moving_Averages_Float_Test is new Moving_Averages_Float.Test;
    package Moving_Averages_Long_Float is new Prunt.Moving_Averages (Long_Float);
@@ -306,6 +357,7 @@ begin
    Trendy_Test.Register (Machine_Idle_Timeout_Test.All_Tests);
    Trendy_Test.Register (Cold_Extrusion_Test.All_Tests);
    Trendy_Test.Register (Excessive_Extrusion_Test.All_Tests);
+   Trendy_Test.Register (No_Input_Switch_Homing_Test.All_Tests);
    Trendy_Test.Register (Moving_Averages_Float_Test.All_Tests);
    Trendy_Test.Register (Moving_Averages_Long_Float_Test.All_Tests);
    Trendy_Test.Register (Prunt.Bounded_Indefinite_Queues_Test.All_Tests);

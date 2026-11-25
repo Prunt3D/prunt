@@ -68,6 +68,36 @@ package body Prunt.Default_Modules.Homing is
       return Loop_Move_Count (Count);
    end Loop_Count_For;
 
+   function Inside_Workspace_Position (Params : Motion_Planner.Kinematic_Parameters) return Position;
+   --  Return a position inside the workspace of Params, unless the workspace is empty: every axis at its lower bound,
+   --  except X and Y at the centre of a circular workspace.
+
+   function Inside_Workspace_Position (Params : Motion_Planner.Kinematic_Parameters) return Position is
+   begin
+      case Params.Bounds.Kind is
+         when Motion_Planner.Rectangular_Workspace =>
+            return
+              [X_Axis => Params.Bounds.Lower_X,
+               Y_Axis => Params.Bounds.Lower_Y,
+               Z_Axis => Params.Bounds.Lower_Z,
+               E_Axis => Params.Bounds.Lower_E];
+
+         when Motion_Planner.Circular_Workspace    =>
+            return
+              [X_Axis => 0.0 * mm,
+               Y_Axis => 0.0 * mm,
+               Z_Axis => Params.Bounds.Lower_Z,
+               E_Axis => Params.Bounds.Lower_E];
+      end case;
+   end Inside_Workspace_Position;
+
+   function Axis_Target_Can_Be_In_Workspace
+     (Axis : Axis_Name; Target : Length; Params : Motion_Planner.Kinematic_Parameters) return Boolean
+   is (Motion_Planner.Position_Is_In_Bounds ([Inside_Workspace_Position (Params) with delta Axis => Target], Params));
+   --  Return whether some position inside the workspace of Params has Axis at Target. In a rectangular workspace,
+   --  moving Axis to Target from any position inside it then ends inside it too. In a circular workspace, the position
+   --  of the other of X and Y can still put Target outside it.
+
    function First_StallGuard_Motor return Motor_Name is
    begin
       for Motor in Motor_Name loop
@@ -268,6 +298,14 @@ package body Prunt.Default_Modules.Homing is
    end Process_After_Block;
 
    overriding
+   procedure Process_After_Block (This : Homing_Abort_Event; Context : Block_End_Context'Class) is
+      Instance : Module_Instance renames Module_Instance (This.Module_Instance_Ref.Get.Element.all);
+   begin
+      Context.Wait_For_Idle;
+      Restore_All_Homing_Drivers (Instance);
+   end Process_After_Block;
+
+   overriding
    function Initialize
      (This                : Module;
       Config_Data         : Config.Config_Data;
@@ -280,7 +318,11 @@ package body Prunt.Default_Modules.Homing is
 
       Parsed_Config                       : constant User_Config := Config_Data_To_User_Config (Config_Data);
       Input_Switches_Module_Instance_Ref  : constant My_Modules.Module_Instance_Shared_Pointers.Ref :=
-        Get_Other_Instance (Input_Switches_Module.Module_Instance'Tag);
+        (if Input_Switches_Module.Input_Switch_Hardware'Length > 0
+         then Get_Other_Instance (Input_Switches_Module.Module_Instance'Tag)
+         else My_Modules.Module_Instance_Shared_Pointers.Null_Ref);
+      --  The controller leaves the Input Switches module out for hardware without input switches. Such hardware has no
+      --  Input_Switch_Name values, so no detector can select a switch and the reference is never dereferenced.
       Kinematics_Module_Instance_Ref      : constant My_Modules.Module_Instance_Shared_Pointers.Ref :=
         Get_Other_Instance (Kinematics_Module.Module_Instance'Tag);
       Kinematics_Instance                 : Kinematics_Module.Module_Instance_Interface'Class renames
@@ -289,6 +331,17 @@ package body Prunt.Default_Modules.Homing is
         Kinematics_Instance.Get_Homing_Configuration;
       TMC2240_Drivers_Module_Instance_Ref : My_Modules.Module_Instance_Shared_Pointers.Ref :=
         My_Modules.Module_Instance_Shared_Pointers.Null_Ref;
+
+      function Switch_Is_Enabled_In_Config (Switch : Input_Switch_Name) return Boolean;
+      --  Return whether the Input Switches configuration enables Switch. Only switch detectors call this, and they
+      --  exist only when the Input Switches module is active.
+
+      function Switch_Is_Enabled_In_Config (Switch : Input_Switch_Name) return Boolean is
+      begin
+         return
+           Input_Switches_Module.Module_Instance_Interface'Class (Input_Switches_Module_Instance_Ref.Get.Element.all)
+             .Switch_Is_Enabled_In_Config (Switch);
+      end Switch_Is_Enabled_In_Config;
 
       procedure Validate_Loop_Count (Maximum_Travel : Length; Approach_Velocity : Velocity; Path : Config.Config_Path);
 
@@ -314,11 +367,7 @@ package body Prunt.Default_Modules.Homing is
 
          if Kinematics_Config.Kind = Kinematics_Module.Linear_Delta_Kinematics then
             declare
-               Delta_Config            : User_Config_Linear_Delta_Homing renames
-                 Parsed_Config.Homing.Linear_Delta_Homing;
-               Input_Switches_Instance : Input_Switches_Module.Module_Instance_Interface'Class renames
-                 Input_Switches_Module.Module_Instance_Interface'Class
-                   (Input_Switches_Module_Instance_Ref.Get.Element.all);
+               Delta_Config : User_Config_Linear_Delta_Homing renames Parsed_Config.Homing.Linear_Delta_Homing;
                function Detector (Tower : Delta_Tower_Name) return User_Config_Homing_Detector
                is (case Tower is
                      when Tower_A => Delta_Config.Tower_A,
@@ -356,7 +405,7 @@ package body Prunt.Default_Modules.Homing is
                            if not Input_Switches_Module.Input_Switch_Hardware (Switch).Visible_To_User then
                               Report_Detector_Error (Tower, "This input is not exposed as a physical user switch.");
                            end if;
-                           if not Input_Switches_Instance.Switch_Is_Enabled_In_Config (Switch) then
+                           if not Switch_Is_Enabled_In_Config (Switch) then
                               Report_Detector_Error (Tower, "This detector input is disabled.");
                            end if;
 
@@ -432,24 +481,10 @@ package body Prunt.Default_Modules.Homing is
                      "Homing is not configured for this axis.");
                elsif Parsed_Config.Homing.Axes (Axis).Homing_Method.Kind = Home_To_Detector then
                   declare
-                     Method                         : User_Config_Homing_To_Detector renames
+                     Method                  : User_Config_Homing_To_Detector renames
                        Parsed_Config.Homing.Axes (Axis).Homing_Method.Home_To_Detector;
-                     Input_Switches_Module_Instance : Input_Switches_Module.Module_Instance_Interface'Class renames
-                       Input_Switches_Module.Module_Instance_Interface'Class
-                         (Input_Switches_Module_Instance_Ref.Get.Element.all);
-                     Has_Participating_Motor        : constant Boolean :=
+                     Has_Participating_Motor : constant Boolean :=
                        (for some Motor in Motor_Name => Kinematics_Instance.Motor_Affects_Axis (Motor, Axis));
-
-                     procedure Validate_Switch (Switch : Input_Switch_Name);
-
-                     procedure Validate_Switch (Switch : Input_Switch_Name) is
-                     begin
-                        if not Input_Switches_Module_Instance.Switch_Is_Enabled_In_Config (Switch) then
-                           Report_Config_Error
-                             (My_Config_Paths.Root.Homing.Axes (Axis).Homing_Method.Home_To_Detector.Detector.Kind,
-                              "This detector input is disabled.");
-                        end if;
-                     end Validate_Switch;
                   begin
                      if Parsed_Config.Homing.Axes (Axis).Motion.Fast_Maximum_Travel
                        < Parsed_Config.Homing.Axes (Axis).Motion.Maximum_Overtravel
@@ -487,7 +522,11 @@ package body Prunt.Default_Modules.Homing is
                                 (My_Config_Paths.Root.Homing.Axes (Axis).Homing_Method.Home_To_Detector.Detector.Kind,
                                  "This input is not exposed as a physical user switch.");
                            end if;
-                           Validate_Switch (Method.Detector.Switch);
+                           if not Switch_Is_Enabled_In_Config (Method.Detector.Switch) then
+                              Report_Config_Error
+                                (My_Config_Paths.Root.Homing.Axes (Axis).Homing_Method.Home_To_Detector.Detector.Kind,
+                                 "This detector input is disabled.");
+                           end if;
 
                         when StallGuard2 | StallGuard4 =>
                            declare
@@ -522,6 +561,43 @@ package body Prunt.Default_Modules.Homing is
                           (My_Config_Paths.Root.Homing.Axes (Axis).Homing_Method.Home_To_Detector.Detector.Kind,
                            "The homed axis does not affect any motor.");
                      end if;
+                  end;
+               end if;
+
+               --  Homing may leave the axis outside the workspace, at its Set_To_Value position or its detector home
+               --  position, because it then moves the axis to Move_To_After. That move, and the move of each
+               --  Must_Be_At_Position prerequisite axis to its position, are homed moves that must end inside it.
+               if Parsed_Config.Homing.Axes (Axis).Homing_Method.Kind /= Disabled then
+                  declare
+                     Workspace_Parameters : constant Motion_Planner.Kinematic_Parameters :=
+                       Kinematics_Instance.Get_Default_Motion_Planner_Configuration.Parameters;
+                  begin
+                     if not Axis_Target_Can_Be_In_Workspace
+                              (Axis, Parsed_Config.Homing.Axes (Axis).Move_To_After, Workspace_Parameters)
+                     then
+                        Report_Config_Error
+                          (My_Config_Paths.Root.Homing.Axes (Axis).Move_To_After,
+                           "The post-homing position is outside the configured workspace.");
+                     end if;
+
+                     for Prereq_Axis in Axis_Name when Prereq_Axis /= Axis and then Prereq_Axis /= E_Axis loop
+                        declare
+                           Prereq : User_Config_Homing_Prereq renames
+                             Parsed_Config.Homing.Axes (Axis).Prerequisites (Prereq_Axis);
+                        begin
+                           if Prereq.Kind = Must_Be_At_Position
+                             and then
+                               not Axis_Target_Can_Be_In_Workspace
+                                     (Prereq_Axis, Prereq.Must_Be_At_Position.Position, Workspace_Parameters)
+                           then
+                              Report_Config_Error
+                                (My_Config_Paths.Root.Homing.Axes (Axis).Prerequisites (Prereq_Axis)
+                                   .Must_Be_At_Position
+                                   .Position,
+                                 "This prerequisite position is outside the configured workspace.");
+                           end if;
+                        end;
+                     end loop;
                   end;
                end if;
             end loop;
@@ -785,6 +861,49 @@ package body Prunt.Default_Modules.Homing is
          Planner.Resolve_Homing_Move (Detector_Hit_Position + Tail_Offset);
       end Flush_And_Resolve_Homing_Move;
 
+      procedure Abandon_Homing;
+
+      procedure Abandon_Homing is
+      begin
+         --  This runs on the G-code task, which only waits for planning, while homing blocks ignore pause and reset
+         --  requests. A loop move queued before the failure may still be driving its motors, and restoring the
+         --  drivers here would turn off the StallGuard output that stops it, so restore them only once the queued
+         --  motion has stopped. Cancellation discards this flush; the TMC2240 module then restores every driver
+         --  itself, after the step generator has paused and so after any homing block has finished.
+         Planner.Flush (Homing_Abort_Event'(Module_Instance_Ref => Self_Ref));
+
+         --  A partially completed homing sequence cannot leave cartesian axes trusted.
+         for Axis in Axis_Name when Axis /= E_Axis loop
+            Planner.Mark_Axis_Unhomed (Axis);
+         end loop;
+      end Abandon_Homing;
+
+      procedure Check_Homed_Axis_Target (Axis : Axis_Name; Target : Length);
+      --  Raise Gcode_Bad_Inputs_Error unless moving the homed Axis to Target, with no other axis moving, ends inside
+      --  the workspace. The move can then be queued with Ignore_Bounds, because unhomed axes are not checked here.
+
+      procedure Check_Homed_Axis_Target (Axis : Axis_Name; Target : Length) is
+         Params    : constant Motion_Planner.Kinematic_Parameters := Planner.Get_Last_Kinematic_Parameters;
+         Inside    : constant Position := Inside_Workspace_Position (Params);
+         Check_Pos : Position := [Planner.Get_Last_Position with delta Axis => Target];
+      begin
+         --  An unhomed axis may still be at a coordinate outside the workspace, from startup or from an interrupted
+         --  homing sequence, and that is not where the machine is. Check the homed axes as if each unhomed axis were
+         --  at a coordinate inside the workspace.
+         --
+         --  Initialize already rejects a target that no position of the other axes makes valid, so this catches homed
+         --  axes that put the target outside a circular workspace.
+         for Other_Axis in Axis_Name when Other_Axis /= Axis and then not Planner.Axis_Is_Homed (Other_Axis) loop
+            Check_Pos (Other_Axis) := Inside (Other_Axis);
+         end loop;
+
+         if not Motion_Planner.Position_Is_In_Bounds (Check_Pos, Params) then
+            raise Gcode_Bad_Inputs_Error
+              with "Homing would move " & Axis'Image & " outside the workspace (" & Axis'Image & " = " & Target'Image
+              & ").";
+         end if;
+      end Check_Homed_Axis_Target;
+
       procedure Home_Axis (Axis : Axis_Name);
       procedure Home_Delta_Group;
 
@@ -876,9 +995,11 @@ package body Prunt.Default_Modules.Homing is
                   when Must_Be_At_Position =>
                      Home_Axis (Prereq_Axis);
 
+                     Check_Homed_Axis_Target (Prereq_Axis, Prereq.Must_Be_At_Position.Position);
                      Planner.Add_Corner
                        ([Planner.Get_Last_Position with delta Prereq_Axis => Prereq.Must_Be_At_Position.Position],
-                        Feedrate => Config.Homing.Axes (Prereq_Axis).Motion.Slow_Approach_Velocity);
+                        Feedrate      => Config.Homing.Axes (Prereq_Axis).Motion.Slow_Approach_Velocity,
+                        Ignore_Bounds => True);
                      Planner.Flush;
                end case;
             end;
@@ -891,12 +1012,15 @@ package body Prunt.Default_Modules.Homing is
          --  ahead of the homing work, so before the axis is marked homed.
          Planner.Prepare_Axis_For_Motion (Axis);
 
+         --  Until Axis is marked homed below, it moves in homing coordinates, which may lie outside the workspace, so
+         --  these moves skip the planner's workspace check. Unhomed axes that do not move may be outside it too.
          case Axis_Config.Homing_Method.Kind is
             when Set_To_Value     =>
                Planner.Flush_And_Reset_Position
-                 (New_Position =>
+                 (New_Position  =>
                     [Planner.Get_Last_Position with delta Axis => Axis_Config.Homing_Method.Set_To_Value.Position],
-                  Extra_Data   => Axis_Finish_Event'(Module_Instance_Ref => Self_Ref, Axis => Axis));
+                  Extra_Data    => Axis_Finish_Event'(Module_Instance_Ref => Self_Ref, Axis => Axis),
+                  Ignore_Bounds => True);
 
             when Home_To_Detector =>
                declare
@@ -924,15 +1048,17 @@ package body Prunt.Default_Modules.Homing is
                   end loop;
 
                   Planner.Flush_And_Reset_Position
-                    (New_Position => Initial_Position,
-                     Extra_Data   => Axis_Start_Event'(Module_Instance_Ref => Self_Ref, Axis => Axis));
+                    (New_Position  => Initial_Position,
+                     Extra_Data    => Axis_Start_Event'(Module_Instance_Ref => Self_Ref, Axis => Axis),
+                     Ignore_Bounds => True);
 
                   if Any_Initially_Active then
                      Planner.Add_Corner
                        ([Initial_Position with delta
                            Axis => Directed_Length (Method.Move_Towards_Negative_Infinity, -Motion.Backoff_Distance)],
                         Feedrate      => Motion.Slow_Approach_Velocity,
-                        Require_Homed => False);
+                        Require_Homed => False,
+                        Ignore_Bounds => True);
                      Planner.Flush
                        (Check_Released_Event'
                           (Module_Instance_Ref => Self_Ref, Axis => Axis, Loop_Setup => Fast_Setup));
@@ -944,7 +1070,8 @@ package body Prunt.Default_Modules.Homing is
                           Planner.Get_Last_Position (Axis)
                           + Directed_Length (Method.Move_Towards_Negative_Infinity, Motion.Maximum_Overtravel)],
                      Feedrate      => Motion.Fast_Approach_Velocity,
-                     Require_Homed => False);
+                     Require_Homed => False,
+                     Ignore_Bounds => True);
 
                   Flush_And_Resolve_Homing_Move (Home_Position, Fast_Setup, Axis_Loop_Move_Event'(null record));
 
@@ -954,7 +1081,8 @@ package body Prunt.Default_Modules.Homing is
                           Method.Home_Position
                           + Directed_Length (Method.Move_Towards_Negative_Infinity, -Motion.Backoff_Distance)],
                      Feedrate      => Motion.Slow_Approach_Velocity,
-                     Require_Homed => False);
+                     Require_Homed => False,
+                     Ignore_Bounds => True);
                   Planner.Flush
                     (Check_Released_Event'(Module_Instance_Ref => Self_Ref, Axis => Axis, Loop_Setup => Fast_Setup));
 
@@ -964,7 +1092,8 @@ package body Prunt.Default_Modules.Homing is
                           Planner.Get_Last_Position (Axis)
                           + Directed_Length (Method.Move_Towards_Negative_Infinity, Motion.Maximum_Overtravel)],
                      Feedrate      => Motion.Slow_Approach_Velocity,
-                     Require_Homed => False);
+                     Require_Homed => False,
+                     Ignore_Bounds => True);
 
                   Flush_And_Resolve_Homing_Move
                     (Home_Position, Slow_Setup, Axis_Finish_Event'(Module_Instance_Ref => Self_Ref, Axis => Axis));
@@ -976,12 +1105,15 @@ package body Prunt.Default_Modules.Homing is
 
          Planner.Mark_Axis_Homed (Axis);
 
+         --  Checked even without a move, so a Set_To_Value axis is never left homed outside the workspace.
+         Check_Homed_Axis_Target (Axis, Axis_Config.Move_To_After);
          if Axis_Config.Homing_Method.Kind = Home_To_Detector
            or else Planner.Get_Last_Position (Axis) /= Axis_Config.Move_To_After
          then
             Planner.Add_Corner
               ([Planner.Get_Last_Position with delta Axis => Axis_Config.Move_To_After],
-               Feedrate => Axis_Config.Motion.Slow_Approach_Velocity);
+               Feedrate      => Axis_Config.Motion.Slow_Approach_Velocity,
+               Ignore_Bounds => True);
             Planner.Flush;
          end if;
 
@@ -1099,7 +1231,8 @@ package body Prunt.Default_Modules.Homing is
               ([Planner.Get_Last_Position with delta
                   Z_Axis => Planner.Get_Last_Position (Z_Axis) - Delta_Config.Motion.Backoff_Distance],
                Feedrate      => Delta_Config.Motion.Slow_Approach_Velocity,
-               Require_Homed => False);
+               Require_Homed => False,
+               Ignore_Bounds => True);
             Planner.Flush
               (Check_Released_Event'(Module_Instance_Ref => Self_Ref, Axis => Z_Axis, Loop_Setup => Setup));
          end Back_Off_And_Check_Released;
@@ -1110,7 +1243,8 @@ package body Prunt.Default_Modules.Homing is
               ([Planner.Get_Last_Position with delta
                   Z_Axis => Planner.Get_Last_Position (Z_Axis) - Delta_Config.Motion.Backoff_Distance],
                Feedrate      => Delta_Config.Motion.Slow_Approach_Velocity,
-               Require_Homed => False);
+               Require_Homed => False,
+               Ignore_Bounds => True);
             Loop_Move_Planner.Flush_Motor_Move
               (Motor      => Representative_Motor (Tower),
                Extra_Data =>
@@ -1125,7 +1259,8 @@ package body Prunt.Default_Modules.Homing is
               ([Planner.Get_Last_Position with delta
                   Z_Axis => Planner.Get_Last_Position (Z_Axis) + Delta_Config.Motion.Maximum_Overtravel],
                Feedrate      => Approach_Velocity,
-               Require_Homed => False);
+               Require_Homed => False,
+               Ignore_Bounds => True);
             Tail_Offset := Flush_Configured_Loop_Move (Setup, Delta_Loop_Move_Event'(null record));
             Planner.Resolve_Homing_Move (Home_Position + Tail_Offset);
          end Perform_Pass;
@@ -1139,7 +1274,8 @@ package body Prunt.Default_Modules.Homing is
               ([Planner.Get_Last_Position with delta
                   Z_Axis => Planner.Get_Last_Position (Z_Axis) + Delta_Config.Motion.Maximum_Overtravel],
                Feedrate      => Approach_Velocity,
-               Require_Homed => False);
+               Require_Homed => False,
+               Ignore_Bounds => True);
             Tail_Offset := Flush_Configured_Motor_Loop_Move (Motor, Setup, Delta_Loop_Move_Event'(null record));
             Planner.Resolve_Homing_Move (Home_Position + Tail_Offset);
          end Perform_Motor_Pass;
@@ -1168,7 +1304,9 @@ package body Prunt.Default_Modules.Homing is
             end;
          end loop;
 
-         Planner.Flush_And_Reset_Position (Initial_Position, Delta_Setup_Event'(Module_Instance_Ref => Self_Ref));
+         --  As for Home_Axis, the homing moves are in homing coordinates until the towers are marked homed.
+         Planner.Flush_And_Reset_Position
+           (Initial_Position, Delta_Setup_Event'(Module_Instance_Ref => Self_Ref), Ignore_Bounds => True);
 
          if Any_Initially_Active then
             Back_Off_And_Check_Released (Fast_Setup);
@@ -1223,17 +1361,10 @@ package body Prunt.Default_Modules.Homing is
       end loop;
    exception
       when Prunt.Motion_Planner.Homing_Move_Cancelled_Error =>
-         Restore_All_Homing_Drivers (This);
-         for Axis in Axis_Name when Axis /= E_Axis loop
-            Planner.Mark_Axis_Unhomed (Axis);
-         end loop;
+         Abandon_Homing;
 
       when others =>
-         Restore_All_Homing_Drivers (This);
-         --  A partially completed homing sequence cannot leave cartesian axes trusted.
-         for Axis in Axis_Name when Axis /= E_Axis loop
-            Planner.Mark_Axis_Unhomed (Axis);
-         end loop;
+         Abandon_Homing;
          raise;
    end Auto_Home;
 

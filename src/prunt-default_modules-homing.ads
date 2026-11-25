@@ -312,7 +312,8 @@ private
       --  This axis must be homed prior to the parent axis and it must be at a specified position.
 
       Position : Length range -1.0E100 * mm .. 1.0E100 * mm := 0.0 * mm;
-      --  The position to move this axis to before homing the parent axis.
+      --  The position to move this axis to before homing the parent axis. This position must be within the machine's
+      --  travel limits.
    end record
    with Annotate => (Prunt_Config, User_Config);
 
@@ -356,7 +357,7 @@ private
 
       Move_To_After : Length range -1.0E100 * mm .. 1.0E100 * mm := 0.0 * mm;
       --  Immediately after the homing procedure for this axis is complete, the axis will move to this position. This
-      --  position must be within the machine's travel limits.
+      --  position must be within the machine's travel limits, or homing fails.
 
       Prerequisites : User_Config_Homing_Prereq_Array := [others => <>];
       --  Define the required state of each other axis before this axis can be homed.
@@ -554,6 +555,14 @@ private
    overriding
    procedure Process_After_Block (This : Delta_Clear_Event; Context : Block_End_Context'Class);
    --  Notify subscribers that grouped delta homing has finished and restore all homing drivers.
+
+   type Homing_Abort_Event is new Extra_Block_Resetting_Data with record
+      Module_Instance_Ref : My_Modules.Module_Instance_Shared_Pointers.Ref;
+   end record;
+
+   overriding
+   procedure Process_After_Block (This : Homing_Abort_Event; Context : Block_End_Context'Class);
+   --  Restore all homing drivers once the motion queued by an abandoned homing sequence has stopped.
 
    procedure Auto_Home
      (This     : Module_Instance;
