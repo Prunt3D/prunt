@@ -205,6 +205,7 @@
   "ui.config.validationFailed": "Validation failed. Please correct the highlighted fields.",
   "ui.config.savedWithErrors": "Saved with errors. Please check the notifications.",
   "ui.config.saved": "Configuration saved successfully!",
+  "ui.config.editedWhileSaving": "Edits made while saving were not saved. Save again to keep them.",
   "ui.config.saveFailed": "Failed to save configuration. Network error.",
   "ui.config.notSaved": "The configuration was not saved. Please correct the highlighted errors.",
   "ui.config.noChanges": "There are no unsaved edits.",

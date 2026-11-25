@@ -551,6 +551,15 @@ function createStringInput(path: string[], value: string): HTMLElement {
     return input;
 }
 
+/**
+ * The text a number input starts with. A number the browser could not parse, such as a cleared field, is NaN, and
+ * copying the working copy through JSON while the field is hidden makes it null. Null is shown blank, so the field
+ * stays invalid instead of showing a number nobody typed.
+ */
+function numberInputText(value: any, fallback: string): string {
+    return value === null ? '' : value?.toString() || fallback;
+}
+
 function createNumberInput(path: string[], value: number, schema: any): HTMLElement {
     const container = document.createElement('div');
 
@@ -559,7 +568,7 @@ function createNumberInput(path: string[], value: number, schema: any): HTMLElem
     const input = document.createElement('input');
     input.type = 'number';
     input.required = true;
-    input.value = value?.toString() || '0';
+    input.value = numberInputText(value, '0');
     if (schema.Kind === 'Float') input.step = 'any';
     if (schema.Min !== undefined) input.min = schema.Min;
     if (schema.Max !== undefined) input.max = schema.Max;
@@ -652,7 +661,7 @@ function createRatioInput(path: string[], value: any, schema: any): HTMLElement 
     num.type = 'number';
     num.step = 'any';
     num.required = true;
-    num.value = value.Numerator?.toString() || '0';
+    num.value = numberInputText(value.Numerator, '0');
     num.dataset.path = JSON.stringify([...path, 'Numerator']);
     num.className = 'config-input-ratio-num';
     num.setAttribute('aria-label', t('ui.config.ratioNumerator', '{label}: numerator', { label: translateConfigLabel(path, path[path.length - 1]) }));
@@ -664,7 +673,7 @@ function createRatioInput(path: string[], value: any, schema: any): HTMLElement 
     den.type = 'number';
     den.step = 'any';
     den.required = true;
-    den.value = value.Denominator?.toString() || '1';
+    den.value = numberInputText(value.Denominator, '1');
     den.dataset.path = JSON.stringify([...path, 'Denominator']);
     den.className = 'config-input-ratio-den';
     den.setAttribute('aria-label', t('ui.config.ratioDenominator', '{label}: denominator', { label: translateConfigLabel(path, path[path.length - 1]) }));
@@ -1090,7 +1099,53 @@ function mergePatch(target: Record<string, any>, patch: Record<string, any>) {
     }
 }
 
-/** The working copy as it would be saved. Edits under variant options that are not selected are not saved. */
+/**
+ * Whether the form accepts value for a setting with this schema, as its inputs check it before saving. A number the
+ * browser could not parse is NaN, which JSON turns into null.
+ */
+function acceptedSettingValue(schema: any, value: any): boolean {
+    const inRange = (n: number) =>
+        (schema.Min === undefined || n >= schema.Min) && (schema.Max === undefined || n <= schema.Max);
+    switch (schema.Kind) {
+        case 'Boolean':
+            return typeof value === 'boolean';
+        case 'String':
+            return typeof value === 'string' && value !== '';
+        case 'Integer':
+            return Number.isInteger(value) && inRange(value);
+        case 'Float':
+            return Number.isFinite(value) && inRange(value);
+        case 'Discrete':
+            return Array.isArray(schema.Options) && schema.Options.includes(value);
+        case 'Float_Ratio':
+            return isJSONObject(value) && Number.isFinite(value.Numerator) && Number.isFinite(value.Denominator)
+                && value.Denominator !== 0 && inRange(value.Numerator / value.Denominator);
+        default:
+            // Sequences and variants are objects, whose settings are checked one by one.
+            return isJSONObject(value);
+    }
+}
+
+/** The path of every setting in edited that differs from base, including settings under objects base lacks. */
+function editedSettingPaths(base: any, edited: any, path: string[] = [], paths: string[][] = []): string[][] {
+    if (sameJSON(base, edited)) return paths;
+    if (isJSONObject(edited) && schemaAtPath(path)?.Kind !== 'Float_Ratio') {
+        for (const [key, value] of Object.entries(edited)) {
+            editedSettingPaths(isJSONObject(base) ? base[key] : undefined, value, [...path, key], paths);
+        }
+    } else {
+        paths.push(path);
+    }
+    return paths;
+}
+
+/**
+ * The working copy as it would be saved. Edits under variant options that are not selected are not saved. Nor are
+ * edits the form would refuse to save, such as a cleared number, in settings it no longer shows: a setting is hidden
+ * once its Present_When condition fails or experimental settings are hidden, and the save check only sees the inputs
+ * on the page, and the server would refuse the whole save for them. currentValues keeps such edits, so they reappear
+ * when the setting is shown again.
+ */
 function workingValues(): any | null {
     const values = scrapeFormValues();
     const container = document.getElementById('config-form');
@@ -1106,6 +1161,18 @@ function workingValues(): any | null {
             if (isJSONObject(baseChildren) && option in baseChildren) children[option] = cloneJSON(baseChildren[option]);
             else delete children[option];
         }
+    }
+
+    const shownPaths = Array.from(container.querySelectorAll<HTMLElement>('input[data-path], select[data-path]'))
+        .map(input => JSON.parse(input.dataset.path!) as string[]);
+    const isShown = (path: string[]) => shownPaths.some(shown => path.every((segment, i) => shown[i] === segment));
+    for (const path of editedSettingPaths(baseValues, values)) {
+        const schema = schemaAtPath(path);
+        if (!schema || isShown(path) || acceptedSettingValue(schema, valueAt(values, path))) continue;
+        const parent = valueAt(values, path.slice(0, -1));
+        const stored = valueAt(baseValues, path);
+        if (stored === undefined) delete parent[path[path.length - 1]];
+        else parent[path[path.length - 1]] = cloneJSON(stored);
     }
     return values;
 }
@@ -1604,6 +1671,7 @@ async function saveConfiguration(options: { afterReview?: boolean } = {}) {
     try {
         await runConfigRequest(async () => {
             // Read the form inside the request queue, so the base it is compared with cannot change before sending.
+            const formWhenSent = scrapeFormValues();
             const working = workingValues();
             const patches = working ? modulePatches(baseValues, working) : {};
             if (!working || Object.keys(patches).length === 0) {
@@ -1627,23 +1695,32 @@ async function saveConfiguration(options: { afterReview?: boolean } = {}) {
             }
 
             // The response is the stored configuration immediately after this patch, so it becomes the base. Edits
-            // made while the request was in flight stay in the form and remain unsaved.
+            // made while the request was in flight are not in the patch, and nor are the drafts the save left out,
+            // such as edits under a variant option that is not selected. The form keeps both, unsaved, including
+            // those it no longer shows, such as under a variant switched away from.
+            const editedInFlight = patchBetween(formWhenSent, scrapeFormValues(), []);
             const applied = response.Revision !== sentRevision;
             latestStored = { values: response.Values, revision: response.Revision, errors: response.Errors ?? [] };
             baseValues = response.Values;
             baseRevision = response.Revision;
             pendingStored = null;
             noticeFrom = null;
-            currentValues = working;
+            currentValues = formWhenSent;
+            mergePatch(currentValues, editedInFlight);
             showErrors(response.Errors ?? []);
             updateStoredChangesUI();
 
+            const inFlightNote = Object.keys(editedInFlight).length > 0
+                ? '\n\n' + t('ui.config.editedWhileSaving',
+                    'Edits made while saving were not saved. Save again to keep them.')
+                : '';
             if (!applied) {
                 alert(t('ui.config.notSaved', 'The configuration was not saved. Please correct the highlighted errors.'));
             } else if (currentErrors.length > 0) {
-                alert(t('ui.config.savedWithErrors', 'Saved with errors. Please check the notifications.'));
+                alert(t('ui.config.savedWithErrors', 'Saved with errors. Please check the notifications.')
+                    + inFlightNote);
             } else {
-                alert(t('ui.config.saved', 'Configuration saved successfully!'));
+                alert(t('ui.config.saved', 'Configuration saved successfully!') + inFlightNote);
             }
         });
     } catch (e) {

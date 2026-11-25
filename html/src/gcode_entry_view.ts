@@ -727,7 +727,10 @@ function applyArgumentCandidate(
 ): { value: string; caret: number } {
     const trimmedStart = existingValue.trimStart();
     const commandMatch = trimmedStart.match(COMMAND_IDENTIFIER_PATTERN);
-    const allowsValue = definition.Allowed_Kinds.some(kind => kind !== 'Non_Existent');
+    // A flag such as the X in G28 X takes no value, so a space follows it and the popup offers the next argument
+    // instead of the same one again. An argument that can take a value, even one that can also be a flag, is left
+    // touching the caret so the value can be typed.
+    const allowsValue = definition.Allowed_Kinds.some(kind => kind !== 'Non_Existent' && kind !== 'No_Value');
     const suffix = allowsValue ? '' : ' ';
 
     if (!commandMatch) {

@@ -45,13 +45,29 @@ function setupFileInput() {
     });
 
     fileInput?.addEventListener('change', () => {
-        if (fileInput.files && fileInput.files.length > 0) {
-            handleUpload(fileInput.files[0]);
+        const file = fileInput.files?.[0];
+        // Clear the selection, or picking the same file again (to retry a failed upload, or after it changed on disk)
+        // would not fire change and nothing would be uploaded.
+        fileInput.value = '';
+        if (file) {
+            handleUpload(file);
         }
     });
 }
 
-async function handleUpload(file: File) {
+// Uploads of the same name run one after another, in the order they were picked. The server keeps whichever upload
+// of a name finishes last, so a slow earlier upload of a file could otherwise replace a newer one.
+const uploadQueues = new Map<string, Promise<void>>();
+
+function handleUpload(file: File) {
+    const queued = (uploadQueues.get(file.name) ?? Promise.resolve()).then(() => uploadNow(file));
+    uploadQueues.set(file.name, queued);
+    void queued.finally(() => {
+        if (uploadQueues.get(file.name) === queued) uploadQueues.delete(file.name);
+    });
+}
+
+async function uploadNow(file: File) {
     try {
         await uploadFile(file);
         await refreshFileList();
