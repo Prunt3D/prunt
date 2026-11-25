@@ -900,7 +900,7 @@ package body Prunt.Default_Modules.Homing is
          --  drivers here would turn off the StallGuard output that stops it, so restore them only once the queued
          --  motion has stopped. Cancellation discards this flush; the TMC2240 module then restores every driver
          --  itself, after the step generator has paused and so after any homing block has finished.
-         Planner.Flush (Homing_Abort_Event'(Module_Instance_Ref => Self_Ref));
+         Planner.Flush (Homing_Abort_Event'(Module_Instance_Ref => Self_Ref), Live_Scales => False);
 
          --  A partially completed homing sequence cannot leave cartesian axes trusted.
          for Axis in Axis_Name when Axis /= E_Axis loop
@@ -1036,7 +1036,7 @@ package body Prunt.Default_Modules.Homing is
                        ([Planner.Get_Last_Position with delta Prereq_Axis => Prereq.Must_Be_At_Position.Position],
                         Feedrate      => Config.Homing.Axes (Prereq_Axis).Motion.Slow_Approach_Velocity,
                         Ignore_Bounds => True);
-                     Planner.Flush;
+                     Planner.Flush (Live_Scales => False);
                end case;
             end;
          end loop;
@@ -1099,7 +1099,8 @@ package body Prunt.Default_Modules.Homing is
                         Ignore_Bounds => True);
                      Planner.Flush
                        (Check_Released_Event'
-                          (Module_Instance_Ref => Self_Ref, Axis => Axis, Loop_Setup => Fast_Setup));
+                          (Module_Instance_Ref => Self_Ref, Axis => Axis, Loop_Setup => Fast_Setup),
+                        Live_Scales => False);
                   end if;
 
                   Planner.Add_Corner
@@ -1122,7 +1123,8 @@ package body Prunt.Default_Modules.Homing is
                      Require_Homed => False,
                      Ignore_Bounds => True);
                   Planner.Flush
-                    (Check_Released_Event'(Module_Instance_Ref => Self_Ref, Axis => Axis, Loop_Setup => Fast_Setup));
+                    (Check_Released_Event'(Module_Instance_Ref => Self_Ref, Axis => Axis, Loop_Setup => Fast_Setup),
+                     Live_Scales => False);
 
                   Planner.Add_Corner
                     ([Planner.Get_Last_Position with delta
@@ -1152,7 +1154,7 @@ package body Prunt.Default_Modules.Homing is
               ([Planner.Get_Last_Position with delta Axis => Axis_Config.Move_To_After],
                Feedrate      => Axis_Config.Motion.Slow_Approach_Velocity,
                Ignore_Bounds => True);
-            Planner.Flush;
+            Planner.Flush (Live_Scales => False);
          end if;
 
          Axis_States (Axis) := Done;
@@ -1272,7 +1274,8 @@ package body Prunt.Default_Modules.Homing is
                Require_Homed => False,
                Ignore_Bounds => True);
             Planner.Flush
-              (Check_Released_Event'(Module_Instance_Ref => Self_Ref, Axis => Z_Axis, Loop_Setup => Setup));
+              (Check_Released_Event'(Module_Instance_Ref => Self_Ref, Axis => Z_Axis, Loop_Setup => Setup),
+               Live_Scales => False);
          end Back_Off_And_Check_Released;
 
          procedure Back_Off_Tower_And_Check_Released (Tower : Delta_Tower_Name; Setup : Loop_Move_Setup) is
@@ -1284,10 +1287,11 @@ package body Prunt.Default_Modules.Homing is
                Require_Homed => False,
                Ignore_Bounds => True);
             Loop_Move_Planner.Flush_Motor_Move
-              (Motor      => Representative_Motor (Tower),
-               Extra_Data =>
+              (Motor       => Representative_Motor (Tower),
+               Extra_Data  =>
                  Check_Motor_Released_Event'
-                   (Module_Instance_Ref => Self_Ref, Loop_Setup => Setup, Motor => Representative_Motor (Tower)));
+                   (Module_Instance_Ref => Self_Ref, Loop_Setup => Setup, Motor => Representative_Motor (Tower)),
+               Live_Scales => False);
          end Back_Off_Tower_And_Check_Released;
 
          procedure Perform_Pass (Setup : Loop_Move_Setup; Approach_Velocity : Velocity) is
@@ -1379,7 +1383,7 @@ package body Prunt.Default_Modules.Homing is
                end loop;
             end if;
          end;
-         Planner.Flush (Delta_Clear_Event'(Module_Instance_Ref => Self_Ref));
+         Planner.Flush (Delta_Clear_Event'(Module_Instance_Ref => Self_Ref), Live_Scales => False);
 
          for Axis in X_Axis .. Z_Axis loop
             Planner.Mark_Axis_Homed (Axis);
@@ -1390,7 +1394,7 @@ package body Prunt.Default_Modules.Homing is
          Planner.Add_Corner
            ([Home_Position with delta Z_Axis => Delta_Config.Move_To_After],
             Feedrate => Delta_Config.Motion.Slow_Approach_Velocity);
-         Planner.Flush;
+         Planner.Flush (Live_Scales => False);
       end Home_Delta_Group;
    begin
       if Kinematics_Config.Kind = Kinematics_Module.Linear_Delta_Kinematics then
@@ -1409,5 +1413,19 @@ package body Prunt.Default_Modules.Homing is
          Abandon_Homing;
          raise;
    end Auto_Home;
+
+   procedure Home_Axes
+     (Self_Ref : My_Modules.Module_Instance_Shared_Pointers.Ref;
+      Planner  : Planner_Interface'Class;
+      X, Y, Z  : Boolean) is
+   begin
+      Auto_Home
+        (This     => Module_Instance (Self_Ref.Get.Element.all),
+         Self_Ref => Self_Ref,
+         Planner  => Planner,
+         X        => (Present => X),
+         Y        => (Present => Y),
+         Z        => (Present => Z));
+   end Home_Axes;
 
 end Prunt.Default_Modules.Homing;

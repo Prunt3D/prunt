@@ -115,7 +115,9 @@ package Prunt.Worker_Release_Test_Support is
    procedure Add_Corner_Data (This : Unused_Planner; Corner_Data : Extra_Corner_Data'Class) is null;
    overriding
    procedure Flush
-     (This : Unused_Planner; Extra_Data : Extra_Block_Resetting_Data'Class := Extra_Block_Resetting_Data'(null record))
+     (This        : Unused_Planner;
+      Extra_Data  : Extra_Block_Resetting_Data'Class := Extra_Block_Resetting_Data'(null record);
+      Live_Scales : Boolean := True)
    is null;
    overriding
    procedure Resolve_Homing_Move (This : Unused_Planner; Stopped_Position : Position) is null;

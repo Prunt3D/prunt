@@ -33,13 +33,15 @@ package body Prunt.Default_Modules.Internal_Status_Reporter.Test is
 
    overriding
    procedure Flush
-     (This       : Recording_Planner;
-      Extra_Data : Extra_Block_Resetting_Data'Class := Extra_Block_Resetting_Data'(null record));
+     (This        : Recording_Planner;
+      Extra_Data  : Extra_Block_Resetting_Data'Class := Extra_Block_Resetting_Data'(null record);
+      Live_Scales : Boolean := True);
 
    overriding
    procedure Flush
-     (This       : Recording_Planner;
-      Extra_Data : Extra_Block_Resetting_Data'Class := Extra_Block_Resetting_Data'(null record)) is
+     (This        : Recording_Planner;
+      Extra_Data  : Extra_Block_Resetting_Data'Class := Extra_Block_Resetting_Data'(null record);
+      Live_Scales : Boolean := True) is
    begin
       This.Pending.Replace_Element (Extra_Data);
    end Flush;

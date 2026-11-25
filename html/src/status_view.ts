@@ -1,7 +1,7 @@
 import uPlot from './uPlot.esm.js';
 import {
-    ControlNotImplementedError,
     disableMotors,
+    enableMotors,
     fetchConfigValues,
     fetchStatusSchema,
     fetchStatusValues,
@@ -11,7 +11,7 @@ import {
     setFlowScale,
     setHeaterTarget
 } from './api.js';
-import { wsClient } from './ws.js';
+import { GcodeCommandUpdate, waitForCommandEnd, wsClient } from './ws.js';
 import {
     getActiveLocale,
     onLocaleChange,
@@ -98,6 +98,7 @@ const ESTIMATE = 'Print estimate';
 const BLOCKING = 'Blocking Tracker';
 const MACHINE_NAME = 'Machine Name';
 const MOTION = 'Motion';
+const LIVE_OVERRIDES = 'Live overrides';
 const HEATERS = 'Heaters';
 const THERMISTORS = 'Thermistors';
 const FANS = 'Fans';
@@ -718,9 +719,12 @@ function buildMachineCell(cell: HTMLElement, title: HTMLElement) {
 
 // ----- Controls -----
 
+// Motion controls only work while the machine is idle. The server also refuses them while console G-code is queued or
+// running, which the page can not see, and says so on the feedback line.
 function motionLockReason(): string {
     if (!connected) return t('ui.status.state.disconnected', 'Disconnected');
     if (stringAt(REPORTER, 'Print status', 'File name')) return t('ui.status.motionLocked', 'Motion controls are unavailable while a file is running.');
+    if (valueAt(REPORTER, 'Print status', 'Paused') === true) return t('ui.status.motionLockedPaused', 'Motion controls are unavailable while the machine is paused.');
     return '';
 }
 
@@ -759,18 +763,40 @@ function showFeedback(line: HTMLElement, text: string, tone: string) {
     if (tone === 'done') feedbackTimers.set(line, window.setTimeout(() => { line.hidden = true; }, FEEDBACK_CLEAR_MS));
 }
 
-async function runControl(line: HTMLElement, action: string, request: () => Promise<void>) {
-    showFeedback(line, t('ui.status.control.pending', '{action}…', { action }), 'pending');
+// The latest request reported on each feedback line. An earlier request that ends later leaves the line alone.
+const feedbackRequests = new WeakMap<HTMLElement, number>();
+let nextFeedbackRequest = 0;
+
+// Show how a control request ends. A request that takes effect at once replies without a command ID, and is done.
+async function runControl(line: HTMLElement, action: string, request: () => Promise<string | null>) {
+    const token = ++nextFeedbackRequest;
+    feedbackRequests.set(line, token);
+    const show = (text: string, tone: string) => {
+        if (feedbackRequests.get(line) === token) showFeedback(line, text, tone);
+    };
+    const fail = (message: string) => show(t('ui.status.control.failed', '{action}: {message}', { action, message }), 'fault');
+
+    show(t('ui.status.control.pending', '{action}…', { action }), 'pending');
+    let end: GcodeCommandUpdate | null;
     try {
-        await request();
-        showFeedback(line, t('ui.status.control.done', '{action}: sent', { action }), 'done');
-    } catch (error) {
-        if (error instanceof ControlNotImplementedError) {
-            showFeedback(line, t('ui.status.control.notImplemented', '{action}: the server does not support this yet.', { action }), 'caution');
-        } else {
-            const message = error instanceof Error && error.message ? error.message : t('ui.status.control.unknownError', 'Request failed.');
-            showFeedback(line, t('ui.status.control.failed', '{action}: {message}', { action, message }), 'fault');
+        const id = await request();
+        if (id === null) {
+            show(t('ui.status.control.done', '{action}: done', { action }), 'done');
+            return;
         }
+        end = await waitForCommandEnd(id);
+    } catch (error) {
+        fail(error instanceof Error && error.message ? error.message : t('ui.status.control.unknownError', 'Request failed.'));
+        return;
+    }
+    if (end === null) {
+        show(t('ui.status.control.lost', '{action}: sent, but the connection dropped before it finished.', { action }), 'caution');
+    } else if (end.Kind === 'Completed') {
+        show(t('ui.status.control.done', '{action}: done', { action }), 'done');
+    } else if (end.Kind === 'Cancelled') {
+        show(t('ui.status.control.cancelled', '{action}: cancelled', { action }), 'caution');
+    } else {
+        fail(end.Message || t('ui.status.control.unknownError', 'Request failed.'));
     }
 }
 
@@ -778,14 +804,15 @@ function signedStep(step: number, direction: number): string {
     return `${direction < 0 ? '−' : '+'}${formatNumber(step, step < 1 ? 1 : 0)}`;
 }
 
-// An override as a percentage: a number field between − and + buttons. The field follows the reported value except
-// while it is being edited.
+// A live override as a percentage from 1 to maxPercent(): a number field between − and + buttons. The field follows
+// the reported value except while it is being edited.
 function overrideStepper(
     label: string,
     group: string,
     value: string,
+    maxPercent: () => number,
     describe: (percent: string) => string,
-    send: (scale: number) => Promise<void>,
+    send: (scale: number) => Promise<string | null>,
     feedback: HTMLElement
 ): HTMLElement {
     const rate = el('span', 'st-rate st-override');
@@ -793,7 +820,7 @@ function overrideStepper(
     const input = el('input');
     input.type = 'number';
     input.min = '1';
-    input.max = '999';
+    input.max = String(maxPercent());
     input.step = '1';
     input.inputMode = 'numeric';
     input.setAttribute('aria-label', label);
@@ -802,13 +829,13 @@ function overrideStepper(
     stepper.append(down, input, el('span', 'st-step-unit', '%'), up);
     rate.append(el('span', 'st-label', label), stepper);
 
-    const current = () => Math.round(numberAt(MOTION, group, value) * 100);
+    const current = () => Math.round(numberAt(REPORTER, group, value) * 100);
     // After a change the field keeps the sent value for a moment, so repeated − and + build on it rather than on a
     // reported value that has not caught up yet.
     let heldUntil = 0;
     const commit = (percent: number) => {
         if (!Number.isFinite(percent)) return;
-        const clamped = Math.min(999, Math.max(1, Math.round(percent)));
+        const clamped = Math.min(maxPercent(), Math.max(1, Math.round(percent)));
         input.value = String(clamped);
         heldUntil = performance.now() + 1500;
         void runControl(feedback, describe(String(clamped)), () => send(clamped / 100));
@@ -840,6 +867,8 @@ function overrideStepper(
             if (input.value !== text) input.value = text;
         }
         rate.classList.toggle('changed', Number.isFinite(percent) && percent !== 100);
+        const max = String(maxPercent());
+        if (input.max !== max) input.max = max;
         const locked = !connected;
         for (const control of [down, input, up]) setDisabled(control, locked, t('ui.status.state.disconnected', 'Disconnected'));
     });
@@ -933,13 +962,17 @@ function buildMotionCell(cell: HTMLElement) {
     homeAll.addEventListener('click', () => {
         void runControl(feedback, t('ui.status.action.homeAll', 'Home all'), () => homeAxes([]));
     });
+    const motorsOn = button(t('ui.status.motorsOn', 'Motors on'));
+    motorsOn.addEventListener('click', () => {
+        void runControl(feedback, t('ui.status.motorsOn', 'Motors on'), () => enableMotors());
+    });
     const motorsOff = button(t('ui.status.motorsOff', 'Motors off'));
     motorsOff.addEventListener('click', () => {
         void runControl(feedback, t('ui.status.motorsOff', 'Motors off'), () => disableMotors());
     });
-    motionControls.push(homeAll, motorsOff);
+    motionControls.push(homeAll, motorsOn, motorsOff);
     const actions = el('div', 'st-control-actions');
-    actions.append(homeAll, motorsOff);
+    actions.append(homeAll, motorsOn, motorsOff);
     controls.append(step, actions);
     const lockNote = el('p', 'st-lock-note');
     cell.append(controls, lockNote);
@@ -974,15 +1007,22 @@ function buildMotionCell(cell: HTMLElement) {
             setText(out, d.unit ? `${d.text} ${d.unit}` : d.text);
         });
     }
-    if (keysOf(MOTION, 'Feedrate').includes('Feedrate scale')) {
+    // The live overrides act on motion as it runs, on top of M220 and M221. Speeding motion up as it runs would exceed
+    // its planned acceleration, so the feed override only slows it down. The extruder is planned with room for flow up
+    // to the configured maximum, which the server reports.
+    const maxFlowPercent = () => {
+        const max = Math.round(numberAt(REPORTER, LIVE_OVERRIDES, 'Maximum flow scale') * 100);
+        return Number.isFinite(max) && max >= 100 ? max : 100;
+    };
+    if (keysOf(REPORTER, LIVE_OVERRIDES).includes('Feedrate scale')) {
         rates.appendChild(overrideStepper(
-            t('ui.status.feed', 'Feed'), 'Feedrate', 'Feedrate scale',
+            t('ui.status.feed', 'Feed'), LIVE_OVERRIDES, 'Feedrate scale', () => 100,
             percent => t('ui.status.action.feed', 'Feed {percent} %', { percent }),
             setFeedrateScale, feedback));
     }
-    if (keysOf(MOTION, 'Flow').includes('Flow scale')) {
+    if (keysOf(REPORTER, LIVE_OVERRIDES).includes('Flow scale')) {
         rates.appendChild(overrideStepper(
-            t('ui.status.flow', 'Flow'), 'Flow', 'Flow scale',
+            t('ui.status.flow', 'Flow'), LIVE_OVERRIDES, 'Flow scale', maxFlowPercent,
             percent => t('ui.status.action.flow', 'Flow {percent} %', { percent }),
             setFlowScale, feedback));
     }

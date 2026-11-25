@@ -1,0 +1,104 @@
+{
+  "description": "Jogging, homing and switching motors off or on are refused while the machine is not idle, rather than queued behind earlier G-code: while a console move runs, while a console M109 waits for a heater, and while another jog runs. A refused request never runs later, once the heater is hot. A heater target is applied at once even during the wait. A jog is also refused as soon as a pause is requested, before the idle step generator has reached its pause point, so that it does not wait for the resume, and while paused. A jog sent once the machine is idle runs.",
+  "config": {
+    "Thermistors": {
+      "Thermistors": {
+        "DUMMY_THERMISTOR": {
+          "Sensor_Model": {
+            "Kind": { "Selected": "Generic_3950" }
+          }
+        }
+      }
+    },
+    "Heaters": {
+      "Heaters": {
+        "DUMMY_HEATER": {
+          "Kind": {
+            "Selected": "Enabled",
+            "Children": {
+              "Enabled": { "Thermistor": "DUMMY_THERMISTOR" }
+            }
+          }
+        }
+      },
+      "Gcode_Defaults": {
+        "Hotend": {
+          "Kind": {
+            "Selected": "Enabled",
+            "Children": {
+              "Enabled": { "Heater": "DUMMY_HEATER" }
+            }
+          }
+        }
+      }
+    }
+  },
+  "actions": [
+    { "kind": "submit_gcode", "command": "G28" },
+    { "kind": "wait_idle", "timeout_s": 5.0 },
+    { "kind": "submit_gcode", "command": "G0 X50 F600" },
+    {
+      "kind": "submit_control",
+      "action": "jog",
+      "body": { "Axis": "Y_AXIS", "Distance": 5, "Feedrate": 20 },
+      "expect_result": "machine_busy"
+    },
+    { "kind": "submit_control", "action": "home", "body": { "Axes": ["X_AXIS"] }, "expect_result": "machine_busy" },
+    { "kind": "wait_idle", "timeout_s": 20.0 },
+    { "kind": "check_position", "position": { "X": 50.0, "Y": 0.0 } },
+    { "kind": "submit_gcode", "command": "M109 S45" },
+    {
+      "kind": "wait_for_event",
+      "event": { "kind": "heater", "label": "set_temperature", "target": "DUMMY_HEATER", "value": "4.50000000000000E+01" },
+      "timeout_s": 20.0
+    },
+    {
+      "kind": "submit_control",
+      "action": "jog",
+      "body": { "Axis": "Y_AXIS", "Distance": 5, "Feedrate": 20 },
+      "expect_result": "machine_busy"
+    },
+    { "kind": "submit_control", "action": "motors-off", "expect_result": "machine_busy" },
+    { "kind": "submit_control", "action": "motors-on", "expect_result": "machine_busy" },
+    {
+      "kind": "submit_control",
+      "action": "heater-target",
+      "body": { "Heater": "DUMMY_HEATER", "Target": 40 },
+      "expect_result": "applied"
+    },
+    { "kind": "set_thermistor_temperature", "temperature_c": 45.0 },
+    { "kind": "wait_idle", "timeout_s": 20.0 },
+    { "kind": "check_position", "position": { "X": 50.0, "Y": 0.0 } },
+    { "kind": "pause", "wait_until_paused": false },
+    {
+      "kind": "submit_control",
+      "action": "jog",
+      "body": { "Axis": "Y_AXIS", "Distance": 5, "Feedrate": 20 },
+      "expect_result": "machine_busy"
+    },
+    { "kind": "pause", "timeout_s": 8.0 },
+    {
+      "kind": "submit_control",
+      "action": "jog",
+      "body": { "Axis": "Y_AXIS", "Distance": 5, "Feedrate": 20 },
+      "expect_result": "machine_busy"
+    },
+    { "kind": "resume", "timeout_s": 8.0 },
+    { "kind": "submit_control", "action": "jog", "body": { "Axis": "Y_AXIS", "Distance": 5, "Feedrate": 20 } },
+    {
+      "kind": "submit_control",
+      "action": "jog",
+      "body": { "Axis": "Y_AXIS", "Distance": 5, "Feedrate": 20 },
+      "expect_result": "machine_busy"
+    },
+    { "kind": "wait_idle", "timeout_s": 20.0 }
+  ],
+  "expect": {
+    "final_position": { "X": 50.0, "Y": 5.0, "Z": 0.0, "E": 0.0 },
+    "position_tolerance": 0.05,
+    "event_order": [
+      { "kind": "heater", "label": "set_temperature", "target": "DUMMY_HEATER", "value": "4.50000000000000E+01" },
+      { "kind": "heater", "label": "set_temperature", "target": "DUMMY_HEATER", "value": "4.00000000000000E+01" }
+    ]
+  }
+}

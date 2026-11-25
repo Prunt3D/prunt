@@ -26,6 +26,7 @@ with Prunt.Command_Line_Arguments;
 with Prunt.Config;
 with Prunt.Controller_Generic_Types;
 with Prunt.Exception_Occurrence_Holders;
+with Prunt.Machine_Control;
 with Prunt.Motion_Planner;
 with Prunt.Print_Time_Estimates;
 with System.Multiprocessors;
@@ -221,6 +222,24 @@ package Prunt.Controller is
    procedure Submit_Gcode_File (Path : Virtual_String; Succeeded : out Boolean);
    --  Queue a G-code file for execution.
 
+   function Parse_Machine_Control is new Machine_Control.Parse_Request (Heater_Name);
+   --  Parse a machine control request from the web interface, naming this controller's heaters.
+
+   procedure Submit_Machine_Control
+     (Request    : Machine_Control.Request;
+      Result     : out Machine_Control.Submission_Result;
+      Command_ID : out Gcode_Command_ID;
+      Message    : out Virtual_String);
+   --  Submit a machine control request from the web interface, see Prunt.Machine_Control for the two sorts of
+   --  request and what each result means. A Machine_Control.Idle_Request_Kind is only queued while the machine is
+   --  fully idle: no file is queued or running, which lasts until its last move has been executed, as the Print
+   --  status that the web interface shows says; no interactive command or other request is queued or running; the
+   --  hardware has executed everything queued for it; and the machine is not paused. Once Result is Accepted, the
+   --  request is reported through Command_ID as an interactive command is, and ends as a command does, by stopping the
+   --  machine, completing once that has been executed. A Machine_Control.Live_Request_Kind takes effect before this
+   --  returns, with Result Applied, or is refused with Result Rejected and the reason in Message. Command_ID is 0
+   --  unless Result is Accepted, and Message is empty unless Result is Rejected.
+
    procedure Submit_Print_Time_Estimate (Path : Virtual_String; Succeeded : out Boolean);
    --  Estimate the print time of a G-code file as if it started once the G-code queued before it has been
    --  dispatched, without running it. Succeeded is set to False while G-code is queued or running or a file's moves
@@ -241,6 +260,15 @@ package Prunt.Controller is
 
    function Stepgen_Paused return Boolean;
    --  Return True while the step generator is paused.
+
+   function Live_Feedrate_Scale return Dimensionless;
+   --  Return the live feedrate scale that the web interface last set, see Prunt.Machine_Control.
+
+   function Live_Flow_Scale return Dimensionless;
+   --  Return the live flow scale that the web interface last set, see Prunt.Machine_Control.
+
+   function Maximum_Live_Flow_Scale return Dimensionless;
+   --  Return the highest live flow scale allowed, the Kinematics module's Maximum_Live_Flow_Scale.
 
    function Ready_For_Gcode return Boolean;
    --  Return True once the G-code processor task is running and ready to consume queued commands/files.
@@ -339,6 +367,9 @@ private
            Get_Line                => Get_Current_File_Line,
            Get_Print_Time_Estimate => Get_Print_Time_Estimate,
            Stepgen_Paused          => Stepgen_Paused,
+           Live_Feedrate_Scale     => Live_Feedrate_Scale,
+           Live_Flow_Scale         => Live_Flow_Scale,
+           Maximum_Live_Flow_Scale => Maximum_Live_Flow_Scale,
            Axis_Is_Homed           => Primary_Axis_Is_Homed);
       package Fans is new My_Default_Modules.Fans (Fan_Hardware => Hardware.Fan_Hardware);
       package Tachometers is new My_Default_Modules.Tachometers (Tachometer_Hardware => Hardware.Tachometer_Hardware);
@@ -392,6 +423,24 @@ private
      (Params : Motion_Planner.Kinematic_Parameters; Transform : Transforms.Kinematic_Transform)
       return Motion_Planner.Kinematic_Parameters;
    --  Fold the globally conservative delta tower command-rate limit into the ordinary tangential velocity limit.
+
+   Maximum_Live_Flow_Scale_Value : Dimensionless := 1.0
+   with Atomic, Volatile;
+   --  The Kinematics module's Maximum_Live_Flow_Scale for this run of the controller. Set before the planners are,
+   --  and read by Submit_Machine_Control on the web server's task.
+
+   function With_Flow_Headroom
+     (Params : Motion_Planner.Kinematic_Parameters) return Motion_Planner.Kinematic_Parameters;
+   --  Return Params with the E axis velocity, acceleration, jerk, snap and crackle limits divided by
+   --  Maximum_Live_Flow_Scale_Value, for the planners whose motion the live flow scale may scale: the primary planner
+   --  and the estimating planner, which must plan as the primary one does. E motion scaled by at most that much then
+   --  stays within the configured limits. Planner state and Get_Last_Kinematic_Parameters keep the configured limits,
+   --  so that a module changing them, such as for M203, does not divide them again.
+
+   function With_Flow_Headroom (Motor_Map : Transforms.Motor_Position_Map) return Transforms.Motor_Position_Map;
+   --  Return Motor_Map with the E axis's entries multiplied by Maximum_Live_Flow_Scale_Value, for the same planners,
+   --  so that the planner caps each extruder motor's steps per command with the same room. The planner uses E's
+   --  entries only for such limits, and the step generator uses the real transform.
 
    type Executed_Command_Position is record
       Index : Command_Index;
@@ -651,9 +700,11 @@ private
       Nested_Data : Extra_Block_Resetting_Data_Holders.Holder;
       Source      : Gcode_Source;
       Final       : Boolean;
+      Live_Scales : Boolean;
    end record;
    --  Associates a module block-end handler with the G-code line which emitted it. Final is set only on the
-   --  controller-added terminal block for an interactive command.
+   --  controller-added terminal block for an interactive command. Live_Scales is the Live_Scales of the planner the
+   --  line used, see Block_Uses_Live_Scales.
 
    function Describe_Nested_Block_End (Data : Extra_Block_Resetting_Data_Holders.Holder) return Block_End_Description
    is (if Data.Is_Empty then Block_End_Description'(others => <>) else Data.Element.Describe_Block_End);
@@ -717,6 +768,24 @@ private
        then Block_Allows_Blended_Entry (Gcode_Block_End_Data (Data.Element).Nested_Data)
        else Data.Element not in Motor_Move_Block_End_Data | Motor_Loop_Move_Block_End_Data);
 
+   function Block_Uses_Live_Scales (Resetting_Data : Extra_Block_Resetting_Data_Holders.Holder) return Boolean
+   is (if Resetting_Data.Is_Empty
+       then True
+       elsif Resetting_Data.Element in Gcode_Block_End_Data
+       then Gcode_Block_End_Data (Resetting_Data.Element).Live_Scales
+       else False);
+   --  Return whether the live feedrate and flow scales apply to the run that starts with the block ending in
+   --  Resetting_Data: motion from G-code lines does, unless its flush says otherwise or it is a machine control
+   --  request such as a jog, and internal motion such as a setup wizard's does not. A block with no data is a part
+   --  that the planner split off a block that grew too large, which only G-code makes, so it is scaled.
+
+   function Primary_Block_Allows_Blended_Entry (Data : Extra_Block_Resetting_Data_Holders.Holder) return Boolean
+   is (Block_Allows_Blended_Entry (Data) and then Block_Uses_Live_Scales (Data));
+   --  As Block_Allows_Blended_Entry, and a block that the live scales do not apply to also starts from a stop. Its
+   --  end already stops, as a block whose flush has data never ends blendable, so the step generator, which decides
+   --  the scales once for each run between stops, never scales part of such a block. The estimating planner must
+   --  plan as the primary planner does, so it uses this too.
+
    Gcode_Line_Planner_Input_Reserve : constant Ada.Containers.Count_Type := 64;
    --  Free primary planner input entries to wait for before each line. A line that enqueues more than this may
    --  still wait for space from inside a module's lock, which deadlocks if the step generator needs that lock for a
@@ -738,7 +807,7 @@ private
         Interpolation_Time                => Interpolation_Time,
         Runner_CPU                        => Motion_Planner_CPU,
         Max_Corners                       => Max_Planner_Block_Corners,
-        Allow_Blended_Entry               => Block_Allows_Blended_Entry,
+        Allow_Blended_Entry               => Primary_Block_Allows_Blended_Entry,
         Input_Queue_Wait_Threshold        => Gcode_Line_Planner_Input_Reserve);
 
    package My_Pause_Motion_Planner is new
@@ -774,7 +843,7 @@ private
         Home_Move_Maximum_Tail_Time       => Dimensionless (Maximum_Loop_Move_Tail_Length) * 0.99 * Interpolation_Time,
         Interpolation_Time                => Interpolation_Time,
         Max_Corners                       => Max_Planner_Block_Corners,
-        Allow_Blended_Entry               => Block_Allows_Blended_Entry,
+        Allow_Blended_Entry               => Primary_Block_Allows_Blended_Entry,
         Input_Queue_Wait_Threshold        => Gcode_Line_Planner_Input_Reserve,
         Estimation_Mode                   => True,
         Prepare_Planner_Task              => Idle_Scheduling.Use_Idle_Scheduling);
@@ -831,6 +900,7 @@ private
         Motor_Name                   => Motor_Name,
         Setup_Loop_Move              => Setup_Loop_Move,
         Pin_Motor_To_Block_Start     => Pin_Motor_To_Block_Start,
+        Block_Uses_Live_Scales       => Block_Uses_Live_Scales,
         Kinematic_Transform          => Transforms.Kinematic_Transform,
         Transform_To_Motor_Position  => Transforms.To_Motor_Position,
         Transform_Motor_Affects_Axis => Transforms.Motor_Affects_Axis,
@@ -875,6 +945,8 @@ private
         My_Update_Checker           => My_Update_Checker,
         Submit_Gcode_Command        => Submit_Gcode_Command,
         Submit_Gcode_File           => Submit_Gcode_File,
+        Parse_Machine_Control       => Parse_Machine_Control,
+        Submit_Machine_Control      => Submit_Machine_Control,
         Submit_Print_Time_Estimate  => Submit_Print_Time_Estimate,
         Pause_Stepgen               => My_Step_Generator.Pause,
         Resume_Stepgen              => My_Step_Generator.Resume,
@@ -960,6 +1032,9 @@ private
 
    protected Gcode_Command_Lifecycle is
       procedure Prepare_Submission (Command_ID : out Gcode_Command_ID);
+      procedure Prepare_Idle_Submission (Command_ID : out Gcode_Command_ID);
+      --  As Prepare_Submission, but only while no other interactive command or control request is queued or running.
+      --  Command_ID is 0 when one is.
       procedure Reject_Submission (Command_ID : Gcode_Command_ID);
       procedure Mark_Running (Command_ID : Gcode_Command_ID; Changed : out Boolean);
       procedure Mark_Terminal (Command_ID : Gcode_Command_ID; Changed : out Boolean);
@@ -1047,6 +1122,8 @@ private
    Idle_Notification_Instances     : Handler_Instances;
    Extrusion_Validator_Instances   : Handler_Instances;
    Motion_Preparer_Instances       : Handler_Instances;
+   Live_Control_Instances          : Handler_Instances;
+   --  The Heaters module instance, which Submit_Machine_Control sets heater targets on directly.
    --  We use these wrappers because the instances need to be accessed from multiple threads.
 
    protected Gcode_Cancellation_Barrier is
@@ -1135,12 +1212,18 @@ private
       Startup_Mode : Boolean := False;
       Target       : Planner_Target_Kind := Primary_Planner_Target;
       Source       : Gcode_Source := (Kind => Internal_Source);
+      Live_Scales  : Boolean := True;
+      --  False for a machine control request, such as a jog, whose motion the live feedrate and flow scales must not
+      --  change. Only matters for a G-code Source.
    end record;
 
    function Build_Block_End_Data
-     (This : Planner_Wrapper; Extra_Data : Extra_Block_Resetting_Data'Class; Final : Boolean := False)
-      return Extra_Block_Resetting_Data_Holders.Holder;
-   --  Wrap block-end data with This's G-code source when it has one.
+     (This        : Planner_Wrapper;
+      Extra_Data  : Extra_Block_Resetting_Data'Class;
+      Final       : Boolean := False;
+      Live_Scales : Boolean := True) return Extra_Block_Resetting_Data_Holders.Holder;
+   --  Wrap block-end data with This's G-code source when it has one. The live scales apply to the block only if both
+   --  Live_Scales and This.Live_Scales say so, see Block_Uses_Live_Scales.
 
    procedure Flush_Final_Interactive_Command (This : Planner_Wrapper);
    --  Append the terminal full block for an interactively submitted command.
@@ -1318,8 +1401,9 @@ private
 
    overriding
    procedure Flush
-     (This       : Planner_Wrapper;
-      Extra_Data : Extra_Block_Resetting_Data'Class := Extra_Block_Resetting_Data'(null record));
+     (This        : Planner_Wrapper;
+      Extra_Data  : Extra_Block_Resetting_Data'Class := Extra_Block_Resetting_Data'(null record);
+      Live_Scales : Boolean := True);
    --  Queue a flush on This's selected planner, carrying Extra_Data to block completion.
 
    overriding
@@ -1343,9 +1427,10 @@ private
 
    overriding
    procedure Flush_Motor_Move
-     (This       : Planner_Wrapper;
-      Motor      : Motor_Name;
-      Extra_Data : Extra_Block_Resetting_Data'Class := Extra_Block_Resetting_Data'(null record));
+     (This        : Planner_Wrapper;
+      Motor       : Motor_Name;
+      Extra_Data  : Extra_Block_Resetting_Data'Class := Extra_Block_Resetting_Data'(null record);
+      Live_Scales : Boolean := True);
    --  Queue a primary-planner block in which only the selected motor's independently movable group moves.
 
    overriding

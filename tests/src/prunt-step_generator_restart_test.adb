@@ -268,6 +268,8 @@ package body Prunt.Step_Generator_Restart_Test is
          function Is_Pause_Plan_Done (Data : Boolean) return Boolean
          is (Data);
 
+         function Live_Scales (Data : Boolean with Unreferenced) return Boolean is (True);
+
          function Pin_Motor (Data, Transform : Boolean; Motor : Motor_Name) return Boolean is
             pragma Unreferenced (Data, Transform, Motor);
          begin
@@ -298,6 +300,7 @@ package body Prunt.Step_Generator_Restart_Test is
               Kinematic_Transform          => Boolean,
               Setup_Loop_Move              => Setup_Loop_Move,
               Pin_Motor_To_Block_Start     => Pin_Motor,
+              Block_Uses_Live_Scales       => Live_Scales,
               Transform_To_Motor_Position  => To_Motor,
               Transform_Motor_Affects_Axis => Affects_Axis,
               Motor_Delta_Limits           => Motor_Delta_Limits,
@@ -693,6 +696,8 @@ package body Prunt.Step_Generator_Restart_Test is
             function Is_Pause_Plan_Done (Resetting_Data : Boolean) return Boolean
             is (Resetting_Data);
 
+            function Live_Scales (Data : Boolean with Unreferenced) return Boolean is (True);
+
             function Pin_Motor (Resetting_Data, Transform : Boolean; Motor : Motor_Name) return Boolean is
                pragma Unreferenced (Resetting_Data, Transform, Motor);
             begin
@@ -716,6 +721,7 @@ package body Prunt.Step_Generator_Restart_Test is
                  Kinematic_Transform          => Boolean,
                  Setup_Loop_Move              => Setup_Loop_Move,
                  Pin_Motor_To_Block_Start     => Pin_Motor,
+                 Block_Uses_Live_Scales       => Live_Scales,
                  Transform_To_Motor_Position  => To_Motor,
                  Transform_Motor_Affects_Axis => Affects_Axis,
                  Motor_Delta_Limits           => Motor_Limits,
@@ -960,6 +966,8 @@ package body Prunt.Step_Generator_Restart_Test is
          function Is_Pause_Plan_Done (Data : Boolean) return Boolean
          is (Data);
 
+         function Live_Scales (Data : Boolean with Unreferenced) return Boolean is (True);
+
          function Pin_Motor (Data, Transform : Boolean; Motor : Motor_Name) return Boolean is
             pragma Unreferenced (Data, Transform, Motor);
          begin
@@ -986,6 +994,7 @@ package body Prunt.Step_Generator_Restart_Test is
               Kinematic_Transform          => Boolean,
               Setup_Loop_Move              => Setup_Loop_Move,
               Pin_Motor_To_Block_Start     => Pin_Motor,
+              Block_Uses_Live_Scales       => Live_Scales,
               Transform_To_Motor_Position  => To_Motor,
               Transform_Motor_Affects_Axis => Affects_Axis,
               Motor_Delta_Limits           => Motor_Delta_Limits,
@@ -1328,6 +1337,8 @@ package body Prunt.Step_Generator_Restart_Test is
          function Is_Pause_Plan_Done (Data : Boolean) return Boolean
          is (Data);
 
+         function Live_Scales (Data : Boolean with Unreferenced) return Boolean is (True);
+
          function Pin_Motor (Data, Transform : Boolean; Motor : Motor_Name) return Boolean is
             pragma Unreferenced (Data, Transform, Motor);
          begin
@@ -1358,6 +1369,7 @@ package body Prunt.Step_Generator_Restart_Test is
               Kinematic_Transform          => Boolean,
               Setup_Loop_Move              => Setup_Loop_Move,
               Pin_Motor_To_Block_Start     => Pin_Motor,
+              Block_Uses_Live_Scales       => Live_Scales,
               Transform_To_Motor_Position  => To_Motor,
               Transform_Motor_Affects_Axis => Affects_Axis,
               Motor_Delta_Limits           => Motor_Delta_Limits,

@@ -108,6 +108,28 @@ package body Prunt.Default_Modules.Internal_Status_Reporter is
                Unit        => "",
                Description => "True if printer is currently paused.",
                Condition   => "")],
+         "Live overrides" =>
+           ["Feedrate scale"     =>
+              (Kind        => Status_Manager.Real_Kind,
+               Unit        => "×",
+               Description =>
+                 "Live feedrate scale set from the web interface. It slows motion as it is executed, on top of the "
+                 & "M220 scale that the motion was planned with, and slews to a new value as a pause slows down.",
+               Condition   => ""),
+            "Flow scale"         =>
+              (Kind        => Status_Manager.Real_Kind,
+               Unit        => "×",
+               Description =>
+                 "Live flow scale set from the web interface. It scales E-axis motion as it is executed, on top of "
+                 & "the M221 scale that the motion was planned with, and slews to a new value as a pause slows down.",
+               Condition   => ""),
+            "Maximum flow scale" =>
+              (Kind        => Status_Manager.Real_Kind,
+               Unit        => "×",
+               Description =>
+                 "Highest live flow scale allowed, the Kinematics module's Maximum live flow scale. The extruder is "
+                 & "planned with this much room on its limits.",
+               Condition   => "")],
          "Print estimate" =>
            ["State"              =>
               (Kind        => Status_Manager.String_Kind,
@@ -259,6 +281,9 @@ package body Prunt.Default_Modules.Internal_Status_Reporter is
                Status_Ref.Set_Value ("Print status", "File name", Get_File_Name);
                Status_Ref.Set_Value ("Print status", "Current line", Long_Long_Integer (File_Line_Count'(Get_Line)));
                Status_Ref.Set_Value ("Print status", "Paused", Stepgen_Paused);
+               Status_Ref.Set_Value ("Live overrides", "Feedrate scale", Live_Feedrate_Scale);
+               Status_Ref.Set_Value ("Live overrides", "Flow scale", Live_Flow_Scale);
+               Status_Ref.Set_Value ("Live overrides", "Maximum flow scale", Maximum_Live_Flow_Scale);
                Report_Print_Estimate (Status_Ref);
             end;
 

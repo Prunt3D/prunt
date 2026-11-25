@@ -35,6 +35,7 @@ with Prunt.Controller_Generic_Types;
 with Prunt.Integration_Config_Overlays;
 with Prunt.Integration_Test_Catalog;
 with Prunt.JSON;            use Prunt.JSON;
+with Prunt.Machine_Control;
 with Prunt.Mockable.Text_IO;
 with Prunt.Print_Time_Estimates;
 with Prunt.Thermistors;
@@ -1300,6 +1301,80 @@ package body Prunt.Integration_Test_Harness is
             Assert
               (Success, "Controller rejected G-code command: " & VSS.Strings.Conversions.To_UTF_8_String (Command));
             Assert (Command_ID /= 0, "Controller accepted a G-code command without assigning an ID.");
+            Advance_By (0.002, Submit_Empty_Wait_Limit);
+         end;
+      elsif Kind = "submit_control" then
+         --  Parse "body", an object, as a machine control request to control/"action", as the web server does, and
+         --  submit it. With "expect_result", one of "accepted", "applied", "rejected", "control_busy", "gcode_busy",
+         --  "machine_busy" and "unavailable", check what the first submission returns. Otherwise submit it again while
+         --  the controller is busy, until it is accepted or applied.
+         declare
+            use type Prunt.Machine_Control.Parse_Outcome;
+            use type Prunt.Machine_Control.Submission_Result;
+
+            Action_Name  : constant String :=
+              VSS.Strings.Conversions.To_UTF_8_String (Virtual_String'(Action.Get ("action").Get));
+            Request_Body : constant String :=
+              (if Action.Has_Field ("body")
+               then VSS.Strings.Conversions.To_UTF_8_String (Write (Action.Get ("body")))
+               else "");
+            Parsed       : constant Prunt.Machine_Control.Parse_Result :=
+              Controller_Instance.Parse_Machine_Control (Action_Name, Request_Body);
+            Result       : Prunt.Machine_Control.Submission_Result;
+            Command_ID   : Gcode_Command_ID;
+            Message      : Virtual_String;
+            Deadline     : constant Ada.Calendar.Time := Ada.Calendar."+" (Ada.Calendar.Clock, Submit_Timeout_S);
+         begin
+            Log_Event ("control", "submit_control", Target => Action_Name, Value => Request_Body);
+            if Parsed.Outcome /= Prunt.Machine_Control.Parsed then
+               Assert
+                 (False,
+                  "Controller refused control request "
+                  & Action_Name
+                  & ": "
+                  & VSS.Strings.Conversions.To_UTF_8_String (Parsed.Message));
+            end if;
+
+            loop
+               Controller_Instance.Submit_Machine_Control (Parsed.Parsed_Request, Result, Command_ID, Message);
+               exit when
+                 Result
+                 in Prunt.Machine_Control.Accepted | Prunt.Machine_Control.Applied | Prunt.Machine_Control.Rejected
+                 or else Action.Has_Field ("expect_result");
+               Advance_By (0.002, Submit_Empty_Wait_Limit);
+               Assert (Ada.Calendar.Clock < Deadline, "Timed out submitting control request " & Action_Name & ".");
+            end loop;
+
+            if Action.Has_Field ("expect_result") then
+               declare
+                  Expected : constant String :=
+                    VSS.Strings.Conversions.To_UTF_8_String (Virtual_String'(Action.Get ("expect_result").Get));
+                  Actual   : constant String :=
+                    (case Result is
+                       when Prunt.Machine_Control.Accepted     => "accepted",
+                       when Prunt.Machine_Control.Applied      => "applied",
+                       when Prunt.Machine_Control.Rejected     => "rejected",
+                       when Prunt.Machine_Control.Control_Busy => "control_busy",
+                       when Prunt.Machine_Control.Gcode_Busy   => "gcode_busy",
+                       when Prunt.Machine_Control.Machine_Busy => "machine_busy",
+                       when Prunt.Machine_Control.Unavailable  => "unavailable");
+               begin
+                  Assert
+                    (Actual = Expected,
+                     "Control request " & Action_Name & " returned " & Actual & ", expected " & Expected & ".");
+               end;
+            else
+               Assert
+                 (Result /= Prunt.Machine_Control.Rejected,
+                  "Controller rejected control request "
+                  & Action_Name
+                  & ": "
+                  & VSS.Strings.Conversions.To_UTF_8_String (Message));
+            end if;
+
+            Assert
+              ((Result = Prunt.Machine_Control.Accepted) = (Command_ID /= 0),
+               "Controller assigned an ID to a control request exactly when it accepted it.");
             Advance_By (0.002, Submit_Empty_Wait_Limit);
          end;
       elsif Kind = "submit_gcode_file" then

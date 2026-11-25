@@ -1,0 +1,20 @@
+{
+  "description": "The live feedrate and flow scales act on a file's motion as it is executed. With both at 50 % before the file starts, its move starts at half speed, so after 10 s of a 10 mm/s move X is near 50 mm, and E moves half as far as planned, as the sampled E positions show. At the move's stop the hardware is given the planned E position again without moving, so the final E position is the planned one.",
+  "config": {},
+  "actions": [
+    { "kind": "submit_gcode", "command": "G28" },
+    { "kind": "wait_idle", "timeout_s": 5.0 },
+    { "kind": "submit_control", "action": "feedrate-scale", "body": { "Scale": 0.5 }, "expect_result": "applied" },
+    { "kind": "submit_control", "action": "flow-scale", "body": { "Scale": 0.5 }, "expect_result": "applied" },
+    { "kind": "submit_gcode_file", "commands": ["M83", "G1 X100 E20 F600"] },
+    { "kind": "advance_by_s", "duration_s": 10.0 },
+    { "kind": "check_position", "position": { "X": 50.0 }, "tolerance": 5.0 },
+    { "kind": "wait_idle", "timeout_s": 60.0 }
+  ],
+  "expect": {
+    "final_position": { "X": 100.0, "Y": 0.0, "Z": 0.0, "E": 20.0 },
+    "position_tolerance": 0.05,
+    "max_sample_position": { "E": 10.05 },
+    "sample_position_reaches": { "E": 9.95 }
+  }
+}

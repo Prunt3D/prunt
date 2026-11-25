@@ -941,6 +941,77 @@ package body Prunt.Web_Server is
                   Reply_Text (Client, 204, "No Content", "", True);
                end if;
             end;
+         elsif Starts_With (Status.File, "control/") then
+            --  Machine control from the status page: control/jog, control/home, control/motors-off, control/motors-on,
+            --  control/heater-target, control/feedrate-scale and control/flow-scale, each with a JSON body described
+            --  in html/src/api.ts. A queued request replies with its command ID, as run-command does, and reports how
+            --  it ends through the same command updates. A live request replies once it has taken effect.
+            declare
+               use all type Machine_Control.Parse_Outcome;
+               use all type Machine_Control.Submission_Result;
+
+               Parse      : constant Machine_Control.Parse_Result :=
+                 Parse_Machine_Control
+                   (Action       => Status.File (Status.File'First + 8 .. Status.File'Last),
+                    Request_Body => Post_Bodies.To_String (Client.Content.Post_Content.Content));
+               Result     : Machine_Control.Submission_Result;
+               Command_ID : Gcode_Command_ID;
+               Message    : Virtual_String;
+            begin
+               case Parse.Outcome is
+                  when Unknown_Action  =>
+                     Reply_Text (Client, 404, "Not Found", Conversions.To_UTF_8_String (Parse.Message), True);
+
+                  when Invalid_Request =>
+                     Reply_Text (Client, 400, "Bad Request", Conversions.To_UTF_8_String (Parse.Message), True);
+
+                  when Parsed          =>
+                     Submit_Machine_Control (Parse.Parsed_Request, Result, Command_ID, Message);
+                     case Result is
+                        when Accepted     =>
+                           Reply_JSON (Client, 200, "OK", "{""ID"":""" & Trim (Command_ID'Image) & """}", True);
+
+                        when Applied      =>
+                           Reply_JSON (Client, 200, "OK", String'("{""Applied"":true}"), True);
+
+                        when Rejected     =>
+                           Reply_Text (Client, 400, "Bad Request", Conversions.To_UTF_8_String (Message), True);
+
+                        when Control_Busy =>
+                           Reply_Text
+                             (Client,
+                              409,
+                              "Conflict",
+                              "Another control request or command is waiting to run. Try again once it starts.",
+                              True);
+
+                        when Gcode_Busy   =>
+                           Reply_Text
+                             (Client,
+                              409,
+                              "Conflict",
+                              "Can not move, home or switch motors while a file is queued or running.",
+                              True);
+
+                        when Machine_Busy =>
+                           Reply_Text
+                             (Client,
+                              409,
+                              "Conflict",
+                              "Can not move, home or switch motors until the machine is idle, with nothing queued "
+                              & "or running and not paused.",
+                              True);
+
+                        when Unavailable  =>
+                           Reply_Text
+                             (Client,
+                              503,
+                              "Service Unavailable",
+                              "The controller is cancelling, shutting down or not running.",
+                              True);
+                     end case;
+               end case;
+            end;
          else
             Reply_Text (Client, 404, "Not Found", "File not found.", True);
          end if;

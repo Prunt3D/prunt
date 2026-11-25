@@ -1,0 +1,84 @@
+{
+  "description": "Send machine control requests while a file is running, with the G-code processor waiting for space in the planner's full input queue as in cancel_with_full_planner_queue. Jogging, homing and switching motors off or on are refused while the file runs. The live feedrate and flow scales and a heater target are applied at once, without waiting for the planner: the heater gets its target before the file is cancelled, although none of the file's queued motion has had to run first. Cancelling the file then leaves the controller ready for the next jog, which the live feedrate scale does not slow.",
+  "config": {
+    "Thermistors": {
+      "Thermistors": {
+        "DUMMY_THERMISTOR": {
+          "Sensor_Model": {
+            "Kind": { "Selected": "Generic_3950" }
+          }
+        }
+      }
+    },
+    "Heaters": {
+      "Heaters": {
+        "DUMMY_HEATER": {
+          "Kind": {
+            "Selected": "Enabled",
+            "Children": {
+              "Enabled": { "Thermistor": "DUMMY_THERMISTOR" }
+            }
+          }
+        }
+      }
+    }
+  },
+  "actions": [
+    { "kind": "submit_gcode", "command": "G28" },
+    { "kind": "wait_idle", "timeout_s": 5.0 },
+    {
+      "kind": "submit_gcode_file",
+      "commands": [
+        "G1 X10 F600", "M400", "G1 X0 F600", "M400",
+        "G1 X10 F600", "M400", "G1 X0 F600", "M400",
+        "G1 X10 F600", "M400", "G1 X0 F600", "M400"
+      ],
+      "repeated_commands": ["G1 X1 F600", "G1 X0.5 F600"],
+      "repeat_count": 1000
+    },
+    { "kind": "real_time_delay", "duration_s": 2.0 },
+    {
+      "kind": "submit_control",
+      "action": "jog",
+      "body": { "Axis": "Y_AXIS", "Distance": 5, "Feedrate": 20 },
+      "expect_result": "gcode_busy"
+    },
+    { "kind": "submit_control", "action": "home", "body": { "Axes": ["X_AXIS"] }, "expect_result": "gcode_busy" },
+    { "kind": "submit_control", "action": "motors-off", "expect_result": "gcode_busy" },
+    { "kind": "submit_control", "action": "motors-on", "expect_result": "gcode_busy" },
+    { "kind": "submit_control", "action": "feedrate-scale", "body": { "Scale": 0.5 }, "expect_result": "applied" },
+    { "kind": "submit_control", "action": "flow-scale", "body": { "Scale": 0.9 }, "expect_result": "applied" },
+    {
+      "kind": "submit_control",
+      "action": "heater-target",
+      "body": { "Heater": "DUMMY_HEATER", "Target": 45 },
+      "expect_result": "applied"
+    },
+    { "kind": "cancel_at_s", "time_s": 0.0 },
+    { "kind": "wait_idle", "timeout_s": 10.0 },
+    { "kind": "submit_control", "action": "jog", "body": { "Axis": "Y_AXIS", "Distance": 5, "Feedrate": 20 } },
+    { "kind": "wait_idle", "timeout_s": 10.0 }
+  ],
+  "expect": {
+    "final_position": { "Y": 5.0, "Z": 0.0, "E": 0.0 },
+    "position_tolerance": 0.05,
+    "event_counts": { "cancel": 2, "control": 8 },
+    "event_order": [
+      {
+        "kind": "control",
+        "label": "submit_control",
+        "target": "heater-target",
+        "value": "{\"Heater\":\"DUMMY_HEATER\",\"Target\":45}"
+      },
+      { "kind": "heater", "label": "set_temperature", "target": "DUMMY_HEATER", "value": "4.50000000000000E+01" },
+      { "kind": "cancel", "label": "cancel_requested" },
+      { "kind": "cancel", "label": "cancel_completed" },
+      {
+        "kind": "control",
+        "label": "submit_control",
+        "target": "jog",
+        "value": "{\"Axis\":\"Y_AXIS\",\"Distance\":5,\"Feedrate\":20}"
+      }
+    ]
+  }
+}

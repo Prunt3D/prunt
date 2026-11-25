@@ -68,6 +68,7 @@ with Prunt.Generic_Lock.Test;
 with Prunt.Indefinite_Ordered_Maps_With_Insertion_Order_Test;
 with Prunt.Integration_Config_Overlays.Test;
 with Prunt.JSON.Test;
+with Prunt.Machine_Control.Test;
 with Prunt.Kinematic_Transforms_Test;
 with Prunt.Kinematic_Transforms;
 with Prunt.LAPACK.Test;
@@ -146,7 +147,20 @@ procedure Tests is
       end if;
    end Reconfigure_Heater;
 
-   procedure Set_Heater_Temperature (Heater : Machine_Idle_Timeout_Test_Name; Temperature : Prunt.Temperature) is null;
+   type Heater_Write_Hook is access procedure;
+   Heater_Hardware_Target : Prunt.Temperature := Prunt.Temperature'First;
+   On_Heater_Write        : Heater_Write_Hook;
+
+   procedure Set_Heater_Temperature (Heater : Machine_Idle_Timeout_Test_Name; Temperature : Prunt.Temperature) is
+      pragma Unreferenced (Heater);
+      Hook : constant Heater_Write_Hook := On_Heater_Write;
+   begin
+      Heater_Hardware_Target := Temperature;
+      if Hook /= null then
+         On_Heater_Write := null;
+         Hook.all;
+      end if;
+   end Set_Heater_Temperature;
 
    package Cold_Extrusion_Heaters is new
      Machine_Idle_Timeout_Test_Default_Modules.Heaters
@@ -159,6 +173,13 @@ procedure Tests is
         Thermistors_Module      => Cold_Extrusion_Thermistors,
         Blocking_Tracker_Module => Cold_Extrusion_Blocking_Tracker);
    package Cold_Extrusion_Test is new
+     Cold_Extrusion_Heaters.Test
+       (Heater_Disable_Count,
+        Fail_Heater_Start,
+        Heater_Current_Reads,
+        Heater_Write_Hook,
+        Heater_Hardware_Target,
+        On_Heater_Write);
    package Excessive_Extrusion_Motor_Drivers is new Machine_Idle_Timeout_Test_Default_Modules.Motor_Drivers;
    package Motor_Drivers_Test is new Excessive_Extrusion_Motor_Drivers.Test;
    Basic_Motor_Power_Trace : VSS.Strings.Virtual_String;
@@ -267,6 +288,8 @@ procedure Tests is
    is ((others => <>));
    function Status_Reporter_Paused return Boolean
    is (False);
+   function Status_Reporter_Live_Scale return Prunt.Dimensionless
+   is (1.0);
    function Status_Reporter_Axis_Is_Homed (Axis : Prunt.Axis_Name) return Boolean
    is (True);
    package Internal_Status_Reporter_Module is new
@@ -276,6 +299,9 @@ procedure Tests is
         Get_Line                => Status_Reporter_Line,
         Get_Print_Time_Estimate => Status_Reporter_Print_Time_Estimate,
         Stepgen_Paused          => Status_Reporter_Paused,
+        Live_Feedrate_Scale     => Status_Reporter_Live_Scale,
+        Live_Flow_Scale         => Status_Reporter_Live_Scale,
+        Maximum_Live_Flow_Scale => Status_Reporter_Live_Scale,
         Axis_Is_Homed           => Status_Reporter_Axis_Is_Homed);
    package Internal_Status_Reporter_Test is new Internal_Status_Reporter_Module.Test;
    package Dispatch_Helpers is new Prunt.Controller_Helpers (Machine_Idle_Timeout_Test_Controller_Types);
@@ -530,6 +556,7 @@ begin
    Trendy_Test.Register (Prunt.Indefinite_Ordered_Maps_With_Insertion_Order_Test.All_Tests);
    Trendy_Test.Register (Prunt.Integration_Config_Overlays.Test.All_Tests);
    Trendy_Test.Register (Prunt.JSON.Test.All_Tests);
+   Trendy_Test.Register (Prunt.Machine_Control.Test.All_Tests);
    Trendy_Test.Register (Prunt.Kinematic_Transforms_Test.All_Tests);
    Trendy_Test.Register (Prunt.LAPACK.Test.All_Tests);
    Trendy_Test.Register (Prunt.Motion_Planner.Corner_Transitions.Test.All_Tests);

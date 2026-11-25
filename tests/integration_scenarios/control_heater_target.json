@@ -1,0 +1,54 @@
+{
+  "description": "Set the target of a heater that is not a G-code default by name through a machine control request, which takes effect at once without being queued, then turn it off. A target outside the thermistor's range is rejected with the reason.",
+  "config": {
+    "Thermistors": {
+      "Thermistors": {
+        "DUMMY_THERMISTOR": {
+          "Sensor_Model": {
+            "Kind": { "Selected": "Generic_3950" }
+          }
+        }
+      }
+    },
+    "Heaters": {
+      "Heaters": {
+        "DUMMY_HEATER": {
+          "Kind": {
+            "Selected": "Enabled",
+            "Children": {
+              "Enabled": { "Thermistor": "DUMMY_THERMISTOR" }
+            }
+          }
+        }
+      }
+    }
+  },
+  "actions": [
+    {
+      "kind": "submit_control",
+      "action": "heater-target",
+      "body": { "Heater": "DUMMY_HEATER", "Target": 60 },
+      "expect_result": "applied"
+    },
+    {
+      "kind": "submit_control",
+      "action": "heater-target",
+      "body": { "Heater": "DUMMY_HEATER", "Target": 100000 },
+      "expect_result": "rejected"
+    },
+    {
+      "kind": "submit_control",
+      "action": "heater-target",
+      "body": { "Heater": "DUMMY_HEATER", "Target": 0 },
+      "expect_result": "applied"
+    },
+    { "kind": "wait_idle", "timeout_s": 5.0 }
+  ],
+  "expect": {
+    "event_counts": { "control": 3, "heater": 2 },
+    "event_order": [
+      { "kind": "heater", "label": "set_temperature", "target": "DUMMY_HEATER", "value": "6.00000000000000E+01" },
+      { "kind": "heater", "label": "set_temperature", "target": "DUMMY_HEATER", "value": "0.00000000000000E+00" }
+    ]
+  }
+}

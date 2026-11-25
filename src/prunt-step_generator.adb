@@ -303,10 +303,35 @@ package body Prunt.Step_Generator is
       return Paused;
    end Is_Paused;
 
+   function Is_Pause_Requested return Boolean is
+   begin
+      return Do_Pause;
+   end Is_Pause_Requested;
+
    function Get_Last_Executed_Primary_Corner_ID return Planner_Corner_ID is
    begin
       return Last_Executed_Primary_Corner_ID;
    end Get_Last_Executed_Primary_Corner_ID;
+
+   procedure Set_Live_Feedrate_Scale (Scale : Dimensionless) is
+   begin
+      Live_Feedrate_Scale_Value := Scale;
+   end Set_Live_Feedrate_Scale;
+
+   procedure Set_Live_Flow_Scale (Scale : Dimensionless) is
+   begin
+      Live_Flow_Scale_Value := Scale;
+   end Set_Live_Flow_Scale;
+
+   function Live_Feedrate_Scale return Dimensionless is
+   begin
+      return Live_Feedrate_Scale_Value;
+   end Live_Feedrate_Scale;
+
+   function Live_Flow_Scale return Dimensionless is
+   begin
+      return Live_Flow_Scale_Value;
+   end Live_Flow_Scale;
 
    function Command_Fractions
      (Start_Pos, Target_Pos : Position; Transform : Kinematic_Transform; Catch_Up_Axes : Catch_Up_Axis_Set)
@@ -495,6 +520,8 @@ package body Prunt.Step_Generator is
         (Resetting_Data : Pause_Planner.Flush_Resetting_Data_Type; Transform : Kinematic_Transform; Motor : Motor_Name)
          return Boolean;
 
+      function No_Pause_Live_Scales (Resetting_Data : Pause_Planner.Flush_Resetting_Data_Type) return Boolean;
+
       function Primary_Pause_Requested return Boolean is
       begin
          return Do_Pause or else Do_Halt;
@@ -534,6 +561,10 @@ package body Prunt.Step_Generator is
          Motor          : Motor_Name with Unreferenced) return Boolean
       is (False);
 
+      function No_Pause_Live_Scales (Resetting_Data : Pause_Planner.Flush_Resetting_Data_Type with Unreferenced)
+      return Boolean
+      is (False);
+
       package Primary_Block_Executor is new
         Block_Executor
           (Active_Planner                    => Planner,
@@ -542,6 +573,7 @@ package body Prunt.Step_Generator is
            Start_Block_Callback              => Start_Planner_Block,
            Setup_Loop_Move_Callback          => Setup_Loop_Move,
            Pin_Motor_To_Block_Start_Callback => Pin_Motor_To_Block_Start,
+           Uses_Live_Scales_Callback         => Block_Uses_Live_Scales,
            Start_Corner_Callback             => Start_Corner,
            Finish_Block_Callback             => Finish_Planner_Block,
            Publish_Corner_ID                 => Publish_Primary_Corner_ID,
@@ -557,6 +589,7 @@ package body Prunt.Step_Generator is
            Start_Block_Callback              => Start_Pause_Planner_Block,
            Setup_Loop_Move_Callback          => Reject_Pause_Loop_Move_Setup,
            Pin_Motor_To_Block_Start_Callback => No_Pause_Motor_Is_Pinned,
+           Uses_Live_Scales_Callback         => No_Pause_Live_Scales,
            Start_Corner_Callback             => Start_Pause_Corner,
            Finish_Block_Callback             => Finish_Pause_Planner_Block,
            Publish_Corner_ID                 => Ignore_Corner_ID_Publication);

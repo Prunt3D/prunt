@@ -96,6 +96,15 @@ package Prunt.Default_Modules.Heaters is
       Command_Identifier : Gcode_Command_Identifier);
    --  Dispatch a G-code command.
 
+   procedure Set_Live_Heater_Target
+     (Self_Ref : My_Modules.Module_Instance_Shared_Pointers.Ref; Heater : Heater_Name; Target : Temperature);
+   --  Set the target temperature of Heater on the hardware at once, without the G-code queue or the motion planner,
+   --  for the web interface. The target is checked as M104 checks it, and Gcode_Bad_Inputs_Error is raised with the
+   --  reason if it fails. G-code queued earlier that sets a target still takes effect when it runs, and if it runs at
+   --  the same time the hardware and the status end up with whichever target is recorded last. During a pause the
+   --  target also replaces the one that resuming would restore, so the user's choice outlasts the pause. Self_Ref must
+   --  designate a Module_Instance of this package.
+
 private
 
    Wait_Period : constant Duration := 0.1;
@@ -311,6 +320,17 @@ private
 
    type Heater_Target_Array is array (Heater_Name) of Temperature;
 
+   type Target_Generation is mod 2**64;
+   --  Counts the targets recorded for a heater as current.
+
+   type Heater_Target_Generation_Array is array (Heater_Name) of Target_Generation;
+
+   type Recorded_Heater_Target is record
+      Target     : Temperature;
+      Generation : Target_Generation;
+   end record;
+   --  A heater's current target and the count of current targets recorded for it so far.
+
    procedure Set_Hotend_Temperature
      (Self_Ref : My_Modules.Module_Instance_Shared_Pointers.Ref;
       Planner  : Planner_Interface'Class;
@@ -513,10 +533,24 @@ private
       function Build_Target_Command (Heater : Heater_Name; Target : Temperature) return Heater_Target_Command;
 
       procedure Record_Heater_Target (Heater : Heater_Name; Target : Temperature);
+      --  Record a queued target that has been set on the hardware as the current target.
 
       procedure Record_Planned_Target (Heater : Heater_Name; Target : Temperature);
       --  Called by G-code handlers only after successfully queuing a target. Pause/resume commands leave the primary
       --  planned targets unchanged; execution updates Current_Targets separately.
+
+      procedure Prepare_Live_Target
+        (Heater        : Heater_Name;
+         Target        : Temperature;
+         Target_Status : out Status_Manager.Lock_Free_Dimensionless_Setter);
+      --  Check Target as Validate_Target does and return the status setter for Heater, for Set_Live_Heater_Target.
+
+      procedure Record_Live_Target (Heater : Heater_Name; Target : Temperature; Recorded : out Recorded_Heater_Target);
+      --  Record a target that Set_Live_Heater_Target sets on the hardware as the current and planned target, and as
+      --  the target that resuming restores when a pause has saved one. Recorded is the current target after this.
+
+      function Recorded_Target (Heater : Heater_Name) return Recorded_Heater_Target;
+      --  Return the current target of Heater.
 
       overriding
       procedure Validate_Extrusion_Setpoints;
@@ -577,6 +611,7 @@ private
       Blocking_Tracker_Module_Instance_Ref : My_Modules.Module_Instance_Shared_Pointers.Ref;
       Target_Status_Setters                : Heater_Target_Status_Setters;
       Current_Targets                      : Heater_Target_Array := [others => 0.0 * celsius];
+      Current_Target_Generations           : Heater_Target_Generation_Array := [others => 0];
       Planned_Targets                      : Heater_Target_Array := [others => 0.0 * celsius];
       Pause_Targets                        : Heater_Target_Array := [others => 0.0 * celsius];
       Pause_Targets_Valid                  : Boolean := False;

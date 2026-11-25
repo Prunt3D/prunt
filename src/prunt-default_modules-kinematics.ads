@@ -39,8 +39,11 @@ package Prunt.Default_Modules.Kinematics is
    --  Membership map from each logical tower to all of its physical drive motors.
 
    type Motion_Planner_Configuration is record
-      Parameters : Motion_Planner.Kinematic_Parameters;
-      Transform  : Transforms.Kinematic_Transform := Transforms.Default_Transform;
+      Parameters              : Motion_Planner.Kinematic_Parameters;
+      Transform               : Transforms.Kinematic_Transform := Transforms.Default_Transform;
+      Maximum_Live_Flow_Scale : Dimensionless := 1.0;
+      --  The configured Maximum_Live_Flow_Scale. Parameters holds the configured E limits, without the headroom
+      --  that the controller plans E with for it.
    end record;
 
    type Kinematics_Homing_Kind is (Non_Delta_Kinematics, Linear_Delta_Kinematics);
@@ -490,6 +493,17 @@ private
       --  This can be set to a very high value to effectively disable the limit. Values above `1E24` are treated as
       --  `1E24`. A value so low that the axis would need more than four minutes to reach its maximum speed is
       --  rejected.
+
+      Maximum_Live_Flow_Scale : Dimensionless range 1.0 .. 2.0 := 1.3;
+      --  The highest flow scale that the web interface's live flow control can set, where 1.3 is 130 %. That control
+      --  changes extrusion as the machine executes it, after the motion has been planned, so the extruder is planned
+      --  with room for it: its velocity, acceleration, jerk, snap and crackle limits above, and the step rate of its
+      --  motors, are divided by this value while planning. A higher value allows more live flow, but slows the moves
+      --  that the extruder's limits are what slows. A value of 1 plans the extruder at its full limits, and the live
+      --  flow control can then only lower the flow. A change of the live flow is eased in over 3 seconds, as a pause
+      --  eases motion to a stop, and like a pause that easing is not held to the limits above: it briefly adds to the
+      --  extruder's acceleration in proportion to its speed. The M221 flow scale is planned with the motion, so it
+      --  stays within the extruder's limits without this.
 
       Cornering : User_Config_Cornering := (others => <>);
       --  Select the corner-transition model and configure the parameters relevant to that model.

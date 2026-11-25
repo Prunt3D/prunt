@@ -133,7 +133,11 @@ package body Prunt.Gcode_Queues is
       procedure Try_Set_Estimate (File_Name : Virtual_String; Succeeded : out Boolean) is
       begin
          Succeeded := False;
-         if Is_Open (Current_File) or else Current_Command /= "" or else Is_Open (Pending_Estimate) then
+         if Is_Open (Current_File)
+           or else Current_Command /= ""
+           or else Control_Pending
+           or else Is_Open (Pending_Estimate)
+         then
             return;
          end if;
 
@@ -203,10 +207,29 @@ package body Prunt.Gcode_Queues is
          Current_Command_ID := 0;
       end Cancel_Command;
 
+      procedure Try_Set_Control
+        (Request    : Machine_Control.Request;
+         Request_ID : Gcode_Command_ID;
+         Result     : out Machine_Control.Submission_Result) is
+      begin
+         if Control_Pending or else Current_Command /= "" then
+            Result := Machine_Control.Control_Busy;
+         elsif Is_Open (Current_File) then
+            Result := Machine_Control.Gcode_Busy;
+         else
+            Pending_Control := Request;
+            Pending_Control_ID := Request_ID;
+            Control_Pending := True;
+            Result := Machine_Control.Accepted;
+         end if;
+      end Try_Set_Control;
+
       procedure Cancel_All is
       begin
          Cancel_File;
          Cancel_Command;
+         Control_Pending := False;
+         Pending_Control_ID := 0;
          Close (Pending_Estimate);
          Estimate_Announced := False;
          Cancellation_Count := @ + 1;
@@ -237,6 +260,7 @@ package body Prunt.Gcode_Queues is
         when Stop_Requested
           or else Is_Open (Current_File)
           or else Current_Command /= ""
+          or else Control_Pending
           or else (Is_Open (Pending_Estimate) and then not Estimate_Announced)
       is
       begin
@@ -257,6 +281,18 @@ package body Prunt.Gcode_Queues is
             End_Of_Item := True;
             Stopped := False;
             Estimate_Announced := True;
+         elsif Control_Pending then
+            Line := "";
+            Source :=
+              (Kind        => Control_Item,
+               Generation  => Cancellation_Count,
+               Request_ID  => Pending_Control_ID,
+               Request     => Pending_Control,
+               Beside_File => Is_Open (Current_File));
+            End_Of_Item := True;
+            Stopped := False;
+            Control_Pending := False;
+            Pending_Control_ID := 0;
          elsif Is_Open (Current_File) then
             --  The file is closed once its last line is read, so it is only at its end here if it has no lines. GNAT
             --  also counts a file holding just a line terminator as having none. Such a file still ends, with an empty

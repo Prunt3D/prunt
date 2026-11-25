@@ -20,6 +20,7 @@
 with Prunt.Thermistors;
 
 with Prunt.Default_Modules.Heaters.Config_Paths;
+with Prunt.Generic_Lock;
 
 package body Prunt.Default_Modules.Heaters is
 
@@ -29,6 +30,42 @@ package body Prunt.Default_Modules.Heaters is
 
    use type Ada.Real_Time.Time;
    use type Ada.Real_Time.Time_Span;
+
+   type Heater_Flags is array (Heater_Name) of Boolean
+   with Atomic_Components;
+
+   Queued_Write_In_Progress : Heater_Flags := [others => False];
+   --  Set while the step generator sets a queued target, or a heater wait's, on the hardware and the status and
+   --  records it. Only the step generator's task writes these, so Set_Live_Heater_Target can wait for one to finish
+   --  without the step generator ever waiting.
+
+   package Live_Target_Lock is new Prunt.Generic_Lock;
+   --  Held by Set_Live_Heater_Target, so that live requests set targets one at a time.
+
+   procedure Write_Queued_Target
+     (Instance_Ref  : My_Modules.Module_Instance_Shared_Pointers.Ref;
+      Heater        : Heater_Name;
+      Target        : Temperature;
+      Target_Status : Status_Manager.Lock_Free_Dimensionless_Setter);
+   --  Set Target on the hardware and the status and record it as the current target, for the step generator. This
+   --  does not wait, as it can run while the machine is moving.
+
+   procedure Write_Queued_Target
+     (Instance_Ref  : My_Modules.Module_Instance_Shared_Pointers.Ref;
+      Heater        : Heater_Name;
+      Target        : Temperature;
+      Target_Status : Status_Manager.Lock_Free_Dimensionless_Setter) is
+   begin
+      Queued_Write_In_Progress (Heater) := True;
+      Heater_Hardware (Heater).Set_Temperature (Heater, Target);
+      Target_Status.Set_Value (Target / celsius);
+      Module_Instance (Instance_Ref.Get.Element.all).Record_Heater_Target (Heater, Target);
+      Queued_Write_In_Progress (Heater) := False;
+   exception
+      when others =>
+         Queued_Write_In_Progress (Heater) := False;
+         raise;
+   end Write_Queued_Target;
 
    function Build_Schema return Config.Config_Property_Maps.Map is separate;
 
@@ -136,9 +173,7 @@ package body Prunt.Default_Modules.Heaters is
    procedure Process (This : Heater_Target_Command; Last_Command_Index : Command_Index) is
       pragma Unreferenced (Last_Command_Index);
    begin
-      Heater_Hardware (This.Heater).Set_Temperature (This.Heater, This.Target);
-      This.Target_Status.Set_Value (This.Target / celsius);
-      Module_Instance (This.Module_Instance_Ref.Get.Element.all).Record_Heater_Target (This.Heater, This.Target);
+      Write_Queued_Target (This.Module_Instance_Ref, This.Heater, This.Target, This.Target_Status);
    end Process;
 
    overriding
@@ -153,9 +188,7 @@ package body Prunt.Default_Modules.Heaters is
 
       procedure Set_Target (Value : Temperature) is
       begin
-         Heater_Hardware (This.Heater).Set_Temperature (This.Heater, Value);
-         This.Target_Status.Set_Value (Value / celsius);
-         Heaters_Module_Instance.Record_Heater_Target (This.Heater, Value);
+         Write_Queued_Target (This.Module_Instance_Ref, This.Heater, Value, This.Target_Status);
       end Set_Target;
    begin
 
@@ -655,12 +688,40 @@ package body Prunt.Default_Modules.Heaters is
       procedure Record_Heater_Target (Heater : Heater_Name; Target : Temperature) is
       begin
          Current_Targets (Heater) := Target;
+         Current_Target_Generations (Heater) := @ + 1;
       end Record_Heater_Target;
 
       procedure Record_Planned_Target (Heater : Heater_Name; Target : Temperature) is
       begin
          Planned_Targets (Heater) := Target;
       end Record_Planned_Target;
+
+      procedure Prepare_Live_Target
+        (Heater        : Heater_Name;
+         Target        : Temperature;
+         Target_Status : out Status_Manager.Lock_Free_Dimensionless_Setter)
+      is
+         Junk : Dummy_Type := Validate_Target (Heater, Target);
+      begin
+         Target_Status := Target_Status_Setters (Heater);
+      end Prepare_Live_Target;
+
+      procedure Record_Live_Target (Heater : Heater_Name; Target : Temperature; Recorded : out Recorded_Heater_Target)
+      is
+      begin
+         Current_Targets (Heater) := Target;
+         Current_Target_Generations (Heater) := @ + 1;
+         Planned_Targets (Heater) := Target;
+         if Pause_Targets_Valid then
+            Pause_Targets (Heater) := Target;
+         end if;
+         Recorded := Recorded_Target (Heater);
+      end Record_Live_Target;
+
+      function Recorded_Target (Heater : Heater_Name) return Recorded_Heater_Target is
+      begin
+         return (Target => Current_Targets (Heater), Generation => Current_Target_Generations (Heater));
+      end Recorded_Target;
 
       procedure Validate_Extrusion_Setpoints is
       begin
@@ -839,6 +900,39 @@ package body Prunt.Default_Modules.Heaters is
          return Config;
       end Get_Config;
    end Module_Instance;
+
+   procedure Set_Live_Heater_Target
+     (Self_Ref : My_Modules.Module_Instance_Shared_Pointers.Ref; Heater : Heater_Name; Target : Temperature)
+   is
+      This          : Module_Instance renames Module_Instance (Self_Ref.Get.Element.all);
+      Lock          : Live_Target_Lock.Lock_Holder := Live_Target_Lock.Lock;
+      pragma Unreferenced (Lock);
+      Target_Status : Status_Manager.Lock_Free_Dimensionless_Setter;
+      Written       : Recorded_Heater_Target;
+   begin
+      This.Prepare_Live_Target (Heater, Target, Target_Status);
+      This.Record_Live_Target (Heater, Target, Written);
+
+      --  As Heater_Target_Command.Process sets a queued target, outside the module's lock. A queued target that the
+      --  step generator sets at the same time can reach the hardware before this one and be recorded after it, so
+      --  once no queued target is being set, set the latest recorded target again until none was recorded meanwhile.
+      --  The hardware and the status then show the target recorded last.
+      loop
+         Heater_Hardware (Heater).Set_Temperature (Heater, Written.Target);
+         Target_Status.Set_Value (Written.Target / celsius);
+
+         while Queued_Write_In_Progress (Heater) loop
+            delay 0.001;
+         end loop;
+
+         declare
+            Latest : constant Recorded_Heater_Target := This.Recorded_Target (Heater);
+         begin
+            exit when Latest.Generation = Written.Generation;
+            Written := Latest;
+         end;
+      end loop;
+   end Set_Live_Heater_Target;
 
    procedure Set_Hotend_Temperature
      (Self_Ref : My_Modules.Module_Instance_Shared_Pointers.Ref;

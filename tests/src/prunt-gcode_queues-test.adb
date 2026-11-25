@@ -673,6 +673,97 @@ package body Prunt.Gcode_Queues.Test is
       Q.Cancel_All;
    end Test_Estimate_Item;
 
+   procedure Test_Control_Item (T : in out Trendy_Test.Operation'Class) is
+      use type Machine_Control.Request_Kind;
+      use type Machine_Control.Submission_Result;
+   begin
+      T.Register;
+
+      Jog         : constant Machine_Control.Request :=
+        (Kind => Machine_Control.Jog_Request, Axis => X_Axis, Distance => 1.0 * mm, Feedrate => 10.0 * mm / s);
+      Motors_Off  : constant Machine_Control.Request := (Kind => Machine_Control.Motors_Off_Request);
+      Filename    : constant String := Prunt.Next_Test_Filename;
+      File        : Mockable.Text_IO.File_Type;
+      Result      : Machine_Control.Submission_Result;
+      Succeeded   : Boolean;
+      Line        : Virtual_String;
+      Source      : Queue_Item_Source;
+      Stale       : Queue_Item_Source;
+      End_Of_Item : Boolean;
+      Stopped     : Boolean;
+      Q           : Queue;
+
+      Mockable.Text_IO.Create (File, Mockable.Text_IO.Out_File, Filename);
+      File.Put_Line ("G1 X1");
+      File.Put_Line ("G1 X2");
+      File.Close;
+
+      --  An idle queue takes one request at a time and hands it out with its ID and no line.
+      Q.Try_Set_Control (Jog, 7, Result);
+      T.Assert (Result = Machine_Control.Accepted, "An idle queue accepts a jog");
+      Q.Try_Set_Control (Motors_Off, 8, Result);
+      T.Assert (Result = Machine_Control.Control_Busy, "A second request waits for the first to start");
+      Q.Try_Set_Estimate (+Filename, Succeeded);
+      T.Assert (not Succeeded, "An estimate is refused while a request is queued");
+      Q.Get_Next_Line (Line, Source, End_Of_Item, Stopped);
+      T.Assert (not Stopped and then Source.Kind = Control_Item, "The request is handed out");
+      T.Assert (Source.Request_ID = 7 and then Source.Request.Kind = Machine_Control.Jog_Request, "Wrong request");
+      T.Assert (Source.Request.Distance = 1.0 * mm, "The request is handed out as it was queued");
+      T.Assert (Line = "" and then End_Of_Item and then not Source.Beside_File, "A request has no line or file");
+      select
+         Q.Get_Next_Line (Line, Source, End_Of_Item, Stopped);
+         T.Fail ("A request is handed out once");
+      else
+         null;
+      end select;
+
+      --  A queued command keeps its place ahead of a later request.
+      Q.Try_Set_Command ("G28", 1, Succeeded);
+      T.Assert (Succeeded, "Failed to queue command");
+      Q.Try_Set_Control (Motors_Off, 8, Result);
+      T.Assert (Result = Machine_Control.Control_Busy, "A request waits for a queued command to start");
+      Q.Get_Next_Line (Line, Source, End_Of_Item, Stopped);
+      T.Assert (Source.Kind = Command_Item, "The command comes first");
+
+      --  While a file is open, no request is accepted.
+      Q.Try_Set_File (+Filename, Succeeded);
+      T.Assert (Succeeded, "Failed to queue file");
+      Q.Try_Set_Control (Jog, 9, Result);
+      T.Assert (Result = Machine_Control.Gcode_Busy, "A jog is refused while a file is queued");
+      Q.Get_Next_Line (Line, Source, End_Of_Item, Stopped);
+      T.Assert (Source.Kind = File_Item and then Line = "G1 X1", "Wrong first file line");
+      Q.Try_Set_Control (Motors_Off, 10, Result);
+      T.Assert (Result = Machine_Control.Gcode_Busy, "Motors off is refused while a file runs");
+      Q.Get_Next_Line (Line, Source, End_Of_Item, Stopped);
+      T.Assert (Source.Kind = File_Item and then Line = "G1 X2" and then End_Of_Item, "The file goes on");
+
+      --  A file set while an accepted request waits comes after it, and the request says so.
+      Q.Try_Set_Control (Jog, 11, Result);
+      T.Assert (Result = Machine_Control.Accepted, "A jog is accepted once the file has been read");
+      Q.Try_Set_File (+Filename, Succeeded);
+      T.Assert (Succeeded, "Failed to queue the file again");
+      Q.Get_Next_Line (Line, Stale, End_Of_Item, Stopped);
+      T.Assert
+        (Stale.Kind = Control_Item and then Stale.Request_ID = 11 and then Stale.Beside_File,
+         "A request that a file was set behind is handed out first, beside the file");
+      Q.Cancel_All;
+
+      --  Cancelling drops a queued request and makes a handed out one stale.
+      T.Assert (Q.Line_Is_Stale (Stale), "A request handed out before Cancel_All is stale");
+      Q.Try_Set_Control (Motors_Off, 12, Result);
+      T.Assert (Result = Machine_Control.Accepted, "Failed to queue a request after cancelling");
+      Q.Cancel_All;
+      select
+         Q.Get_Next_Line (Line, Source, End_Of_Item, Stopped);
+         T.Fail ("Cancel_All drops a queued request");
+      else
+         null;
+      end select;
+      Q.Try_Set_Control (Motors_Off, 13, Result);
+      T.Assert (Result = Machine_Control.Accepted, "A cancelled request does not block the next");
+      Q.Cancel_All;
+   end Test_Control_Item;
+
    function All_Tests return Trendy_Test.Test_Group is
    begin
       return
@@ -684,6 +775,7 @@ package body Prunt.Gcode_Queues.Test is
          Test_Cancel_File_No_File'Unrestricted_Access,
          Test_Command_Queue_Success'Unrestricted_Access,
          Test_Conflicts'Unrestricted_Access,
+         Test_Control_Item'Unrestricted_Access,
          Test_Empty_File_Ends'Unrestricted_Access,
          Test_Exception_In_Try_Set_File'Unrestricted_Access,
          Test_Execution_Order'Unrestricted_Access,

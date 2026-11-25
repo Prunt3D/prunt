@@ -87,7 +87,9 @@ package body Prunt.Default_Modules.Power_Control.Test is
    procedure Add_Corner_Data (This : Mock_Planner; Corner_Data : Extra_Corner_Data'Class) is null;
    overriding
    procedure Flush
-     (This : Mock_Planner; Extra_Data : Extra_Block_Resetting_Data'Class := Extra_Block_Resetting_Data'(null record));
+     (This        : Mock_Planner;
+      Extra_Data  : Extra_Block_Resetting_Data'Class := Extra_Block_Resetting_Data'(null record);
+      Live_Scales : Boolean := True);
    overriding
    procedure Resolve_Homing_Move (This : Mock_Planner; Stopped_Position : Position) is null;
    overriding
@@ -128,7 +130,9 @@ package body Prunt.Default_Modules.Power_Control.Test is
 
    overriding
    procedure Flush
-     (This : Mock_Planner; Extra_Data : Extra_Block_Resetting_Data'Class := Extra_Block_Resetting_Data'(null record))
+     (This        : Mock_Planner;
+      Extra_Data  : Extra_Block_Resetting_Data'Class := Extra_Block_Resetting_Data'(null record);
+      Live_Scales : Boolean := True)
    is
    begin
       Trace.Append ("flush;");

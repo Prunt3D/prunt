@@ -71,16 +71,18 @@ package Prunt.Modules is
    --  retained tail.
 
    procedure Flush_Motor_Move
-     (This       : Loop_Move_Planner_Interface;
-      Motor      : Motor_Name;
-      Extra_Data : Extra_Block_Resetting_Data'Class := Extra_Block_Resetting_Data'(null record))
+     (This        : Loop_Move_Planner_Interface;
+      Motor       : Motor_Name;
+      Extra_Data  : Extra_Block_Resetting_Data'Class := Extra_Block_Resetting_Data'(null record);
+      Live_Scales : Boolean := True)
    is abstract;
    --  Finish the current block with only the selected motor group executing the planned transformed motion. For
    --  Cartesian kinematics the group contains every motor assigned to Motor's axis, including duplicated axis motors.
    --  The move is rejected for CoreXY and other linear kinematics in which a motor affects multiple Cartesian axes.
    --  For delta kinematics the group contains every motor assigned to Motor's tower; the independent extruder forms a
    --  group by itself. An unused Motor is rejected. All motors outside the group are held at their block-start
-   --  positions. This operation does not configure a repeated command or a stop condition.
+   --  positions. This operation does not configure a repeated command or a stop condition. Live_Scales is as for
+   --  Flush.
 
    type Module is abstract tagged private;
 

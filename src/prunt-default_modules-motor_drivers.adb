@@ -381,4 +381,20 @@ package body Prunt.Default_Modules.Motor_Drivers is
       return This.Motors_Are_On (Motors);
    end Motors_Are_Enabled;
 
+   procedure Enable_All_Motors
+     (Self_Ref : My_Modules.Module_Instance_Shared_Pointers.Ref; Planner : Planner_Interface'Class)
+   is
+      None : constant Gcode_Optional_No_Value := (Present => False);
+   begin
+      Enable_Steppers (Module_Instance (Self_Ref.Get.Element.all), Self_Ref, Planner, None, None, None, None);
+   end Enable_All_Motors;
+
+   procedure Disable_All_Motors
+     (Self_Ref : My_Modules.Module_Instance_Shared_Pointers.Ref; Planner : Planner_Interface'Class)
+   is
+      None : constant Gcode_Optional_No_Value := (Present => False);
+   begin
+      Disable_Steppers (Module_Instance (Self_Ref.Get.Element.all), Self_Ref, Planner, None, None, None, None);
+   end Disable_All_Motors;
+
 end Prunt.Default_Modules.Motor_Drivers;

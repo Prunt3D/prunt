@@ -19,6 +19,7 @@
 
 with Ada.Exceptions;
 with Ada.Strings.Fixed;
+with Prunt.JSON;
 with Prunt.Thermistors;
 with Prunt.Motion_Planner;
 
@@ -81,7 +82,9 @@ package body Prunt.Default_Modules.Heaters.Test is
    procedure Add_Corner_Data (This : Mock_Planner; Corner_Data : Extra_Corner_Data'Class);
    overriding
    procedure Flush
-     (This : Mock_Planner; Extra_Data : Extra_Block_Resetting_Data'Class := Extra_Block_Resetting_Data'(null record));
+     (This        : Mock_Planner;
+      Extra_Data  : Extra_Block_Resetting_Data'Class := Extra_Block_Resetting_Data'(null record);
+      Live_Scales : Boolean := True);
    overriding
    procedure Resolve_Homing_Move (This : Mock_Planner; Stopped_Position : Position) is null;
    overriding
@@ -115,7 +118,9 @@ package body Prunt.Default_Modules.Heaters.Test is
 
    overriding
    procedure Flush
-     (This : Mock_Planner; Extra_Data : Extra_Block_Resetting_Data'Class := Extra_Block_Resetting_Data'(null record))
+     (This        : Mock_Planner;
+      Extra_Data  : Extra_Block_Resetting_Data'Class := Extra_Block_Resetting_Data'(null record);
+      Live_Scales : Boolean := True)
    is
    begin
       if This.Reject_Queue then
@@ -747,12 +752,79 @@ package body Prunt.Default_Modules.Heaters.Test is
       Current_Reads.Reset (Mode => Worker_Release_Test_Support.Succeed);
    end Test_Heater_Release;
 
+   procedure Test_Live_Target_Races_Queued_Target (T : in out Trendy_Test.Operation'Class) is
+      Device     : constant Module := (My_Modules.Module with null record);
+      Status     : constant Status_Manager.Status_Data_Collection :=
+        Status_Manager.Build_Collection (["Heaters" => Device.Status_Schema]);
+      Settings   : User_Config;
+      Sensor_Ref : My_Modules.Module_Instance_Shared_Pointers.Ref;
+      Heater_Ref : My_Modules.Module_Instance_Shared_Pointers.Ref;
+      H          : constant Heater_Name := Heater_Name'First;
+
+      function Create_Sensor return My_Modules.Module_Instance_Parent'Class;
+      function Create_Heater return My_Modules.Module_Instance_Parent'Class;
+      procedure Set_Queued_Target;
+      --  Set a queued 200 °C target, as the step generator does.
+
+      function Create_Sensor return My_Modules.Module_Instance_Parent'Class is
+      begin
+         return Result : Mock_Thermistors;
+      end Create_Sensor;
+
+      function Create_Heater return My_Modules.Module_Instance_Parent'Class is
+      begin
+         return Result : Module_Instance do
+            Result.Initialize
+              (Settings,
+               Status.Get_Emitter ("Heaters"),
+               Sensor_Ref,
+               My_Modules.Module_Instance_Shared_Pointers.Null_Ref);
+         end return;
+      end Create_Heater;
+
+      procedure Set_Queued_Target is
+         Target_Status : Status_Manager.Lock_Free_Dimensionless_Setter;
+      begin
+         Module_Instance (Heater_Ref.Get.Element.all).Prepare_Live_Target (H, 200.0 * celsius, Target_Status);
+         declare
+            Command : constant Heater_Target_Command :=
+              (Module_Instance_Ref => Heater_Ref,
+               Heater              => H,
+               Target_Status       => Target_Status,
+               Target              => 200.0 * celsius);
+         begin
+            Command.Process (0);
+         end;
+      end Set_Queued_Target;
+   begin
+      --  Sequential, as the hardware target and its hook are shared by every heater test.
+      T.Register (Parallelize => False);
+      Sensor_Ref.Set (Create_Sensor'Access);
+      Settings.Heaters (H) := (Kind => Enabled, others => <>);
+      Heater_Ref.Set (Create_Heater'Access);
+
+      --  A live request turns the heater off while the step generator sets a queued 200 °C target, which reaches the
+      --  hardware after the live target and is recorded after it.
+      On_Hardware_Write := Set_Queued_Target'Unrestricted_Access;
+      Set_Live_Heater_Target (Heater_Ref, H, 0.0 * celsius);
+
+      T.Assert (On_Hardware_Write = null, "the queued target must be set while the live one is");
+      T.Assert
+        (Module_Instance (Heater_Ref.Get.Element.all).Recorded_Target (H).Target = 200.0 * celsius,
+         "the queued target is recorded last, so it must be the current target");
+      T.Assert (Hardware_Target = 200.0 * celsius, "the hardware must heat to the current target");
+      T.Assert
+        (Dimensionless'(Prunt.JSON.Read (Status.JSON_Data).Get ("Heaters").Get ("Target").Get (+H'Image).Get) = 200.0,
+         "the status must show the current target");
+   end Test_Live_Target_Races_Queued_Target;
+
    function All_Tests return Trendy_Test.Test_Group
    is (Trendy_Test.Test_Group'
          [Test_Cold_Extrusion'Unrestricted_Access,
           Test_Cold_Extrusion_Setpoints'Unrestricted_Access,
           Test_Bed_Wait_Ramp_Duration'Unrestricted_Access,
           Test_Estimation_State_And_Waits'Unrestricted_Access,
-          Test_Heater_Release'Unrestricted_Access]);
+          Test_Heater_Release'Unrestricted_Access,
+          Test_Live_Target_Races_Queued_Target'Unrestricted_Access]);
 
 end Prunt.Default_Modules.Heaters.Test;

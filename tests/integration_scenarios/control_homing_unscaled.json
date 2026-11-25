@@ -1,0 +1,27 @@
+{
+  "description": "A G28 from G-code runs at its configured speeds whatever the live feedrate scale: its back-off and its move to Move_To_After, which are ordinary moves, are flushed without the live scales, as the homing moves are. With the scale at 50 %, homing X with a 20 mm Move_To_After at the 5 mm/s slow approach velocity still ends within about 4.4 s, where a scaled move would take twice as long. A move after homing is slowed by the scale.",
+  "config": {
+    "Homing": {
+      "Homing": {
+        "Axes": {
+          "X_AXIS": { "Move_To_After": 20.0 }
+        }
+      }
+    }
+  },
+  "actions": [
+    { "kind": "submit_control", "action": "feedrate-scale", "body": { "Scale": 0.5 }, "expect_result": "applied" },
+    { "kind": "submit_gcode", "command": "G28 X" },
+    { "kind": "advance_by_s", "duration_s": 5.5 },
+    { "kind": "check_position", "position": { "X": 20.0 }, "tolerance": 0.05 },
+    { "kind": "wait_idle", "timeout_s": 20.0 },
+    { "kind": "submit_gcode", "command": "G1 X60 F600" },
+    { "kind": "advance_by_s", "duration_s": 4.0 },
+    { "kind": "check_position", "position": { "X": 40.0 }, "tolerance": 3.0 },
+    { "kind": "wait_idle", "timeout_s": 30.0 }
+  ],
+  "expect": {
+    "final_position": { "X": 60.0 },
+    "position_tolerance": 0.05
+  }
+}

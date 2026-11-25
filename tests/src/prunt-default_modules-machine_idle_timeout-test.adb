@@ -35,13 +35,15 @@ package body Prunt.Default_Modules.Machine_Idle_Timeout.Test is
 
    overriding
    procedure Flush
-     (This       : Capturing_Planner;
-      Extra_Data : Extra_Block_Resetting_Data'Class := Extra_Block_Resetting_Data'(null record));
+     (This        : Capturing_Planner;
+      Extra_Data  : Extra_Block_Resetting_Data'Class := Extra_Block_Resetting_Data'(null record);
+      Live_Scales : Boolean := True);
 
    overriding
    procedure Flush
-     (This       : Capturing_Planner;
-      Extra_Data : Extra_Block_Resetting_Data'Class := Extra_Block_Resetting_Data'(null record)) is
+     (This        : Capturing_Planner;
+      Extra_Data  : Extra_Block_Resetting_Data'Class := Extra_Block_Resetting_Data'(null record);
+      Live_Scales : Boolean := True) is
    begin
       This.Flushed.Replace_Element (Extra_Data);
    end Flush;

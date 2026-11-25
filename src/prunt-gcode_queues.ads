@@ -17,6 +17,8 @@
 --  SOFTWARE.
 --------------------------------------------------
 
+with Prunt.Machine_Control;
+
 private with Prunt.Limited_Shared_Pointers;
 private with Prunt.Mockable.Text_IO;
 
@@ -64,9 +66,12 @@ package Prunt.Gcode_Queues is
    --  Close Target, give it the file and position of Source, and leave Source closed. Does nothing if Source and
    --  Target are the same reader.
 
-   type Queue_Item_Kind is (Command_Item, File_Item, Estimate_Item);
+   type Queue_Item_Kind is (Command_Item, File_Item, Estimate_Item, Control_Item);
    --  An Estimate_Item has no line. It asks the consumer to estimate the print time of File_Name, with the reader that
    --  Queue.Take_Pending_Estimate hands over, from the state that the G-code before it left.
+   --
+   --  A Control_Item has no line either. It asks the consumer to run a machine control request, see
+   --  Prunt.Machine_Control, as it runs an interactive command.
 
    type Cancellation_Generation is mod 2**64;
    --  Counts the calls to Queue.Cancel_All.
@@ -83,6 +88,13 @@ package Prunt.Gcode_Queues is
             File_Name   : Virtual_String;
             Line_Number : File_Line_Count := 0;
             --  Always 0 for an Estimate_Item, and for the File_Item of a file with no lines.
+
+         when Control_Item =>
+            Request_ID  : Gcode_Command_ID := 0;
+            Request     : Machine_Control.Request;
+            Beside_File : Boolean := False;
+            --  True when a file was being read when the request was removed, so the file follows the request. The file
+            --  was set after the request was accepted, as no request is accepted while a file is open.
       end case;
    end record;
    --  Immutable origin information captured when a line is removed from the queue.
@@ -97,7 +109,8 @@ package Prunt.Gcode_Queues is
 
       procedure Try_Set_Estimate (File_Name : Virtual_String; Succeeded : out Boolean);
       --  Queue a print-time estimate of File_Name and open a reader of it. Succeeded is set to False if a file,
-      --  command or estimate is already queued or running, or if opening the file fails as in Try_Set_File.
+      --  command, control request or estimate is already queued or running, or if opening the file fails as in
+      --  Try_Set_File.
       --  Get_Next_Line then returns an Estimate_Item before any file or command queued later.
 
       procedure Take_Pending_Estimate (Reader : in out Line_Reader);
@@ -125,9 +138,19 @@ package Prunt.Gcode_Queues is
       procedure Cancel_Command;
       --  Cancel the currently enqueued command.
 
+      procedure Try_Set_Control
+        (Request    : Machine_Control.Request;
+         Request_ID : Gcode_Command_ID;
+         Result     : out Machine_Control.Submission_Result);
+      --  Set a machine control request, a Machine_Control.Idle_Request_Kind, to run as soon as possible. Result is
+      --  Control_Busy if a control request or a command is queued, Gcode_Busy if a file is queued or running, and
+      --  Accepted otherwise. Request_ID is returned in the source snapshot when the request is removed. A file set
+      --  after the request but before it is removed comes after it, and the request is then removed with Beside_File
+      --  set.
+
       procedure Cancel_All;
-      --  Cancel all queued or running G-code and forget the current file. Every line already removed by Get_Next_Line
-      --  becomes stale, see Line_Is_Stale.
+      --  Cancel all queued or running G-code, including a queued control request, and forget the current file. Every
+      --  line already removed by Get_Next_Line becomes stale, see Line_Is_Stale.
 
       function Line_Is_Stale (Source : Queue_Item_Source) return Boolean;
       --  Return True when Cancel_All has run since Get_Next_Line returned Source. A consumer that removes a line
@@ -149,7 +172,12 @@ package Prunt.Gcode_Queues is
       --  is not also a file queued.
       --
       --  End_Of_Item is set to True when Line is the final line for the submitted command or file item. A file with no
-      --  lines is returned as one empty line numbered 0 with End_Of_Item set.
+      --  lines is returned as one empty line numbered 0 with End_Of_Item set. An Estimate_Item or a Control_Item comes
+      --  with an empty line and End_Of_Item set.
+      --
+      --  Items are returned in this order: an estimate that Get_Next_Line has not returned yet, a control request, the
+      --  next line of the current file, and then a command. A control request therefore comes before a file that was
+      --  set after it was accepted.
       --
       --  Stopped is set to True when Stop_Waiting has been requested and no line should be processed.
    private
@@ -164,6 +192,9 @@ package Prunt.Gcode_Queues is
       Current_File_Name  : Virtual_String := "";
       Current_Command    : Virtual_String := "";
       Current_Command_ID : Gcode_Command_ID := 0;
+      Control_Pending    : Boolean := False;
+      Pending_Control    : Machine_Control.Request;
+      Pending_Control_ID : Gcode_Command_ID := 0;
       Pending_Estimate   : Line_Reader;
       Estimate_Name      : Virtual_String := "";
       Estimate_Announced : Boolean := False;

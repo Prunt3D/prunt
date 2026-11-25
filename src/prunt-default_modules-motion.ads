@@ -80,6 +80,20 @@ package Prunt.Default_Modules.Motion is
       Command_Identifier : Gcode_Command_Identifier);
    --  Dispatch a G-code command.
 
+   procedure Jog
+     (Self_Ref : My_Modules.Module_Instance_Shared_Pointers.Ref;
+      Planner  : Planner_Interface'Class;
+      Axis     : Axis_Name;
+      Distance : Length;
+      Feedrate : Velocity);
+   --  Move Axis by Distance from where the last queued move ends, at Feedrate, as a relative G0 of that axis with an F
+   --  parameter would, but without changing the modal state, such as the positioning modes, the units and the stored
+   --  feedrate. The feedrate override, volumetric extrusion, the flow override and automatic retract detection do not
+   --  apply, nor, as the controller runs a jog, do the live feedrate and flow scales, so an E move moves the filament
+   --  by Distance. The G92 offsets do not change, so the logical position moves by Distance too. The checks that G0
+   --  makes still apply: homing, workspace bounds, cold extrusion and excessive extrusion. Self_Ref must designate a
+   --  Module_Instance of this package.
+
 private
 
    use type System.Storage_Elements.Storage_Count;
@@ -1159,6 +1173,10 @@ private
          E       : Gcode_Optional_Float;
          F       : Gcode_Optional_Float;
          Rapid   : Boolean);
+
+      procedure Execute_Jog
+        (Planner : Planner_Interface'Class; Axis : Axis_Name; Distance : Length; Feedrate : Velocity);
+      --  See Jog.
 
       procedure Execute_Arc_Move
         (Planner     : Planner_Interface'Class;

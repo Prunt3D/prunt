@@ -208,6 +208,8 @@ package body Prunt.Step_Generator_Timing_Test is
          function Is_Pause_Plan_Done (Data : Boolean) return Boolean
          is (Data);
 
+         function Live_Scales (Data : Boolean with Unreferenced) return Boolean is (True);
+
          function Pin_Motor (Data, Transform : Boolean; Motor : Motor_Name) return Boolean is
             pragma Unreferenced (Data, Transform, Motor);
          begin
@@ -235,6 +237,7 @@ package body Prunt.Step_Generator_Timing_Test is
               Kinematic_Transform          => Boolean,
               Setup_Loop_Move              => Setup_Loop_Move,
               Pin_Motor_To_Block_Start     => Pin_Motor,
+              Block_Uses_Live_Scales       => Live_Scales,
               Transform_To_Motor_Position  => To_Motor,
               Transform_Motor_Affects_Axis => Affects_Axis,
               Motor_Delta_Limits           => Motor_Delta_Limits,
@@ -503,6 +506,8 @@ package body Prunt.Step_Generator_Timing_Test is
          function Is_Pause_Plan_Done (Data : Boolean) return Boolean
          is (Data);
 
+         function Live_Scales (Data : Boolean with Unreferenced) return Boolean is (True);
+
          function Pin_Motor (Data, Transform : Boolean; Motor : Motor_Name) return Boolean is
             pragma Unreferenced (Data, Transform, Motor);
          begin
@@ -534,6 +539,7 @@ package body Prunt.Step_Generator_Timing_Test is
               Kinematic_Transform          => Boolean,
               Setup_Loop_Move              => Setup_Loop_Move,
               Pin_Motor_To_Block_Start     => Pin_Motor,
+              Block_Uses_Live_Scales       => Live_Scales,
               Transform_To_Motor_Position  => To_Motor,
               Transform_Motor_Affects_Axis => Affects_Axis,
               Motor_Delta_Limits           => Motor_Delta_Limits,
@@ -785,6 +791,8 @@ package body Prunt.Step_Generator_Timing_Test is
          function Is_Pause_Plan_Done (Data : Boolean) return Boolean
          is (Data);
 
+         function Live_Scales (Data : Boolean with Unreferenced) return Boolean is (True);
+
          function Pin_Motor (Data, Transform : Boolean; Motor : Motor_Name) return Boolean is
             pragma Unreferenced (Transform);
          begin
@@ -805,6 +813,7 @@ package body Prunt.Step_Generator_Timing_Test is
               Kinematic_Transform          => Boolean,
               Setup_Loop_Move              => Setup_Loop_Move,
               Pin_Motor_To_Block_Start     => Pin_Motor,
+              Block_Uses_Live_Scales       => Live_Scales,
               Transform_To_Motor_Position  => To_Motor,
               Transform_Motor_Affects_Axis => Affects_Axis,
               Motor_Delta_Limits           => Motor_Delta_Limits,
@@ -891,10 +900,616 @@ package body Prunt.Step_Generator_Timing_Test is
       end;
    end Test_Pause_Waits_For_Pinned_Block;
 
+   procedure Test_Halt_Stops_Pinned_Block (T : in out Trendy_Test.Operation'Class) is
+   begin
+      T.Register;
+
+      declare
+         type Motor_Name is (Moving_Motor, Pinned_Motor);
+         --  As in Test_Pause_Waits_For_Pinned_Block.
+         type Motor_Position is array (Motor_Name) of Dimensionless;
+         type Motor_Position_Map is array (Axis_Name, Motor_Name) of Curvature;
+         type Motor_Delta_Limits is array (Motor_Name) of Dimensionless;
+
+         Tick           : constant Time := 0.001 * s;
+         Feedrate       : constant Velocity := 10.0 * mm / s;
+         Halt_At        : constant := 1_000;
+         --  The block has about 4 s of motion left here, more than a pause slew uses.
+         Block_Commands : constant := 5_000;
+         --  The whole 50 mm block takes more commands than this.
+
+         package Planner is new
+           Motion_Planner.Planner
+             (Motor_Name                        => Motor_Name,
+              Motor_Position_Map                => Motor_Position_Map,
+              Motor_Delta_Limits                => Motor_Delta_Limits,
+              Maximum_Deltas_Per_Command        => [others => 1.0],
+              Flush_Resetting_Data_Type         => Boolean,
+              Flush_Resetting_Data_Type_Default => False,
+              Corner_Extra_Data_Type            => Boolean,
+              Home_Move_Minimum_Coast_Time      => 0.005 * s,
+              Home_Move_Maximum_Tail_Time       => 1.0 * s,
+              Interpolation_Time                => Tick,
+              Max_Corners                       => 10,
+              Max_Corners_Extra_Data_Count      => 10,
+              Max_Corners_Extra_Data_Storage    => 1_024,
+              Input_Queue_Length                => 10,
+              Allow_Blended_Entry               => Block_Allows_Blended_Entry);
+
+         package Pause_Planner is new
+           Motion_Planner.Planner
+             (Motor_Name                        => Motor_Name,
+              Motor_Position_Map                => Motor_Position_Map,
+              Motor_Delta_Limits                => Motor_Delta_Limits,
+              Maximum_Deltas_Per_Command        => [others => 1.0],
+              Flush_Resetting_Data_Type         => Boolean,
+              Flush_Resetting_Data_Type_Default => False,
+              Corner_Extra_Data_Type            => Boolean,
+              Home_Move_Minimum_Coast_Time      => 0.005 * s,
+              Home_Move_Maximum_Tail_Time       => 1.0 * s,
+              Interpolation_Time                => Tick,
+              Max_Corners                       => 10,
+              Max_Corners_Extra_Data_Count      => 10,
+              Max_Corners_Extra_Data_Storage    => 1_024,
+              Input_Queue_Length                => 10,
+              Allow_Blended_Entry               => Block_Allows_Blended_Entry);
+
+         End_Pos         : constant Position := [X_Axis => 50.0 * mm, others => 0.0 * mm];
+         Hardware_Pos    : Motor_Position := [others => 0.0];
+         --  What the hardware counts each motor at: the last command, or the last position reset.
+         Largest_Jump    : Dimensionless := 0.0;
+         Commands        : Natural := 0;
+         Block_Finished  : Boolean := False;
+         Pause_Count     : Natural := 0;
+         Last_Safe_Stop  : Boolean := False;
+         Idle_Wait_Index : Command_Index := 0;
+         Last_Index      : Command_Index := 0;
+         Runners_Stopped : Boolean := False;
+
+         protected Halt_Gate is
+            procedure Open;
+            entry Wait;
+         private
+            Is_Open : Boolean := False;
+         end Halt_Gate;
+
+         protected body Halt_Gate is
+            procedure Open is
+            begin
+               Is_Open := True;
+            end Open;
+
+            entry Wait when Is_Open is
+            begin
+               null;
+            end Wait;
+         end Halt_Gate;
+
+         function Affects_Axis (Transform : Boolean; Motor : Motor_Name; Axis : Axis_Name) return Boolean is
+            pragma Unreferenced (Transform, Motor);
+         begin
+            return Axis = X_Axis;
+         end Affects_Axis;
+
+         function To_Motor (Pos : Position; Transform : Boolean) return Motor_Position is
+            pragma Unreferenced (Transform);
+         begin
+            return [others => Pos (X_Axis) / mm];
+         end To_Motor;
+
+         procedure Enqueue_Command
+           (Pos             : Position;
+            Motor_Pos       : Motor_Position;
+            Index           : Command_Index;
+            Safe_Stop_After : Boolean;
+            Vel_Ratio       : Dimensionless)
+         is
+            pragma Unreferenced (Pos, Vel_Ratio);
+         begin
+            for Motor in Motor_Name loop
+               Largest_Jump := Dimensionless'Max (Largest_Jump, abs (Motor_Pos (Motor) - Hardware_Pos (Motor)));
+            end loop;
+            Hardware_Pos := Motor_Pos;
+            Last_Safe_Stop := Safe_Stop_After;
+            Last_Index := Index;
+
+            Commands := @ + 1;
+            if Commands = Halt_At then
+               Halt_Gate.Open;
+               --  Like a full hardware queue, so the halt is requested while this command is stuck.
+               delay 0.2;
+            end if;
+         end Enqueue_Command;
+
+         function Extrusion_Is_Allowed return Boolean
+         is (True);
+
+         procedure Finish_Block (Data : Boolean; Pos : Position; Motor_Pos : Motor_Position; Index : Command_Index) is
+            pragma Unreferenced (Data, Pos, Index);
+         begin
+            Hardware_Pos := Motor_Pos;
+            Block_Finished := True;
+         end Finish_Block;
+
+         procedure Finish_Pause_Block
+           (Data : Boolean; Pos : Position; Motor_Pos : Motor_Position; Index : Command_Index)
+         is
+            pragma Unreferenced (Data, Pos, Index);
+         begin
+            Hardware_Pos := Motor_Pos;
+         end Finish_Pause_Block;
+
+         procedure Handle_Pause (Pos : Position; Index : Command_Index) is
+            pragma Unreferenced (Pos, Index);
+         begin
+            --  A halt does not run the pause plan.
+            Pause_Count := @ + 1;
+            Pause_Planner.Enqueue_Flush (True);
+         end Handle_Pause;
+
+         function Is_Pause_Plan_Done (Data : Boolean) return Boolean
+         is (Data);
+
+         function Live_Scales (Data : Boolean with Unreferenced) return Boolean is (True);
+
+         function Pin_Motor (Data, Transform : Boolean; Motor : Motor_Name) return Boolean is
+            pragma Unreferenced (Transform);
+         begin
+            return Data and then Motor = Pinned_Motor;
+         end Pin_Motor;
+
+         procedure Setup_Loop_Move (Data : Boolean) is null;
+         procedure Start_Block (Data : Boolean; Index : Command_Index) is null;
+         procedure Start_Corner (Index : Command_Index; Data : Boolean) is null;
+
+         procedure Wait_Until_Idle (Index : Command_Index) is
+         begin
+            Idle_Wait_Index := Index;
+         end Wait_Until_Idle;
+
+         package Stepgen is new
+           Step_Generator
+             (Planner                      => Planner,
+              Pause_Planner                => Pause_Planner,
+              Motor_Name                   => Motor_Name,
+              Motor_Position               => Motor_Position,
+              Kinematic_Transform          => Boolean,
+              Setup_Loop_Move              => Setup_Loop_Move,
+              Pin_Motor_To_Block_Start     => Pin_Motor,
+              Block_Uses_Live_Scales       => Live_Scales,
+              Transform_To_Motor_Position  => To_Motor,
+              Transform_Motor_Affects_Axis => Affects_Axis,
+              Motor_Delta_Limits           => Motor_Delta_Limits,
+              Maximum_Deltas_Per_Command   => [others => 1.0],
+              Start_Planner_Block          => Start_Block,
+              Start_Pause_Planner_Block    => Start_Block,
+              Enqueue_Command              => Enqueue_Command,
+              Extrusion_Is_Allowed         => Extrusion_Is_Allowed,
+              Start_Corner                 => Start_Corner,
+              Start_Pause_Corner           => Start_Corner,
+              Finish_Planner_Block         => Finish_Block,
+              Finish_Pause_Planner_Block   => Finish_Pause_Block,
+              Is_Pause_Plan_Done           => Is_Pause_Plan_Done,
+              Handle_Pause                 => Handle_Pause,
+              Handle_Resume                => Handle_Pause,
+              Wait_Until_Idle              => Wait_Until_Idle,
+              Interpolation_Time           => Tick,
+              Runner_CPU                   => System.Multiprocessors.Not_A_Specific_CPU);
+
+         Params    : constant Motion_Planner.Kinematic_Parameters :=
+           (Tangential_Velocity_Max  => Feedrate,
+            Axial_Velocity_Maxes     => [others => Feedrate],
+            Axial_Acceleration_Maxes => [others => 100.0 * mm / s**2],
+            Axial_Jerk_Maxes         => [others => 10_000.0 * mm / s**3],
+            Axial_Snap_Maxes         => [others => 1.0E7 * mm / s**4],
+            Axial_Crackle_Maxes      => [others => 1.0E11 * mm / s**5],
+            others                   => <>);
+         Motor_Map : constant Motor_Position_Map :=
+           [for Axis in Axis_Name => [others => (if Axis = X_Axis then 1.0 / mm else 0.0 / mm)]];
+
+         Idle_Confirmed : Boolean := False;
+         Halt_Index     : Command_Index := 0;
+         Halt_Returned  : Boolean := False;
+
+         procedure Stop_Runners is
+         begin
+            if Runners_Stopped then
+               return;
+            end if;
+            Runners_Stopped := True;
+            Stepgen.Reset;
+            Planner.Reset;
+            Pause_Planner.Reset;
+            abort Stepgen.Runner, Planner.Runner, Pause_Planner.Runner;
+         end Stop_Runners;
+      begin
+         Planner.Runner.Setup (Params, Motor_Map);
+         Pause_Planner.Runner.Setup (Params, Motor_Map);
+         Planner.Enqueue_Move (End_Pos, Feedrate, Ignore_Bounds => True);
+         Planner.Enqueue_Flush (True);
+         Stepgen.Runner.Setup (False, [others => 0.0 * mm], True);
+         select
+            Halt_Gate.Wait;
+            select
+               delay 30.0;
+            then abort
+               Stepgen.Soft_Halt (Idle_Confirmed, Halt_Index);
+               Halt_Returned := True;
+            end select;
+         or
+            delay 30.0;
+         end select;
+         Stop_Runners;
+
+         T.Assert
+           (Halt_Returned and then Idle_Confirmed,
+            "A halt during a block with a pinned motor is confirmed; commands=" & Commands'Image);
+         T.Assert
+           (not Block_Finished and then Commands < Block_Commands and then Pause_Count = 0,
+            "A halt does not wait for a block with a pinned motor to finish; commands="
+            & Commands'Image
+            & ", block finished="
+            & Block_Finished'Image);
+         T.Assert
+           (Last_Safe_Stop and then Halt_Index = Last_Index and then Idle_Wait_Index = Last_Index,
+            "A halt stops on a safe stop and waits for it to execute");
+         T.Assert
+           (Largest_Jump <= 1.000_001 * Feedrate * Tick / mm,
+            "No motor moves more than one tick of motion from where the hardware counts it; largest jump="
+            & Largest_Jump'Image);
+      exception
+         when others =>
+            Stop_Runners;
+            raise;
+      end;
+   end Test_Halt_Stops_Pinned_Block;
+
+   type Live_Scale_Change is record
+      At_Command : Positive;
+      Scale      : Dimensionless;
+   end record;
+   --  Set the live feedrate scale to Scale once At_Command commands have been queued.
+
+   type Live_Scale_Changes is array (Positive range <>) of Live_Scale_Change;
+
+   No_Live_Scale_Changes : constant Live_Scale_Changes (1 .. 0) := [others => (1, 1.0)];
+
+   type Probe_Commands is array (Positive range <>) of Positive;
+
+   No_Probes : constant Probe_Commands (1 .. 0) := [others => 1];
+
+   Maximum_Probes : constant := 5;
+
+   type Probe_Steps is array (1 .. Maximum_Probes) of Length;
+
+   type Live_Scale_Result is record
+      Commands            : Natural := 0;
+      Final_X             : Length := 0.0 * mm;
+      Final_E             : Length := 0.0 * mm;
+      --  Where the last queued command put X and E.
+      Largest_Step_Change : Length := 0.0 * mm;
+      --  The largest change in X step between two commands, from the first change to Step_Change_Window commands
+      --  later, while the move cruises.
+      Steps               : Probe_Steps := [others => 0.0 * mm];
+      --  The X step of each probed command.
+      Timed_Out           : Boolean := False;
+   end record;
+
+   Step_Change_Window : constant := 7_000;
+
+   type Live_Scale_Result_Array is array (Positive range <>) of Live_Scale_Result;
+
+   procedure Run_Live_Scale_Move
+     (Feed_Scale : Dimensionless;
+      Flow_Scale : Dimensionless;
+      Use_Live   : Boolean;
+      Changes    : Live_Scale_Changes;
+      Probes     : Probe_Commands;
+      Result     : out Live_Scale_Result)
+   with Pre => Probes'Length <= Maximum_Probes;
+   --  Move X by 100 mm and E by 10 mm at 10 mm/s with the live scales set to Feed_Scale and Flow_Scale before the run
+   --  starts, and Block_Uses_Live_Scales returning Use_Live. Make each of Changes, in order, and record the X step of
+   --  each of Probes.
+
+   procedure Run_Live_Scale_Move
+     (Feed_Scale : Dimensionless;
+      Flow_Scale : Dimensionless;
+      Use_Live   : Boolean;
+      Changes    : Live_Scale_Changes;
+      Probes     : Probe_Commands;
+      Result     : out Live_Scale_Result)
+   is
+      type Motor_Name is (X_Motor, E_Motor);
+      type Motor_Position is array (Motor_Name) of Dimensionless;
+      type Motor_Position_Map is array (Axis_Name, Motor_Name) of Curvature;
+      type Motor_Delta_Limits is array (Motor_Name) of Dimensionless;
+
+      Tick     : constant Time := 0.001 * s;
+      Feedrate : constant Velocity := 10.0 * mm / s;
+
+      package Planner is new
+        Motion_Planner.Planner
+          (Motor_Name                        => Motor_Name,
+           Motor_Position_Map                => Motor_Position_Map,
+           Motor_Delta_Limits                => Motor_Delta_Limits,
+           Maximum_Deltas_Per_Command        => [others => 1.0],
+           Flush_Resetting_Data_Type         => Boolean,
+           Flush_Resetting_Data_Type_Default => False,
+           Corner_Extra_Data_Type            => Boolean,
+           Home_Move_Minimum_Coast_Time      => 0.005 * s,
+           Home_Move_Maximum_Tail_Time       => 1.0 * s,
+           Interpolation_Time                => Tick,
+           Max_Corners                       => 10,
+           Max_Corners_Extra_Data_Count      => 10,
+           Max_Corners_Extra_Data_Storage    => 1_024,
+           Input_Queue_Length                => 10,
+           Allow_Blended_Entry               => Block_Allows_Blended_Entry);
+
+      package Pause_Planner is new
+        Motion_Planner.Planner
+          (Motor_Name                        => Motor_Name,
+           Motor_Position_Map                => Motor_Position_Map,
+           Motor_Delta_Limits                => Motor_Delta_Limits,
+           Maximum_Deltas_Per_Command        => [others => 1.0],
+           Flush_Resetting_Data_Type         => Boolean,
+           Flush_Resetting_Data_Type_Default => False,
+           Corner_Extra_Data_Type            => Boolean,
+           Home_Move_Minimum_Coast_Time      => 0.005 * s,
+           Home_Move_Maximum_Tail_Time       => 1.0 * s,
+           Interpolation_Time                => Tick,
+           Max_Corners                       => 10,
+           Max_Corners_Extra_Data_Count      => 10,
+           Max_Corners_Extra_Data_Storage    => 1_024,
+           Input_Queue_Length                => 10,
+           Allow_Blended_Entry               => Block_Allows_Blended_Entry);
+
+      End_Pos   : constant Position := [X_Axis => 100.0 * mm, E_Axis => 10.0 * mm, others => 0.0 * mm];
+      Last_Pos  : Position := [others => 0.0 * mm];
+      Last_Step : Length := 0.0 * mm;
+      Set_Feed  : access procedure (Scale : Dimensionless);
+
+      protected Completion is
+         procedure Finish;
+         entry Wait;
+      private
+         Done : Boolean := False;
+      end Completion;
+
+      protected body Completion is
+         procedure Finish is
+         begin
+            Done := True;
+         end Finish;
+
+         entry Wait when Done is
+         begin
+            null;
+         end Wait;
+      end Completion;
+
+      function Affects_Axis (Transform : Boolean; Motor : Motor_Name; Axis : Axis_Name) return Boolean is
+         pragma Unreferenced (Transform);
+      begin
+         return (Motor = X_Motor and then Axis = X_Axis) or else (Motor = E_Motor and then Axis = E_Axis);
+      end Affects_Axis;
+
+      procedure Enqueue_Command
+        (Pos             : Position;
+         Motor_Pos       : Motor_Position;
+         Index           : Command_Index;
+         Safe_Stop_After : Boolean;
+         Vel_Ratio       : Dimensionless)
+      is
+         pragma Unreferenced (Motor_Pos, Index, Safe_Stop_After, Vel_Ratio);
+         Step : constant Length := Pos (X_Axis) - Last_Pos (X_Axis);
+      begin
+         Result.Commands := @ + 1;
+         if Changes'Length > 0
+           and then Result.Commands > Changes (Changes'First).At_Command
+           and then Result.Commands <= Changes (Changes'First).At_Command + Step_Change_Window
+         then
+            Result.Largest_Step_Change := Length'Max (Result.Largest_Step_Change, abs (Step - Last_Step));
+         end if;
+         for I in Probes'Range loop
+            if Result.Commands = Probes (I) then
+               Result.Steps (I - Probes'First + 1) := Step;
+            end if;
+         end loop;
+         for Change of Changes loop
+            if Result.Commands = Change.At_Command then
+               Set_Feed.all (Change.Scale);
+            end if;
+         end loop;
+
+         Last_Pos := Pos;
+         Last_Step := Step;
+      end Enqueue_Command;
+
+      function Extrusion_Is_Allowed return Boolean
+      is (True);
+
+      procedure Finish_Block (Data : Boolean; Pos : Position; Motor_Pos : Motor_Position; Index : Command_Index) is
+         pragma Unreferenced (Data, Pos, Motor_Pos, Index);
+      begin
+         Completion.Finish;
+      end Finish_Block;
+
+      procedure Finish_Pause_Block (Data : Boolean; Pos : Position; Motor_Pos : Motor_Position; Index : Command_Index)
+      is null;
+
+      procedure Handle_Pause (Pos : Position; Index : Command_Index) is null;
+      procedure Handle_Resume (Pos : Position; Index : Command_Index) is null;
+
+      function Is_Pause_Plan_Done (Data : Boolean) return Boolean
+      is (Data);
+
+      function Live_Scales (Data : Boolean with Unreferenced) return Boolean
+      is (Use_Live);
+
+      function Pin_Motor (Data, Transform : Boolean; Motor : Motor_Name) return Boolean is
+         pragma Unreferenced (Data, Transform, Motor);
+      begin
+         return False;
+      end Pin_Motor;
+
+      procedure Setup_Loop_Move (Data : Boolean) is null;
+      procedure Start_Block (Data : Boolean; Index : Command_Index) is null;
+      procedure Start_Corner (Index : Command_Index; Data : Boolean) is null;
+
+      function To_Motor (Pos : Position; Transform : Boolean) return Motor_Position is
+         pragma Unreferenced (Transform);
+      begin
+         return [X_Motor => Pos (X_Axis) / mm, E_Motor => Pos (E_Axis) / mm];
+      end To_Motor;
+
+      procedure Wait_Until_Idle (Index : Command_Index) is null;
+
+      package Stepgen is new
+        Step_Generator
+          (Planner                      => Planner,
+           Pause_Planner                => Pause_Planner,
+           Motor_Name                   => Motor_Name,
+           Motor_Position               => Motor_Position,
+           Kinematic_Transform          => Boolean,
+           Setup_Loop_Move              => Setup_Loop_Move,
+           Pin_Motor_To_Block_Start     => Pin_Motor,
+           Block_Uses_Live_Scales       => Live_Scales,
+           Transform_To_Motor_Position  => To_Motor,
+           Transform_Motor_Affects_Axis => Affects_Axis,
+           Motor_Delta_Limits           => Motor_Delta_Limits,
+           Maximum_Deltas_Per_Command   => [others => 1.0],
+           Start_Planner_Block          => Start_Block,
+           Start_Pause_Planner_Block    => Start_Block,
+           Enqueue_Command              => Enqueue_Command,
+           Extrusion_Is_Allowed         => Extrusion_Is_Allowed,
+           Start_Corner                 => Start_Corner,
+           Start_Pause_Corner           => Start_Corner,
+           Finish_Planner_Block         => Finish_Block,
+           Finish_Pause_Planner_Block   => Finish_Pause_Block,
+           Is_Pause_Plan_Done           => Is_Pause_Plan_Done,
+           Handle_Pause                 => Handle_Pause,
+           Handle_Resume                => Handle_Resume,
+           Wait_Until_Idle              => Wait_Until_Idle,
+           Interpolation_Time           => Tick,
+           Runner_CPU                   => System.Multiprocessors.Not_A_Specific_CPU);
+
+      Params    : constant Motion_Planner.Kinematic_Parameters :=
+        (Tangential_Velocity_Max  => Feedrate,
+         Axial_Velocity_Maxes     => [others => Feedrate],
+         Axial_Acceleration_Maxes => [others => 100.0 * mm / s**2],
+         Axial_Jerk_Maxes         => [others => 10_000.0 * mm / s**3],
+         Axial_Snap_Maxes         => [others => 1.0E7 * mm / s**4],
+         Axial_Crackle_Maxes      => [others => 1.0E11 * mm / s**5],
+         others                   => <>);
+      Motor_Map : constant Motor_Position_Map :=
+        [for Axis in Axis_Name =>
+           [X_Motor => (if Axis = X_Axis then 1.0 / mm else 0.0 / mm),
+            E_Motor => (if Axis = E_Axis then 1.0 / mm else 0.0 / mm)]];
+   begin
+      Result := (others => <>);
+      Set_Feed := Stepgen.Set_Live_Feedrate_Scale'Access;
+      Stepgen.Set_Live_Feedrate_Scale (Feed_Scale);
+      Stepgen.Set_Live_Flow_Scale (Flow_Scale);
+      Planner.Runner.Setup (Params, Motor_Map);
+      Pause_Planner.Runner.Setup (Params, Motor_Map);
+      Planner.Enqueue_Move (End_Pos, Feedrate, Ignore_Bounds => True);
+      Planner.Enqueue_Flush (False);
+      Stepgen.Runner.Setup (False, [others => 0.0 * mm], True);
+      select
+         Completion.Wait;
+      or
+         delay 60.0;
+         Result.Timed_Out := True;
+      end select;
+
+      Stepgen.Reset;
+      Planner.Reset;
+      Pause_Planner.Reset;
+      abort Stepgen.Runner, Planner.Runner, Pause_Planner.Runner;
+
+      Result.Final_X := Last_Pos (X_Axis);
+      Result.Final_E := Last_Pos (E_Axis);
+   end Run_Live_Scale_Move;
+
+   procedure Test_Live_Scales (T : in out Trendy_Test.Operation'Class) is
+      Plain     : Live_Scale_Result;
+      Slow      : Live_Scale_Result;
+      Thin      : Live_Scale_Result;
+      Unscaled  : Live_Scale_Result;
+      Slowed    : Live_Scale_Result;
+      Tolerance : constant Length := 1.0E-9 * mm;
+      Full_Step : Length;
+      --  How far X moves per command while cruising at full speed, measured before the first change.
+      Slew      : constant := 3_000;
+      --  A slew lasts as long as a full pause slew, 3 s, which is 3000 commands here. Halfway through one, its step
+      --  changes by up to about 8E-6 mm a command, so the probes there allow for being a few commands off.
+   begin
+      T.Register;
+
+      Run_Live_Scale_Move (1.0, 1.0, True, No_Live_Scale_Changes, No_Probes, Plain);
+      Run_Live_Scale_Move (0.5, 1.0, True, No_Live_Scale_Changes, No_Probes, Slow);
+      Run_Live_Scale_Move (1.0, 0.5, True, No_Live_Scale_Changes, No_Probes, Thin);
+      Run_Live_Scale_Move (0.5, 0.5, False, No_Live_Scale_Changes, No_Probes, Unscaled);
+      --  Three changes in quick succession during the cruise. The first slew runs to its end at command 5000 as if the
+      --  others had not been made, and the next one goes straight to the last value set, skipping 0.8.
+      Run_Live_Scale_Move
+        (1.0,
+         1.0,
+         True,
+         [(2_000, 0.5), (2_100, 0.8), (2_200, 0.3)],
+         [2_000 + Slew / 2, 2_000 + Slew - 10, 2_000 + Slew + Slew / 2, 2_000 + 2 * Slew + 100, 1_500],
+         Slowed);
+      Full_Step := Slowed.Steps (5);
+
+      for R of Live_Scale_Result_Array'[Plain, Slow, Thin, Unscaled, Slowed] loop
+         T.Assert (not R.Timed_Out, "Timed out after" & R.Commands'Image & " commands");
+         T.Assert (abs (R.Final_X - 100.0 * mm) <= Tolerance, "Every run ends at X 100 mm");
+      end loop;
+
+      T.Assert
+        (Slow.Commands > 19 * Plain.Commands / 10 and then Slow.Commands < 21 * Plain.Commands / 10,
+         "Half the feedrate takes twice the commands; plain" & Plain.Commands'Image & ", slow" & Slow.Commands'Image);
+      T.Assert (abs (Slow.Final_E - 10.0 * mm) <= Tolerance, "The feedrate scale leaves E alone");
+
+      T.Assert (Thin.Commands = Plain.Commands, "The flow scale leaves the timing alone");
+      T.Assert
+        (abs (Thin.Final_E - 5.0 * mm) <= Tolerance,
+         "Half the flow moves E half as far; E ended at" & Dimensionless'Image (Thin.Final_E / mm));
+
+      T.Assert
+        (Unscaled.Commands = Plain.Commands and then Unscaled.Final_E = Plain.Final_E,
+         "A run that Block_Uses_Live_Scales excludes is not scaled");
+
+      T.Assert
+        (abs (Slowed.Steps (1) - 0.75 * Full_Step) <= 5.0E-5 * mm,
+         "Halfway through the first slew the scale is halfway to 0.5, unmoved by the later changes; step"
+         & Dimensionless'Image (Slowed.Steps (1) / mm));
+      T.Assert
+        (abs (Slowed.Steps (2) - 0.5 * Full_Step) <= 1.0E-6 * mm,
+         "The first slew reaches 0.5 before anything else happens; step"
+         & Dimensionless'Image (Slowed.Steps (2) / mm));
+      T.Assert
+        (abs (Slowed.Steps (3) - 0.4 * Full_Step) <= 5.0E-5 * mm,
+         "The second slew goes from 0.5 straight towards 0.3, the last value set, skipping 0.8; step"
+         & Dimensionless'Image (Slowed.Steps (3) / mm));
+      T.Assert
+        (abs (Slowed.Steps (4) - 0.3 * Full_Step) <= 1.0E-6 * mm,
+         "The scale settles at the last value set; step" & Dimensionless'Image (Slowed.Steps (4) / mm));
+      --  Each slew changes the scale by at most 0.5, and the smooth step's slope peaks at 5 over its 3000 commands,
+      --  so a step changes by at most 0.01 mm * 0.5 * 5 / 3000, about 8.3E-6 mm, from one command to the next.
+      T.Assert
+        (Slowed.Largest_Step_Change < 9.0E-6 * mm,
+         "Changes made in quick succession slew rather than jump; largest step change"
+         & Dimensionless'Image (Slowed.Largest_Step_Change / mm)
+         & " mm");
+   end Test_Live_Scales;
+
    function All_Tests return Trendy_Test.Test_Group
    is ([Test_Sub_Tick_Segments'Access,
         Test_Pause_During_Resume_Slew'Access,
         Test_Reset_During_Resume_Slew'Access,
-        Test_Pause_Waits_For_Pinned_Block'Access]);
+        Test_Pause_Waits_For_Pinned_Block'Access,
+        Test_Halt_Stops_Pinned_Block'Access,
+        Test_Live_Scales'Access]);
 
 end Prunt.Step_Generator_Timing_Test;

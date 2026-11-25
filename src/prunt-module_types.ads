@@ -438,10 +438,15 @@ package Prunt.Module_Types is
    --  May be attached to a dummy corner in the next block.
 
    procedure Flush
-     (This       : Planner_Interface;
-      Extra_Data : Extra_Block_Resetting_Data'Class := Extra_Block_Resetting_Data'(null record))
+     (This        : Planner_Interface;
+      Extra_Data  : Extra_Block_Resetting_Data'Class := Extra_Block_Resetting_Data'(null record);
+      Live_Scales : Boolean := True)
    is abstract;
-   --  Finish the current planner block and attach Extra_Data for processing once its motion stops.
+   --  Finish the current planner block and attach Extra_Data for processing once its motion stops. With Live_Scales
+   --  False, the live feedrate and flow scales that the web interface sets do not apply to the block's motion, and
+   --  the block starts and ends at a stop rather than blending with the motion around it, as homing needs. The flag
+   --  covers the motion queued since the previous flush. The planner splits a block that reaches its corner limit,
+   --  and the parts it splits off before the flush are scaled, so keep such motion to a few corners.
 
    procedure Resolve_Homing_Move (This : Planner_Interface; Stopped_Position : Position) is abstract;
    --  Supply the true stopped position calculated by the homing module and reopen the motion-input queue. This must be

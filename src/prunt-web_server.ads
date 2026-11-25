@@ -35,6 +35,7 @@ with GNAT.Sockets.Server;                               use GNAT.Sockets.Server;
 with Prunt.Config;
 with Prunt.Exception_Occurrence_Holders;
 with Prunt.Logger;
+with Prunt.Machine_Control;
 with Prunt.Update_Checker;
 
 generic
@@ -51,6 +52,13 @@ generic
      procedure Submit_Gcode_Command
        (Command : Virtual_String; Succeeded : out Boolean; Command_ID : out Gcode_Command_ID);
    with procedure Submit_Gcode_File (Path : Virtual_String; Succeeded : out Boolean);
+   with function Parse_Machine_Control (Action : String; Request_Body : String) return Machine_Control.Parse_Result;
+   with
+     procedure Submit_Machine_Control
+       (Request    : Machine_Control.Request;
+        Result     : out Machine_Control.Submission_Result;
+        Command_ID : out Gcode_Command_ID;
+        Message    : out Virtual_String);
    with procedure Submit_Print_Time_Estimate (Path : Virtual_String; Succeeded : out Boolean);
    with procedure Pause_Stepgen;
    with procedure Resume_Stepgen;

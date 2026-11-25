@@ -43,6 +43,10 @@ generic
    --  position throughout the primary-planner block. A pause waits until such a block has finished, but a soft halt,
    --  which never resumes the block, does not.
 
+   with function Block_Uses_Live_Scales (Resetting_Data : Planner.Flush_Resetting_Data_Type) return Boolean;
+   --  Return whether the live feedrate and flow scales, see Set_Live_Feedrate_Scale, apply to the run of
+   --  primary-planner blocks that starts with this one. Called at the stop the run starts from.
+
    with function Transform_To_Motor_Position (Pos : Position; Transform : Kinematic_Transform) return Motor_Position;
    with
      function Transform_Motor_Affects_Axis
@@ -160,11 +164,51 @@ package Prunt.Step_Generator is
    --  Returns True from the moment the step generator has queued the stop at its pause point until it returns to the
    --  primary plan, which includes running the pause and resume plans. It does not mean the machine has stopped: the
    --  hardware may still be executing queued commands, and the pause plan may still be moving it.
+   function Is_Pause_Requested return Boolean;
+   --  Returns True from the moment Pause is called until Resume is, or until the step generator is next reset, and
+   --  during a soft halt. Unlike Is_Paused, it is True as soon as Pause returns, before the step generator reaches its
+   --  pause point, which an idle one only does once it next looks for a block or before it runs the next one.
 
    function Get_Last_Executed_Primary_Corner_ID return Planner_Corner_ID;
    --  Returns the last primary planner corner whose final stepgen command has been queued.
 
+   procedure Set_Live_Feedrate_Scale (Scale : Dimensionless)
+   with Pre => Scale > 0.0 and then Scale <= 1.0;
+   --  Scale the speed of primary-planner motion as it is executed, on top of the speed it was planned for, by slowing
+   --  the clock that the planned trajectory is sampled with. A change slews smoothly from the scale in use along the
+   --  curve that a pause slows down along, over the time that a full pause slew takes whatever the size of the
+   --  change, so no change is harsher than pausing from full speed. Like a pause, a slew is shaped by that time
+   --  rather than by the limits the motion was planned with: while it lasts, the rate of change of the scale times
+   --  the planned velocity adds to the executed acceleration, and so on for the higher derivatives. A slew always
+   --  runs to its end: a change set during one waits for it, and the latest value set then starts the next slew,
+   --  skipping those in between. A run that starts from a stop starts at the latest scale. Homing moves, pause plans
+   --  and runs for which Block_Uses_Live_Scales returns False are not scaled. The scale is at most 1.0, as faster
+   --  execution would exceed the acceleration and jerk limits that the motion was planned with.
+
+   procedure Set_Live_Flow_Scale (Scale : Dimensionless)
+   with Pre => Scale > 0.0;
+   --  Scale the E axis motion of primary-planner motion as it is executed, applying to the same motion and slewing in
+   --  the same way as Set_Live_Feedrate_Scale. Within a run the E position sent to the hardware then differs from the
+   --  planned E position by the extrusion that the scale added or removed, until the run's stop, where
+   --  Finish_Planner_Block gives the hardware the planned position again without moving. While the scale holds, the E
+   --  velocity, acceleration and higher derivatives, and each command's E motor steps, grow by up to the scale, so
+   --  above 1.0 the motion must have been planned with that much room on E's limits and on Maximum_Deltas_Per_Command;
+   --  this does not check that. While it slews, its rate of change also adds to E's acceleration and higher
+   --  derivatives in proportion to E's planned velocity, about as much as pausing at the highest scale would.
+
+   function Live_Feedrate_Scale return Dimensionless;
+   --  Return the latest live feedrate scale set, which execution may still be slewing to. It is 1.0 initially.
+
+   function Live_Flow_Scale return Dimensionless;
+   --  Return the latest live flow scale set, which execution may still be slewing to. It is 1.0 initially.
+
 private
+
+   Live_Feedrate_Scale_Value : Dimensionless := 1.0
+   with Atomic, Volatile;
+   Live_Flow_Scale_Value     : Dimensionless := 1.0
+   with Atomic, Volatile;
+   --  Read by the block executor on every command, so they are atomics rather than protected data.
 
    type Motor_Pin_Selection is array (Motor_Name) of Boolean;
 

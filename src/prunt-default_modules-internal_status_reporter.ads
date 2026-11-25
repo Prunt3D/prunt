@@ -35,6 +35,9 @@ generic
    with function Get_Line return File_Line_Count;
    with function Get_Print_Time_Estimate return Print_Time_Estimates.Print_Time_Estimate;
    with function Stepgen_Paused return Boolean;
+   with function Live_Feedrate_Scale return Dimensionless;
+   with function Live_Flow_Scale return Dimensionless;
+   with function Maximum_Live_Flow_Scale return Dimensionless;
    with function Axis_Is_Homed (Axis : Axis_Name) return Boolean;
 package Prunt.Default_Modules.Internal_Status_Reporter is
 

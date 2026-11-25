@@ -136,6 +136,16 @@ package Prunt.Default_Modules.Motor_Drivers is
    --  Return whether every configured motor in Motors is on now. A motor that is not configured is never turned on,
    --  so it does not count.
 
+   procedure Enable_All_Motors
+     (Self_Ref : My_Modules.Module_Instance_Shared_Pointers.Ref; Planner : Planner_Interface'Class);
+   --  Enable every configured motor once queued motion stops, as M17 does without axis arguments. Self_Ref must
+   --  designate a Module_Instance of this package.
+
+   procedure Disable_All_Motors
+     (Self_Ref : My_Modules.Module_Instance_Shared_Pointers.Ref; Planner : Planner_Interface'Class);
+   --  Disable every configured motor once queued motion stops, and mark the X, Y and Z axes they affect unhomed, as
+   --  M84 does without axis arguments. Self_Ref must designate a Module_Instance of this package.
+
 private
 
    type User_Config_Motion_Units_Direct_Entry is record

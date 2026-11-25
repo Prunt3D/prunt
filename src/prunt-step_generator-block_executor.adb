@@ -27,6 +27,13 @@ package body Prunt.Step_Generator.Block_Executor is
    use type Input_Shapers.Cycle_Count;
    use type Input_Shapers.Shaper_Kind;
 
+   function Pause_Slew_Fraction (Value : Pause_Slew_Index) return Dimensionless is
+      X : constant Dimensionless := Dimensionless (Value) / Dimensionless (Pause_Slew_Index'Last);
+      Y : constant Dimensionless := 1.0 - X;
+   begin
+      return Y**5 / (X**5 + Y**5);
+   end Pause_Slew_Fraction;
+
    function Pause_Slew_Interpolation_Time (Value : Pause_Slew_Index) return Time is
    begin
       if Value = Pause_Slew_Index'First then
@@ -34,14 +41,30 @@ package body Prunt.Step_Generator.Block_Executor is
       elsif Value = Pause_Slew_Index'Last then
          return 0.0 * s;
       else
-         declare
-            X : constant Dimensionless := Dimensionless (Value) / Dimensionless (Pause_Slew_Index'Last);
-            Y : constant Dimensionless := 1.0 - X;
-         begin
-            return Y**5 / (X**5 + Y**5) * Interpolation_Time;
-         end;
+         return Pause_Slew_Fraction (Value) * Interpolation_Time;
       end if;
    end Pause_Slew_Interpolation_Time;
+
+   procedure Advance_Live_Scale_Slew (Slew : in out Live_Scale_Slew; Requested : Dimensionless) is
+   begin
+      --  A slew always runs to its end, so that the scale leaves and reaches every value with its rate of change at
+      --  zero, as a pause does. A value set during a slew is taken up once that slew has ended.
+      if Slew.Cursor = Pause_Slew_Index'Last then
+         if Requested = Slew.Value then
+            return;
+         end if;
+
+         Slew.From := Slew.Value;
+         Slew.To := Requested;
+         Slew.Cursor := Pause_Slew_Index'First;
+      end if;
+
+      Slew.Cursor := @ + 1;
+      Slew.Value :=
+        (if Slew.Cursor = Pause_Slew_Index'Last
+         then Slew.To
+         else Slew.To + (Slew.From - Slew.To) * Pause_Slew_Fraction (Slew.Cursor));
+   end Advance_Live_Scale_Slew;
 
    type Pausing_State_Kind is (Running_Kind, Pausing_Kind, Paused_Kind, Resuming_Kind);
    procedure Dequeue_Block
@@ -95,9 +118,23 @@ package body Prunt.Step_Generator.Block_Executor is
         Transform_To_Motor_Position (Active_Planner.Block_Start_Pos (Block), Transform);
       Has_Pinned_Motor   : constant Boolean := (for some Is_Pinned of Pin_To_Block_Start => Is_Pinned);
       Use_Input_Shapers  : constant Boolean := not Active_Planner.Is_Homing_Move (Block) and then not Has_Pinned_Motor;
+      Live_Scales        : constant Boolean :=
+        not Active_Planner.Is_Homing_Move (Block)
+        and then Uses_Live_Scales_Callback (Active_Planner.Flush_Resetting_Data (Block));
+      --  The run starts from a stop, so it can start at the latest scales without slewing to them.
+      Feedrate_Slew      : Live_Scale_Slew :=
+        Start_Live_Scale_Slew (if Live_Scales then Live_Feedrate_Scale_Value else 1.0);
+      Flow_Slew          : Live_Scale_Slew :=
+        Start_Live_Scale_Slew (if Live_Scales then Live_Flow_Scale_Value else 1.0);
+      Flow_Offset        : Length := 0.0 * mm;
+      --  How far the E position sent to the hardware is from the planned E position because of the flow scale.
+      Last_Planned_E     : Length := Active_Planner.Block_Start_Pos (Block) (E_Axis);
 
       procedure Process_Corner_Extra_Data (Data : in out Active_Planner.Corner_Extra_Data_Type);
       procedure Publish_Block_Corner_ID (Corner : Active_Planner.Corners_Index);
+      function Executed_Position (Planned : Position) return Position;
+      --  Return the position to send to the hardware for the planned position Planned, which is the next one in the
+      --  run, applying the flow scale in use to the E motion since the previous one. Updates Flow_Offset.
       procedure Queue_Block_Command
         (Pos             : Position;
          Safe_Stop_After : Boolean;
@@ -119,6 +156,24 @@ package body Prunt.Step_Generator.Block_Executor is
 
          Publish_Corner_ID (Corner_ID);
       end Publish_Block_Corner_ID;
+
+      function Executed_Position (Planned : Position) return Position is
+         Result : Position := Planned;
+      begin
+         if Live_Scales then
+            --  Only touch E when the flow scale has changed it, so that unscaled motion stays bit for bit as planned.
+            if Flow_Slew.Value /= 1.0 then
+               Flow_Offset := Flow_Offset + (Flow_Slew.Value - 1.0) * (Planned (E_Axis) - Last_Planned_E);
+            end if;
+            Last_Planned_E := Planned (E_Axis);
+
+            if Flow_Offset /= 0.0 * mm then
+               Result (E_Axis) := Planned (E_Axis) + Flow_Offset;
+            end if;
+         end if;
+
+         return Result;
+      end Executed_Position;
 
       procedure Queue_Block_Command
         (Pos             : Position;
@@ -274,18 +329,27 @@ package body Prunt.Step_Generator.Block_Executor is
                         end if;
                   end case;
 
+                  if Live_Scales then
+                     Advance_Live_Scale_Slew (Feedrate_Slew, Live_Feedrate_Scale_Value);
+                     Advance_Live_Scale_Slew (Flow_Slew, Live_Flow_Scale_Value);
+                  end if;
+
                   declare
-                     Current_Interpolation_Time : constant Time :=
+                     Unscaled_Interpolation_Time : constant Time :=
                        (if Pausing_State = Running_Kind
                         then Interpolation_Time
                         else Pause_Slew_Interpolation_Time (Pause_Slew_Cursor));
-                     Pause_Stopped              : constant Boolean := Pausing_State = Paused_Kind;
-                     Unshaped_Pos               : constant Position :=
-                       Active_Planner.Segment_Pos_At_Time (Block, Finishing_Corner, Current_Time);
-                     Shaped_Pos                 : Position := Unshaped_Pos;
-                     Vel_Ratio                  : constant Dimensionless :=
+                     Current_Interpolation_Time  : constant Time :=
+                       (if Feedrate_Slew.Value = 1.0
+                        then Unscaled_Interpolation_Time
+                        else Unscaled_Interpolation_Time * Feedrate_Slew.Value);
+                     Pause_Stopped               : constant Boolean := Pausing_State = Paused_Kind;
+                     Unshaped_Pos                : constant Position :=
+                       Executed_Position (Active_Planner.Segment_Pos_At_Time (Block, Finishing_Corner, Current_Time));
+                     Shaped_Pos                  : Position := Unshaped_Pos;
+                     Vel_Ratio                   : constant Dimensionless :=
                        Active_Planner.Segment_Vel_Ratio_At_Time (Block, Finishing_Corner, Current_Time);
-                     At_Stop                    : constant Boolean :=
+                     At_Stop                     : constant Boolean :=
                        Pause_Stopped or else (Ends_At_Stop and then Current_Time >= Segment_Time);
                   begin
                      if Use_Input_Shapers then

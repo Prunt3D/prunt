@@ -739,8 +739,9 @@ package body Prunt.Default_Modules.Motion is
                  when E_Axis => Params.Bounds.Lower_E);
          end loop;
 
-         --  The pause E may be outside the E bounds, as E starts at 0 without a check. Moving it towards them, or not
-         --  at all, is always allowed, so clipping never makes the E move longer than the configured offset.
+         --  The pause E may be outside the E bounds: E starts at 0 without a check, and the live flow scale moves the
+         --  executed E away from the planned E that the planner checked. Moving it towards them, or not at all, is
+         --  always allowed, so clipping never makes the E move longer than the configured offset.
          Check_Params.Bounds.Lower_E := Length'Min (Params.Bounds.Lower_E, Pause_Position (E_Axis));
          Check_Params.Bounds.Upper_E := Length'Max (Params.Bounds.Upper_E, Pause_Position (E_Axis));
          Result := Bounds_Checked_Position (Check_Pos, Behavior, Target_Description, Check_Params);
@@ -1501,6 +1502,68 @@ package body Prunt.Default_Modules.Motion is
          Planned_State.G92_Offset (E_Axis) := Target_Logical (E_Axis) - Physical_Position (E_Axis);
          Maybe_Queue_Planned_State (Planner);
       end Execute_Linear_Move;
+
+      procedure Execute_Jog
+        (Planner : Planner_Interface'Class; Axis : Axis_Name; Distance : Length; Feedrate : Velocity)
+      is
+         Physical_Position : Position := Planner.Get_Last_Position;
+         Logical_Position  : constant Position :=
+           Logical_Position_From_Physical (Physical_Position, Planned_State.G92_Offset, Planned_State.Current_Z_Hop);
+         Target_Physical   : Position := Physical_Position;
+         Target_Logical    : Position := Logical_Position;
+         Params            : constant Motion_Planner.Kinematic_Parameters := Planner.Get_Last_Kinematic_Parameters;
+      begin
+         Ensure_Can_Queue_Planned_State (Planner);
+
+         --  Written as a negated comparison so that a NaN feedrate is refused.
+         if not (Feedrate > 0.0 * mm / s) then
+            raise Gcode_Bad_Inputs_Error with "Jog feedrate must be greater than zero.";
+         end if;
+
+         Target_Physical (Axis) := Physical_Position (Axis) + Distance;
+         Target_Logical (Axis) := Logical_Position (Axis) + Distance;
+
+         Validate_Corner_If_Moved (Physical_Position, Target_Physical, Params);
+         Validate_Homed_If_Moved (Planner, Physical_Position, Target_Physical);
+         if Config.Excessive_Extrusion_Prevention.Extrusion_Only.Kind = Enabled
+           or else Config.Excessive_Extrusion_Prevention.Extrusion_To_XY_Ratio.Kind = Enabled
+         then
+            Validate_Extrusion_Limits
+              (Config.Excessive_Extrusion_Prevention,
+               Target_Physical (E_Axis) - Physical_Position (E_Axis),
+               Linear_XY_Distance (Physical_Position, Target_Physical));
+         end if;
+         Planner.Validate_Extrusion (Target_Physical (E_Axis) - Physical_Position (E_Axis));
+
+         declare
+            Plan : constant E_Rebase_Plan :=
+              Plan_E_Rebase (Physical_Position (E_Axis), Target_Physical (E_Axis), Params);
+         begin
+            for Piece in 1 .. Plan.Pieces - 1 loop
+               Validate_Position (Linear_Piece_End (Physical_Position, Target_Physical, Piece, Plan.Pieces), Params);
+            end loop;
+
+            if Plan.Resets > 0 then
+               Ensure_Can_Queue_Planned_State (Planner, Pending_Snapshots => 1 + Plan.Resets);
+            end if;
+         end;
+
+         declare
+            Rebased : Boolean;
+         begin
+            Rebase_E_At_Stop (Planner, Rebased);
+            if Rebased then
+               Execute_Jog (Planner, Axis, Distance, Feedrate);
+               return;
+            end if;
+         end;
+
+         Add_E_Limited_Corner (Planner, Physical_Position, Target_Physical, Feedrate);
+         --  Physical_Position is now Target_Physical in the coordinates after any E reset, which moves the reset E
+         --  into the E G92 offset.
+         Planned_State.G92_Offset (E_Axis) := Target_Logical (E_Axis) - Physical_Position (E_Axis);
+         Maybe_Queue_Planned_State (Planner);
+      end Execute_Jog;
 
       procedure Execute_Arc_Move
         (Planner     : Planner_Interface'Class;
@@ -2418,6 +2481,17 @@ package body Prunt.Default_Modules.Motion is
       --  We need to bypass the usual enqueue/execute separation since we have state that needs to be fed into the
       --  planner. Other modules should normally not do this.
    end Rapid_Linear_Move;
+
+   procedure Jog
+     (Self_Ref : My_Modules.Module_Instance_Shared_Pointers.Ref;
+      Planner  : Planner_Interface'Class;
+      Axis     : Axis_Name;
+      Distance : Length;
+      Feedrate : Velocity) is
+   begin
+      Module_Instance (Self_Ref.Get.Element.all).Execute_Jog
+        (Planner => Planner, Axis => Axis, Distance => Distance, Feedrate => Feedrate);
+   end Jog;
 
    procedure Linear_Move
      (This     : Module_Instance;

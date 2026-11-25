@@ -91,6 +91,15 @@ package body Prunt.Controller is
          Active_Commands.Insert (Command_ID, Queued_State);
       end Prepare_Submission;
 
+      procedure Prepare_Idle_Submission (Command_ID : out Gcode_Command_ID) is
+      begin
+         if Active_Commands.Is_Empty then
+            Prepare_Submission (Command_ID);
+         else
+            Command_ID := 0;
+         end if;
+      end Prepare_Idle_Submission;
+
       procedure Reject_Submission (Command_ID : Gcode_Command_ID) is
       begin
          if Active_Commands.Contains (Command_ID) then
@@ -995,8 +1004,10 @@ package body Prunt.Controller is
    end Add_Corner_Data;
 
    function Build_Block_End_Data
-     (This : Planner_Wrapper; Extra_Data : Extra_Block_Resetting_Data'Class; Final : Boolean := False)
-      return Extra_Block_Resetting_Data_Holders.Holder is
+     (This        : Planner_Wrapper;
+      Extra_Data  : Extra_Block_Resetting_Data'Class;
+      Final       : Boolean := False;
+      Live_Scales : Boolean := True) return Extra_Block_Resetting_Data_Holders.Holder is
    begin
       if This.Source.Kind = Internal_Source then
          return Extra_Block_Resetting_Data_Holders.To_Holder (Extra_Data);
@@ -1007,7 +1018,8 @@ package body Prunt.Controller is
           (Gcode_Block_End_Data'
              (Nested_Data => Extra_Block_Resetting_Data_Holders.To_Holder (Extra_Data),
               Source      => This.Source,
-              Final       => Final and then This.Source.Kind = Interactive_Source));
+              Final       => Final and then This.Source.Kind = Interactive_Source,
+              Live_Scales => This.Live_Scales and then Live_Scales));
    end Build_Block_End_Data;
 
    overriding
@@ -1036,20 +1048,24 @@ package body Prunt.Controller is
 
    overriding
    procedure Flush
-     (This       : Planner_Wrapper;
-      Extra_Data : Extra_Block_Resetting_Data'Class := Extra_Block_Resetting_Data'(null record)) is
+     (This        : Planner_Wrapper;
+      Extra_Data  : Extra_Block_Resetting_Data'Class := Extra_Block_Resetting_Data'(null record);
+      Live_Scales : Boolean := True)
+   is
+      Data : constant Extra_Block_Resetting_Data_Holders.Holder :=
+        Build_Block_End_Data (This, Extra_Data, Live_Scales => Live_Scales);
    begin
       case This.Target is
          when Primary_Planner_Target  =>
             --  Data from this wrapper is never the default, so the block always ends stopped.
-            My_Motion_Planner.Enqueue_Flush (Build_Block_End_Data (This, Extra_Data));
+            My_Motion_Planner.Enqueue_Flush (Data);
             Primary_Planner_State.Set_Next_Move_Starts_From_Stop (True);
 
          when Pause_Planner_Target    =>
-            My_Pause_Motion_Planner.Enqueue_Flush (Build_Block_End_Data (This, Extra_Data));
+            My_Pause_Motion_Planner.Enqueue_Flush (Data);
 
          when Estimate_Planner_Target =>
-            My_Estimating_Motion_Planner.Enqueue_Flush (Build_Block_End_Data (This, Extra_Data));
+            My_Estimating_Motion_Planner.Enqueue_Flush (Data);
             Estimate_Planner_State.Set_Next_Move_Starts_From_Stop (True);
       end case;
    end Flush;
@@ -1134,9 +1150,10 @@ package body Prunt.Controller is
 
    overriding
    procedure Flush_Motor_Move
-     (This       : Planner_Wrapper;
-      Motor      : Motor_Name;
-      Extra_Data : Extra_Block_Resetting_Data'Class := Extra_Block_Resetting_Data'(null record)) is
+     (This        : Planner_Wrapper;
+      Motor       : Motor_Name;
+      Extra_Data  : Extra_Block_Resetting_Data'Class := Extra_Block_Resetting_Data'(null record);
+      Live_Scales : Boolean := True) is
    begin
       if This.Target = Pause_Planner_Target then
          raise Constraint_Error with "Motor-space moves are not allowed in pause plans.";
@@ -1152,7 +1169,8 @@ package body Prunt.Controller is
            Build_Block_End_Data
              (This,
               Motor_Move_Block_End_Data'
-                (Nested_Data => Extra_Block_Resetting_Data_Holders.To_Holder (Extra_Data), Motor => Motor));
+                (Nested_Data => Extra_Block_Resetting_Data_Holders.To_Holder (Extra_Data), Motor => Motor),
+              Live_Scales => Live_Scales);
       begin
          if This.Target = Estimate_Planner_Target then
             My_Estimating_Motion_Planner.Enqueue_Flush (Data);
@@ -1207,7 +1225,7 @@ package body Prunt.Controller is
       case This.Target is
          when Primary_Planner_Target  =>
             My_Motion_Planner.Enqueue_Flush_And_Change_Kinematic_Parameters
-              (Build_Block_End_Data (This, Extra_Data), Limited_Params);
+              (Build_Block_End_Data (This, Extra_Data), With_Flow_Headroom (Limited_Params));
             Primary_Planner_State.Set_Last_Kinematic_Parameters (Limited_Params);
             Primary_Planner_State.Set_Next_Move_Starts_From_Stop (True);
 
@@ -1218,7 +1236,7 @@ package body Prunt.Controller is
 
          when Estimate_Planner_Target =>
             My_Estimating_Motion_Planner.Enqueue_Flush_And_Change_Kinematic_Parameters
-              (Build_Block_End_Data (This, Extra_Data), Limited_Params);
+              (Build_Block_End_Data (This, Extra_Data), With_Flow_Headroom (Limited_Params));
             Estimate_Planner_State.Set_Last_Kinematic_Parameters (Limited_Params);
             Estimate_Planner_State.Set_Next_Move_Starts_From_Stop (True);
       end case;
@@ -1297,7 +1315,9 @@ package body Prunt.Controller is
       Primary_Started : Boolean := False;
       Pause_Started   : Boolean := False;
    begin
-      My_Motion_Planner.Runner.Setup (Limited_Params, Motor_Map, Start_Position);
+      --  The live flow scale can scale primary-planner motion but not pause plans.
+      My_Motion_Planner.Runner.Setup
+        (With_Flow_Headroom (Limited_Params), With_Flow_Headroom (Motor_Map), Start_Position);
       Primary_Started := True;
       My_Pause_Motion_Planner.Runner.Setup (Limited_Params, Motor_Map, Start_Position);
       Pause_Started := True;
@@ -1324,6 +1344,39 @@ package body Prunt.Controller is
          end if;
          raise;
    end Setup_Planner_Runners;
+
+   function With_Flow_Headroom
+     (Params : Motion_Planner.Kinematic_Parameters) return Motion_Planner.Kinematic_Parameters
+   is
+      Scale  : constant Dimensionless := Maximum_Live_Flow_Scale_Value;
+      Result : Motion_Planner.Kinematic_Parameters := Params;
+   begin
+      --  Leave unscaled planning bit for bit as it was.
+      if Scale = 1.0 then
+         return Result;
+      end if;
+
+      Result.Axial_Velocity_Maxes (E_Axis) := Params.Axial_Velocity_Maxes (E_Axis) / Scale;
+      Result.Axial_Acceleration_Maxes (E_Axis) := Params.Axial_Acceleration_Maxes (E_Axis) / Scale;
+      Result.Axial_Jerk_Maxes (E_Axis) := Params.Axial_Jerk_Maxes (E_Axis) / Scale;
+      Result.Axial_Snap_Maxes (E_Axis) := Params.Axial_Snap_Maxes (E_Axis) / Scale;
+      Result.Axial_Crackle_Maxes (E_Axis) := Params.Axial_Crackle_Maxes (E_Axis) / Scale;
+      return Result;
+   end With_Flow_Headroom;
+
+   function With_Flow_Headroom (Motor_Map : Transforms.Motor_Position_Map) return Transforms.Motor_Position_Map is
+      Scale  : constant Dimensionless := Maximum_Live_Flow_Scale_Value;
+      Result : Transforms.Motor_Position_Map := Motor_Map;
+   begin
+      if Scale = 1.0 then
+         return Result;
+      end if;
+
+      for Motor in Motor_Name loop
+         Result (E_Axis, Motor) := Motor_Map (E_Axis, Motor) * Scale;
+      end loop;
+      return Result;
+   end With_Flow_Headroom;
 
    function Apply_Global_Delta_Velocity_Limit
      (Params : Motion_Planner.Kinematic_Parameters; Transform : Transforms.Kinematic_Transform)
@@ -1517,6 +1570,8 @@ package body Prunt.Controller is
               Startup_Transform);
       begin
          Current_Kinematic_Transform := Startup_Transform;
+         --  Before the planners are set up, which plan E with room for it.
+         Maximum_Live_Flow_Scale_Value := Startup_Configuration.Maximum_Live_Flow_Scale;
          --  Hardware command history starts over on a reload. Startup's empty homing-update block must not wait
          --  for the last command from the previous run before the G-code processor can start.
          Setup_Planner_Runners
@@ -1556,7 +1611,10 @@ package body Prunt.Controller is
          end Report_Config_Error;
 
          Startup_Planner : constant Planner_Wrapper :=
-           (Startup_Mode => True, Target => Primary_Planner_Target, Source => (Kind => Internal_Source));
+           (Startup_Mode => True,
+            Target       => Primary_Planner_Target,
+            Source       => (Kind => Internal_Source),
+            Live_Scales  => False);
 
          function Is_Motion (Module_Name : Virtual_String) return Boolean
          is (Module_Maps.Element (Active_Modules, Module_Name)'Tag = My_Default_Modules_Children.Motion.Module'Tag);
@@ -1646,6 +1704,16 @@ package body Prunt.Controller is
                       Active_Module_Instances
                       when Instance.Get.Element.all in Idle_Notification_Receiver'Class =>
                     Instance]);
+            Live_Control_Instances.Load
+              (Module_Instance_Vectors.Vector'
+                 [for Instance of
+                      Active_Module_Instances
+                      when Instance.Get.Element'Tag = My_Default_Modules_Children.Heaters.Module_Instance'Tag =>
+                    Instance]);
+
+            --  The live scales are the user's choice for this run of the controller.
+            My_Step_Generator.Set_Live_Feedrate_Scale (1.0);
+            My_Step_Generator.Set_Live_Flow_Scale (1.0);
 
             --  Enable temperature limits before slower hardware setup such as motor-driver register writes.
             --  The thermistor module has no module dependencies, so it can start ahead of the dependency order.
@@ -1689,6 +1757,7 @@ package body Prunt.Controller is
          Config_Save_Preparer_Instances.Clear;
          Cancellation_Handler_Instances.Clear;
          Idle_Notification_Instances.Clear;
+         Live_Control_Instances.Clear;
          while not Active_Module_Instances.Is_Empty loop
             begin
                declare
@@ -1719,6 +1788,15 @@ package body Prunt.Controller is
 
          procedure Process_Gcode_Line (Line : Virtual_String; Planner : Planner_Wrapper);
 
+         function Active_Instance (Tag : Ada.Tags.Tag) return My_Modules.Module_Instance_Shared_Pointers.Ref;
+         --  Return the active module instance with Tag, or raise Gcode_Bad_Inputs_Error if there is none.
+
+         procedure Run_Machine_Control
+           (Request : Machine_Control.Request; Beside_File : Boolean; Planner : Planner_Wrapper);
+         --  Run a queued machine control request, a Machine_Control.Idle_Request_Kind, on the module that does it, as
+         --  Process_Gcode_Line runs a line on the module that handles it. Beside_File is True when a file was queued
+         --  after the request, which then fails.
+
          procedure Process_Next_Gcode_Item (Stopped : out Boolean);
 
          procedure Dispatch_Gcode_Command (Args : in out Gcode_Arguments.Arguments; Planner : Planner_Wrapper) is
@@ -1748,6 +1826,63 @@ package body Prunt.Controller is
 
             Gcode_Arguments.Validate_All_Consumed (Args);
          end Process_Gcode_Line;
+
+         function Active_Instance (Tag : Ada.Tags.Tag) return My_Modules.Module_Instance_Shared_Pointers.Ref is
+            use type Ada.Tags.Tag;
+         begin
+            for Instance of Active_Module_Instances loop
+               if Instance.Get.Element'Tag = Tag then
+                  return Instance;
+               end if;
+            end loop;
+
+            raise Gcode_Bad_Inputs_Error with "No active module can handle the requested machine control.";
+         end Active_Instance;
+
+         procedure Run_Machine_Control
+           (Request : Machine_Control.Request; Beside_File : Boolean; Planner : Planner_Wrapper)
+         is
+            use all type Machine_Control.Request_Kind;
+
+            package Motion renames My_Default_Modules_Children.Motion;
+            package Homing renames My_Default_Modules_Children.Homing;
+            package Motor_Drivers renames My_Default_Modules_Children.Motor_Drivers;
+         begin
+            --  The request was accepted while the machine was idle, but a file was queued before the request could
+            --  start. Moving or switching motors now would happen as the file starts, which the user can not have
+            --  meant, and Submit_Machine_Control would have refused the request had it come a moment later.
+            if Beside_File then
+               raise Gcode_Bad_Inputs_Error
+                 with "A file was started before this request could run, so it did not run.";
+            end if;
+
+            case Request.Kind is
+               when Jog_Request                 =>
+                  Motion.Jog
+                    (Self_Ref => Active_Instance (Motion.Module_Instance'Tag),
+                     Planner  => Planner,
+                     Axis     => Request.Axis,
+                     Distance => Request.Distance,
+                     Feedrate => Request.Feedrate);
+
+               when Home_Request                =>
+                  Homing.Home_Axes
+                    (Self_Ref => Active_Instance (Homing.Module_Instance'Tag),
+                     Planner  => Planner,
+                     X        => Request.Axes (X_Axis),
+                     Y        => Request.Axes (Y_Axis),
+                     Z        => Request.Axes (Z_Axis));
+
+               when Motors_Off_Request          =>
+                  Motor_Drivers.Disable_All_Motors (Active_Instance (Motor_Drivers.Module_Instance'Tag), Planner);
+
+               when Motors_On_Request           =>
+                  Motor_Drivers.Enable_All_Motors (Active_Instance (Motor_Drivers.Module_Instance'Tag), Planner);
+
+               when Machine_Control.Live_Request_Kind =>
+                  raise Program_Error with "Live machine control requests are never queued.";
+            end case;
+         end Run_Machine_Control;
 
          procedure Process_Next_Gcode_Item (Stopped : out Boolean) is
             use type Gcode_Queues.Queue_Item_Kind;
@@ -1780,10 +1915,13 @@ package body Prunt.Controller is
                  (case Queue_Source.Kind is
                     when Gcode_Queues.Command_Item =>
                       (Kind => Interactive_Source, Command_ID => Queue_Source.Command_ID),
+                    when Gcode_Queues.Control_Item =>
+                      (Kind => Interactive_Source, Command_ID => Queue_Source.Request_ID),
                     when Gcode_Queues.File_Item | Gcode_Queues.Estimate_Item =>
                       (Kind        => File_Source,
                        File_Name   => Queue_Source.File_Name,
-                       Line_Number => Queue_Source.Line_Number)));
+                       Line_Number => Queue_Source.Line_Number)),
+               Live_Scales  => Queue_Source.Kind /= Gcode_Queues.Control_Item);
 
             if Queue_Source.Kind = Gcode_Queues.File_Item and then Queue_Source.Line_Number <= 1 then
                --  No line of the file has been dispatched yet, so the modules hold the state its first line sees. A
@@ -1817,10 +1955,16 @@ package body Prunt.Controller is
                      return;
                   end if;
 
-                  Process_Gcode_Line (Line, Active_Planner);
+                  if Queue_Source.Kind = Gcode_Queues.Control_Item then
+                     Run_Machine_Control (Queue_Source.Request, Queue_Source.Beside_File, Active_Planner);
+                  else
+                     Process_Gcode_Line (Line, Active_Planner);
+                  end if;
 
                   if End_Of_Item then
-                     if Queue_Source.Kind = Gcode_Queues.Command_Item then
+                     --  A control request beside a file has failed above, so every request that gets here ends as a
+                     --  command does.
+                     if Queue_Source.Kind in Gcode_Queues.Command_Item | Gcode_Queues.Control_Item then
                         Flush_Final_Interactive_Command (Active_Planner);
                      else
                         Active_Planner.Flush;
@@ -1847,10 +1991,10 @@ package body Prunt.Controller is
                           Conversions.To_Virtual_String (Ada.Exceptions.Exception_Message (E));
                         Changed : Boolean;
                      begin
-                        if Queue_Source.Kind = Gcode_Queues.Command_Item then
-                           Gcode_Command_Lifecycle.Mark_Terminal (Queue_Source.Command_ID, Changed);
+                        if Active_Planner.Source.Kind = Interactive_Source then
+                           Gcode_Command_Lifecycle.Mark_Terminal (Active_Planner.Source.Command_ID, Changed);
                            if Changed then
-                              Publish_Gcode_Command_Update (Queue_Source.Command_ID, Failed, Message);
+                              Publish_Gcode_Command_Update (Active_Planner.Source.Command_ID, Failed, Message);
                            end if;
                         else
                            My_Logger.Log
@@ -2586,6 +2730,147 @@ package body Prunt.Controller is
       end;
    end Submit_Gcode_Command;
 
+   procedure Submit_Machine_Control
+     (Request    : Machine_Control.Request;
+      Result     : out Machine_Control.Submission_Result;
+      Command_ID : out Gcode_Command_ID;
+      Message    : out Virtual_String)
+   is
+      use type Machine_Control.Submission_Result;
+
+      procedure Apply_Live_Request;
+      --  Apply Request, a Machine_Control.Live_Request_Kind, and set Result and Message.
+
+      procedure Reject (Reason : String);
+      --  Refuse Request for Reason.
+
+      procedure Reject (Reason : String) is
+      begin
+         Result := Machine_Control.Rejected;
+         Message := +Reason;
+      end Reject;
+
+      procedure Apply_Live_Request is
+         use all type Machine_Control.Request_Kind;
+         use type Ada.Tags.Tag;
+
+         package Heaters renames My_Default_Modules_Children.Heaters;
+      begin
+         case Request.Kind is
+            when Heater_Target_Request  =>
+               declare
+                  Instances : Module_Instance_Vectors.Vector;
+               begin
+                  Live_Control_Instances.Snapshot (Instances);
+                  for Instance of Instances loop
+                     if Instance.Get.Element'Tag = Heaters.Module_Instance'Tag then
+                        Heaters.Set_Live_Heater_Target
+                          (Self_Ref => Instance, Heater => Heater_Name'Val (Request.Heater), Target => Request.Target);
+                        Result := Machine_Control.Applied;
+                        return;
+                     end if;
+                  end loop;
+                  --  The controller is not running, so there is no heater to set.
+               exception
+                  when E : Gcode_Bad_Inputs_Error =>
+                     Reject (Ada.Exceptions.Exception_Message (E));
+                  when Hardware_Communication_Error =>
+                     --  The hardware has been stopped, such as by an emergency stop, and has reported the error.
+                     null;
+               end;
+
+            when Feedrate_Scale_Request =>
+               --  Written as negated comparisons so that NaN is refused.
+               if not (Request.Scale > 0.0 and then Request.Scale <= Machine_Control.Maximum_Live_Feedrate_Scale) then
+                  Reject ("The live feedrate scale must be above 0 % and at most 100 %.");
+               else
+                  My_Step_Generator.Set_Live_Feedrate_Scale (Request.Scale);
+                  Result := Machine_Control.Applied;
+               end if;
+
+            when Flow_Scale_Request     =>
+               --  The extruder is only planned with room for flow up to the configured maximum.
+               if not (Request.Scale > 0.0 and then Request.Scale <= Maximum_Live_Flow_Scale_Value) then
+                  Reject
+                    ("The live flow scale must be above 0 % and at most"
+                     & Integer'Image (Integer (Maximum_Live_Flow_Scale_Value * 100.0))
+                     & " %, the Kinematics module's Maximum live flow scale.");
+               else
+                  My_Step_Generator.Set_Live_Flow_Scale (Request.Scale);
+                  Result := Machine_Control.Applied;
+               end if;
+
+            when Machine_Control.Idle_Request_Kind =>
+               raise Program_Error with "Only live requests are applied directly.";
+         end case;
+      end Apply_Live_Request;
+   begin
+      Command_ID := 0;
+      Message := "";
+      Result := Machine_Control.Unavailable;
+      --  Until the modules have started and the G-code processor runs, a queued request would wait for startup, or
+      --  for good if startup fails, and a heater target could be undone by the Heaters module starting.
+      if not Ready_For_Gcode then
+         return;
+      end if;
+
+      if Request.Kind in Machine_Control.Live_Request_Kind then
+         Apply_Live_Request;
+         return;
+      end if;
+
+      --  The queue only knows about a file until its last line has been read, but its moves may run for long after
+      --  that. Refuse to move or switch motors until they have, as the status page does.
+      if not Get_Current_File_Name.Is_Empty then
+         Result := Machine_Control.Gcode_Busy;
+         return;
+      end if;
+
+      --  A request that waited for earlier G-code, such as a heater wait, or for a resume, could run long after the
+      --  user asked for it, so only accept one while nothing else is queued or running and the machine is not paused.
+      --  The commands that the hardware has not executed yet include those that a rejected command queued, which no
+      --  command ID covers. An idle step generator only reaches its pause point some time after a pause is requested,
+      --  and would then hold a request accepted meanwhile until the resume, so a requested pause counts too.
+      if My_Step_Generator.Is_Pause_Requested
+        or else My_Step_Generator.Is_Paused
+        or else not Last_Command_Executed.Is_Idle
+      then
+         Result := Machine_Control.Machine_Busy;
+         return;
+      end if;
+
+      select
+         Gcode_Cancellation_Barrier.Start_Submission;
+      else
+         return;
+      end select;
+
+      begin
+         --  Only while no other command or request is active, which a command submitted at the same moment either
+         --  sees or waits behind.
+         Gcode_Command_Lifecycle.Prepare_Idle_Submission (Command_ID);
+
+         if Command_ID = 0 then
+            Result := Machine_Control.Machine_Busy;
+         else
+            My_Gcode_Queue.Try_Set_Control (Request, Command_ID, Result);
+         end if;
+         if Result /= Machine_Control.Accepted then
+            Gcode_Command_Lifecycle.Reject_Submission (Command_ID);
+            Command_ID := 0;
+         end if;
+         Gcode_Cancellation_Barrier.Finish_Submission;
+      exception
+         when others =>
+            if Command_ID /= 0 then
+               Gcode_Command_Lifecycle.Reject_Submission (Command_ID);
+               Command_ID := 0;
+            end if;
+            Gcode_Cancellation_Barrier.Finish_Submission;
+            raise;
+      end;
+   end Submit_Machine_Control;
+
    procedure Submit_Print_Time_Estimate (Path : Virtual_String; Succeeded : out Boolean) is
       Running_Name : Virtual_String;
       Running_Line : File_Line_Count;
@@ -2835,7 +3120,10 @@ package body Prunt.Controller is
       use type Ada.Tags.Tag;
 
       Pause_Planner : constant Planner_Wrapper :=
-        (Startup_Mode => False, Target => Pause_Planner_Target, Source => (Kind => Internal_Source));
+        (Startup_Mode => False,
+         Target       => Pause_Planner_Target,
+         Source       => (Kind => Internal_Source),
+         Live_Scales  => False);
       Context       : constant Pause_Context_Data :=
         (Pause_Position     => Pause_Position,
          Last_Command_Index => Last_Command_Index,
@@ -2879,7 +3167,10 @@ package body Prunt.Controller is
 
    procedure Handle_Resume (Pause_Position : Position; Last_Command_Index : Command_Index) is
       Pause_Planner : constant Planner_Wrapper :=
-        (Startup_Mode => False, Target => Pause_Planner_Target, Source => (Kind => Internal_Source));
+        (Startup_Mode => False,
+         Target       => Pause_Planner_Target,
+         Source       => (Kind => Internal_Source),
+         Live_Scales  => False);
       Context       : constant Pause_Context_Data :=
         (Pause_Position     => Pause_Position,
          Last_Command_Index => Last_Command_Index,
@@ -3362,6 +3653,21 @@ package body Prunt.Controller is
    begin
       return My_Step_Generator.Is_Paused;
    end Stepgen_Paused;
+
+   function Live_Feedrate_Scale return Dimensionless is
+   begin
+      return My_Step_Generator.Live_Feedrate_Scale;
+   end Live_Feedrate_Scale;
+
+   function Live_Flow_Scale return Dimensionless is
+   begin
+      return My_Step_Generator.Live_Flow_Scale;
+   end Live_Flow_Scale;
+
+   function Maximum_Live_Flow_Scale return Dimensionless is
+   begin
+      return Maximum_Live_Flow_Scale_Value;
+   end Maximum_Live_Flow_Scale;
 
 begin
    Ada.Task_Termination.Set_Dependents_Fallback_Handler (Exception_Occurrence_Holder.all.Set_Fatal'Access);

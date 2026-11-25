@@ -1227,7 +1227,10 @@ package body Estimates is
    procedure Run_Pass (Item : in out Request; Refinement : Boolean) is
       Reader         : Gcode_Queues.Line_Reader renames Item.Reader;
       Planner        : Planner_Wrapper :=
-        (Startup_Mode => False, Target => Estimate_Planner_Target, Source => (Kind => Internal_Source));
+        (Startup_Mode => False,
+         Target       => Estimate_Planner_Target,
+         Source       => (Kind => Internal_Source),
+         Live_Scales  => True);
       Instances      : Module_Instance_Maps.Map;
       Planner_Set_Up : Boolean := False;
       Pass_Started   : Boolean := False;
@@ -1289,7 +1292,9 @@ package body Estimates is
       Estimate_Planner_State.Set_Last_Position (Item.Start);
       Estimate_Planner_State.Set_Last_Kinematic_Parameters (Item.Params);
       Estimate_Planner_State.Set_Homed_Axes (Item.Homed);
-      My_Estimating_Motion_Planner.Runner.Setup (Item.Params, Item.Motor_Map, Item.Start);
+      --  Plan with the primary planner's room for the live flow scale, as the primary planner does.
+      My_Estimating_Motion_Planner.Runner.Setup
+        (With_Flow_Headroom (Item.Params), With_Flow_Headroom (Item.Motor_Map), Item.Start);
       Planner_Set_Up := True;
       Requests.Set_Planner_Active (True);
       if Motion_Planner.Motion_Limits_Are_Valid (Item.Move_Limits) then

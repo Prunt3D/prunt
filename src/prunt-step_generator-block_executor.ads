@@ -47,6 +47,11 @@ private generic
    --  block.
 
    with
+     function Uses_Live_Scales_Callback (Resetting_Data : Active_Planner.Flush_Resetting_Data_Type) return Boolean;
+   --  Return whether the live feedrate and flow scales apply to the run that starts with this block. Homing moves are
+   --  never scaled.
+
+   with
      procedure Start_Corner_Callback
        (Last_Command_Index : Command_Index; Data : Active_Planner.Corner_Extra_Data_Type);
    --  Handles corner extra data using the command index current after that corner's final stepgen command is queued.
@@ -96,7 +101,32 @@ private
    type Pause_Slew_Index is new Integer range 0 .. Integer (3.0 * s / Interpolation_Time);
    --  Index into the pause slew curve. The first index uses the normal interpolation period and the last is stopped.
 
+   function Pause_Slew_Fraction (Value : Pause_Slew_Index) return Dimensionless;
+   --  Return the fraction of the full speed that the smooth pause slew curve keeps at Value: a smooth step from 1.0 at
+   --  the first index to 0.0 at the last, whose slope is zero at both ends.
+
    function Pause_Slew_Interpolation_Time (Value : Pause_Slew_Index) return Time;
    --  Return the interpolation period selected by Value on the smooth pause or resume slew curve.
+
+   type Live_Scale_Slew is record
+      Value  : Dimensionless := 1.0;
+      --  The scale in use for the current command.
+      From   : Dimensionless := 1.0;
+      To     : Dimensionless := 1.0;
+      Cursor : Pause_Slew_Index := Pause_Slew_Index'Last;
+      --  How far the slew from From to To has gone along the pause slew curve. At the last index there is no slew.
+   end record;
+   --  A live scale, see Set_Live_Feedrate_Scale, moving smoothly to the latest value set.
+
+   function Start_Live_Scale_Slew (Scale : Dimensionless) return Live_Scale_Slew
+   is ((Value => Scale, From => Scale, To => Scale, Cursor => Pause_Slew_Index'Last));
+   --  Return a slew that is at Scale and not moving.
+
+   procedure Advance_Live_Scale_Slew (Slew : in out Live_Scale_Slew; Requested : Dimensionless);
+   --  Move Slew on by one command. Outside a slew, a Requested that differs from the value in use starts a slew to
+   --  it. A slew follows the pause slew curve from From to To over as many commands as a full pause slew,
+   --  Pause_Slew_Index'Last, whatever the size of the change, so no change is harsher than pausing from full speed.
+   --  A slew always runs to its end; Requested is only looked at again once it has, and the latest value set then
+   --  starts the next slew, so values set in between are skipped.
 
 end Prunt.Step_Generator.Block_Executor;

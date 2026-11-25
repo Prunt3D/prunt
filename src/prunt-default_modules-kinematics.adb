@@ -578,7 +578,7 @@ package body Prunt.Default_Modules.Kinematics is
       return Motion_Planner_Configuration
    is
       Result : Motion_Planner_Configuration :=
-        (Parameters =>
+        (Parameters              =>
            Motion_Planner.Kinematic_Parameters'
              (Bounds                      => Planner_Workspace_Bounds (Config.Kinematics.Workspace_Bounds),
               Ignore_E_In_XYZE            => Config.Kinematics.Ignore_E_In_XYZE,
@@ -601,7 +601,8 @@ package body Prunt.Default_Modules.Kinematics is
                  XYZ_Resolution          => Config.Kinematics.Extrusion_Normalization.XYZ_Resolution),
               Axial_Shapers               => <>,
               Continuous_Timing           => <>),
-         Transform  => (Kind => Linear_Transform, others => <>));
+         Transform               => (Kind => Linear_Transform, others => <>),
+         Maximum_Live_Flow_Scale => Config.Kinematics.Maximum_Live_Flow_Scale);
    begin
       Result.Parameters := Bounded_Limits (Result.Parameters);
 

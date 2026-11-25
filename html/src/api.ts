@@ -117,53 +117,75 @@ export async function runCommand(command: string): Promise<GcodeCommandSubmissio
     return { ID: result.ID };
 }
 
-// Machine control from the status page. These paths are stubs on the server for now: it replies 501 Not Implemented
-// to everything under control/. Bodies are JSON in the units of the status values (mm, mm/s, °C, and scale factors
-// where 1 is 100 %), and axes and heaters are named by their status keys, such as X_AXIS.
+// Machine control from the status page. Bodies are JSON in the units of the status values (mm, mm/s, °C, and scale
+// factors where 1 is 100 %), and axes and heaters are named by their status keys, such as X_AXIS. There are two sorts
+// of request.
+//
+// Jogging, homing and switching the motors off or on are only accepted while the machine is fully idle: no file is
+// queued or running, nothing else is queued or running, and the machine is not paused, so such a request never waits
+// behind earlier G-code, such as a heater wait, and runs long after it was sent. One runs as an interactive command
+// does: the reply carries its command ID, and the 'gcodeCommand' updates for that ID say how it ends (see
+// waitForCommandEnd in ws.ts).
+//
+// A heater target and the live feedrate and flow scales take effect at once, at any time, without being queued, and
+// the reply says so. The live scales act on motion as the machine executes it, on top of M220 and M221, and slew to a
+// new value along the curve a pause slows down along, over the 3 s of a full pause whatever the size of the change.
+// A change sent during a slew takes effect when that slew ends, and only the latest value sent counts. The live
+// feedrate scale is at most 1 (100 %), as speeding up executed motion would exceed its planned acceleration. The live
+// flow scale is at most the Kinematics module's Maximum live flow scale (from 1 to 2, reported as Live overrides /
+// Maximum flow scale), as the extruder is planned with that much room.
 
-export class ControlNotImplementedError extends Error { }
-
-async function postControl(path: string, body: object): Promise<void> {
+/** The command ID of a queued request, or null for one that has already taken effect. */
+async function postControl(path: string, body: object): Promise<string | null> {
     const res = await fetch(`${API_BASE}/control/${path}`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body)
     });
-    if (res.status === 501 || res.status === 404) {
-        throw new ControlNotImplementedError(await res.text());
-    }
     if (!res.ok) {
         throw new Error((await res.text()) || `Control request failed (${res.status}).`);
     }
+
+    const result = await res.json() as Partial<GcodeCommandSubmission> & { Applied?: boolean };
+    if (result.Applied === true) return null;
+    if (typeof result.ID !== 'string' || result.ID.length === 0) {
+        throw new Error("Control response did not include an ID");
+    }
+    return result.ID;
 }
 
 /** Move one axis by Distance mm from where it is, at Feedrate mm/s, without changing the G-code modal state. */
-export function jogAxis(axis: string, distance: number, feedrate: number): Promise<void> {
+export function jogAxis(axis: string, distance: number, feedrate: number): Promise<string | null> {
     return postControl("jog", { Axis: axis, Distance: distance, Feedrate: feedrate });
 }
 
-/** Home the given axes, or every axis when the list is empty, as G28 does. */
-export function homeAxes(axes: string[]): Promise<void> {
+/** Home the given axes, or every homing axis when the list is empty. */
+export function homeAxes(axes: string[]): Promise<string | null> {
     return postControl("home", { Axes: axes });
 }
 
-/** Disable every motor, as M84 does. */
-export function disableMotors(): Promise<void> {
+/** Disable every configured motor, which leaves the axes they affect unhomed. */
+export function disableMotors(): Promise<string | null> {
     return postControl("motors-off", {});
 }
 
-/** Set a heater's target temperature by its configured name. A target of 0 turns the heater off. */
-export function setHeaterTarget(heater: string, target: number): Promise<void> {
+/** Enable every configured motor. */
+export function enableMotors(): Promise<string | null> {
+    return postControl("motors-on", {});
+}
+
+/** Set a heater's target temperature by its configured name, at once. A target of 0 turns the heater off. */
+export function setHeaterTarget(heater: string, target: number): Promise<string | null> {
     return postControl("heater-target", { Heater: heater, Target: target });
 }
 
-/** Set the feedrate override, as M220 does. */
-export function setFeedrateScale(scale: number): Promise<void> {
+/** Set the live feedrate scale, at most 1. */
+export function setFeedrateScale(scale: number): Promise<string | null> {
     return postControl("feedrate-scale", { Scale: scale });
 }
 
-/** Set the flow override, as M221 does. */
-export function setFlowScale(scale: number): Promise<void> {
+/** Set the live flow scale, at most the configured Maximum live flow scale. */
+export function setFlowScale(scale: number): Promise<string | null> {
     return postControl("flow-scale", { Scale: scale });
 }
 

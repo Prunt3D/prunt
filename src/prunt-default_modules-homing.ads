@@ -129,6 +129,13 @@ package Prunt.Default_Modules.Homing is
       Command_Identifier : Gcode_Command_Identifier);
    --  Dispatch a G-code command.
 
+   procedure Home_Axes
+     (Self_Ref : My_Modules.Module_Instance_Shared_Pointers.Ref;
+      Planner  : Planner_Interface'Class;
+      X, Y, Z  : Boolean);
+   --  Home the selected axes, or every homing axis when none is selected, as G28 does with the same axes. Self_Ref
+   --  must designate a Module_Instance of this package.
+
 private
 
    function First_StallGuard_Motor return Motor_Name;

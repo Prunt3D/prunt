@@ -1,0 +1,49 @@
+{
+  "description": "Home, jog, and switch motors off and on through machine control requests. Each is only accepted once the machine is idle, so each waits for the one before it. A jog moves from where the machine is, leaves absolute positioning in place, and moves E by its distance. A jog is refused while the moves of a file run, even once the whole file has been read.",
+  "config": {},
+  "actions": [
+    { "kind": "submit_control", "action": "home", "body": { "Axes": [] } },
+    { "kind": "submit_gcode", "command": "G90" },
+    { "kind": "submit_gcode", "command": "M82" },
+    { "kind": "submit_gcode", "command": "G0 X10 Y10 F1200" },
+    { "kind": "submit_control", "action": "jog", "body": { "Axis": "X_AXIS", "Distance": 5, "Feedrate": 20 } },
+    { "kind": "submit_control", "action": "jog", "body": { "Axis": "Y_AXIS", "Distance": -2.5, "Feedrate": 20 } },
+    { "kind": "submit_control", "action": "jog", "body": { "Axis": "E_AXIS", "Distance": 2, "Feedrate": 5 } },
+    { "kind": "wait_idle", "timeout_s": 20.0 },
+    { "kind": "submit_control", "action": "jog", "body": { "Axis": "X_AXIS", "Distance": -500, "Feedrate": 20 } },
+    { "kind": "submit_gcode", "command": "G0 X20 Z5 E4 F1200" },
+    { "kind": "wait_idle", "timeout_s": 20.0 },
+    { "kind": "submit_gcode_file", "commands": ["G1 X30 F600"] },
+    { "kind": "real_time_delay", "duration_s": 0.5 },
+    {
+      "kind": "submit_control",
+      "action": "jog",
+      "body": { "Axis": "Y_AXIS", "Distance": 1, "Feedrate": 20 },
+      "expect_result": "gcode_busy"
+    },
+    { "kind": "wait_idle", "timeout_s": 20.0 },
+    { "kind": "submit_control", "action": "motors-off" },
+    { "kind": "wait_idle", "timeout_s": 5.0 },
+    { "kind": "submit_control", "action": "motors-on" },
+    { "kind": "wait_idle", "timeout_s": 5.0 }
+  ],
+  "expect": {
+    "final_position": { "X": 30.0, "Y": 7.5, "Z": 5.0, "E": 4.0 },
+    "position_tolerance": 0.05,
+    "sample_position_reaches": { "X": 15.0, "E": 2.0 },
+    "events": [
+      { "kind": "motor", "label": "disable", "target": "X_MOTOR", "min_count": 1 },
+      { "kind": "motor", "label": "disable", "target": "Y_MOTOR", "min_count": 1 },
+      { "kind": "motor", "label": "disable", "target": "Z_MOTOR", "min_count": 1 },
+      { "kind": "motor", "label": "disable", "target": "E_MOTOR", "min_count": 1 }
+    ],
+    "event_order": [
+      { "kind": "control", "label": "submit_control", "target": "home", "value": "{\"Axes\":[]}" },
+      { "kind": "gcode", "label": "submit_gcode", "value": "G0 X20 Z5 E4 F1200" },
+      { "kind": "control", "label": "submit_control", "target": "motors-off" },
+      { "kind": "motor", "label": "disable", "target": "X_MOTOR" },
+      { "kind": "control", "label": "submit_control", "target": "motors-on" },
+      { "kind": "motor", "label": "enable", "target": "X_MOTOR" }
+    ]
+  }
+}

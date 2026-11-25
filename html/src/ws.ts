@@ -117,3 +117,52 @@ export class PruntWebSocket {
 }
 
 export const wsClient = new PruntWebSocket();
+
+function isCommandEnd(update: GcodeCommandUpdate): boolean {
+    return Boolean(update)
+        && typeof update.ID === 'string'
+        && (update.Kind === 'Completed' || update.Kind === 'Cancelled' || update.Kind === 'Failed');
+}
+
+// The final update of recently ended commands that nothing was waiting for yet. A command can end before the reply
+// that carries its ID arrives.
+const endedCommands = new Map<string, GcodeCommandUpdate>();
+const ENDED_COMMANDS_KEPT = 64;
+const commandWaiters = new Map<string, (update: GcodeCommandUpdate | null) => void>();
+
+wsClient.on('gcodeCommand', (update: GcodeCommandUpdate) => {
+    if (!isCommandEnd(update)) return;
+    const waiter = commandWaiters.get(update.ID);
+    if (waiter) {
+        commandWaiters.delete(update.ID);
+        waiter(update);
+        return;
+    }
+    endedCommands.set(update.ID, update);
+    if (endedCommands.size > ENDED_COMMANDS_KEPT) {
+        const oldest = endedCommands.keys().next().value;
+        if (oldest !== undefined) endedCommands.delete(oldest);
+    }
+});
+
+// Updates sent while the socket is closed are lost, so nobody can say how a command that was waited for ended.
+wsClient.on('disconnected', () => {
+    const waiters = [...commandWaiters.values()];
+    commandWaiters.clear();
+    endedCommands.clear();
+    waiters.forEach(waiter => waiter(null));
+});
+
+/** Wait for the final update, Completed, Cancelled or Failed, of the command with this ID. Resolves to null if the
+ *  connection drops first, as the update may then never arrive. */
+export function waitForCommandEnd(id: string): Promise<GcodeCommandUpdate | null> {
+    const ended = endedCommands.get(id);
+    if (ended) {
+        endedCommands.delete(id);
+        return Promise.resolve(ended);
+    }
+    return new Promise(resolve => {
+        commandWaiters.get(id)?.(null);
+        commandWaiters.set(id, resolve);
+    });
+}
