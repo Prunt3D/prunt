@@ -1,0 +1,86 @@
+{
+  "description": "Press the emergency stop while a delta homing move waits for a switch that never triggers. A pause or cancel waits for the homing move to finish, but the emergency stop stops the hardware, so the run ends at once and releases the modules. Prunt stays stopped with the emergency stop as its error until a reload, after which it homes and moves again. The harness reports tower carriage heights: at the centre each is Z + sqrt(250^2 - 100^2) for the default arm length and delta radius.",
+  "config": {
+    "Input Switches": {
+      "Switches": {
+        "DUMMY_INPUT_SWITCH": { "Enabled": true }
+      }
+    },
+    "Kinematics": {
+      "Kinematics": {
+        "Workspace_Bounds": {
+          "Lower_Z": -10.0,
+          "Kind": {
+            "Selected": "Circular",
+            "Children": {
+              "Circular": { "Radius": 50.0 }
+            }
+          }
+        },
+        "Kinematics_Kind": {
+          "Kind": {
+            "Selected": "Linear_Delta",
+            "Children": {
+              "Linear_Delta": {
+                "Linear_Delta": {
+                  "Motors": {
+                    "X_MOTOR": "TOWER_A",
+                    "Y_MOTOR": "TOWER_A",
+                    "Z_MOTOR": "TOWER_B",
+                    "E_MOTOR": "TOWER_C"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "Homing": {
+      "Homing": {
+        "Linear_Delta_Homing": {
+          "Home_Z": 200.0,
+          "Move_To_After": 150.0,
+          "Tower_A": {
+            "Kind": {
+              "Selected": "Input_Switch",
+              "Children": { "Input_Switch": { "Switch": "DUMMY_INPUT_SWITCH" } }
+            }
+          },
+          "Tower_B": {
+            "Kind": {
+              "Selected": "Input_Switch",
+              "Children": { "Input_Switch": { "Switch": "DUMMY_INPUT_SWITCH" } }
+            }
+          },
+          "Tower_C": {
+            "Kind": {
+              "Selected": "Input_Switch",
+              "Children": { "Input_Switch": { "Switch": "DUMMY_INPUT_SWITCH" } }
+            }
+          }
+        }
+      }
+    }
+  },
+  "actions": [
+    { "kind": "hold_loop_moves" },
+    { "kind": "submit_gcode", "command": "G28" },
+    { "kind": "wait_for_event", "event": { "kind": "machine", "label": "loop_move_held" } },
+    { "kind": "wait_for_motion", "sample_count": 100 },
+    { "kind": "emergency_stop" },
+    { "kind": "wait_for_event", "event": { "kind": "machine", "label": "stop" } },
+    { "kind": "wait_for_event", "event": { "kind": "motor", "label": "disable", "target": "X_MOTOR" } },
+    { "kind": "check_last_error", "contains": "Emergency stop: the hardware stopped all motion" },
+    { "kind": "reload" },
+    { "kind": "submit_gcode", "command": "G28" },
+    { "kind": "submit_gcode", "command": "G1 Z100 F600" },
+    { "kind": "wait_idle", "timeout_s": 20.0 }
+  ],
+  "expect": {
+    "final_position": { "X": 329.128784747792, "Y": 329.128784747792, "Z": 329.128784747792, "E": 329.128784747792 },
+    "position_tolerance": 0.05,
+    "min_samples": 1,
+    "event_counts": { "gcode": 2, "reload": 1 }
+  }
+}

@@ -39,6 +39,7 @@
         <div class="modal-content">
             <div class="modal-header">
                 <h3 id="cancel-gcode-title" data-i18n="ui.global.cancelTitle">Cancel G-code?</h3>
+                <button type="button" class="btn btn-emergency-stop" data-i18n="ui.global.emergencyStop" title="Immediately stop all motors and heaters, even while homing. You will need to restart the server to resume." data-i18n-title="ui.global.emergencyStopHint">E-stop</button>
             </div>
             <div class="cancel-gcode-body">
                 <p id="cancel-gcode-message" data-i18n="ui.global.cancelMessage">The machine stops where it is, and the running file and every queued command are discarded. A cancelled file can not be resumed.</p>
@@ -54,6 +55,7 @@
         <div class="modal-content">
             <div class="modal-header">
                 <h3 id="config-changes-title">Configuration changed elsewhere</h3>
+                <button type="button" class="btn btn-emergency-stop" data-i18n="ui.global.emergencyStop" title="Immediately stop all motors and heaters, even while homing. You will need to restart the server to resume." data-i18n-title="ui.global.emergencyStopHint">E-stop</button>
             </div>
             <div id="config-changes-body" class="config-changes-body" tabindex="-1"></div>
             <div id="config-changes-update" class="config-changes-update" role="alert" hidden>
@@ -88,6 +90,7 @@
             </div>
         </div>
         <div class="global-controls">
+            <button id="btn-emergency-stop" class="btn btn-emergency-stop" data-i18n="ui.global.emergencyStop" title="Stop every motor and heater at once, even while homing. Restart the server to continue." data-i18n-title="ui.global.emergencyStopHint">E-stop</button>
             <button id="btn-pause" class="btn btn-warning" data-i18n="ui.global.pause">Pause</button>
             <button id="btn-resume" class="btn btn-success" data-i18n="ui.global.resume">Resume</button>
             <button id="btn-cancel" class="btn btn-danger" data-i18n="ui.global.cancel" title="Stop the machine and discard the running file and every queued command." data-i18n-title="ui.global.cancelHint">Cancel</button>

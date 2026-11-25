@@ -67,6 +67,10 @@ generic
    with procedure Pause_Stepgen;
    with procedure Resume_Stepgen;
    with procedure Cancel_Gcode (Succeeded : out Boolean);
+   with procedure Emergency_Stop (Accepted : out Boolean; Failure : out Virtual_String);
+   --  Stop the machine at once, also during homing, and return without waiting for the run to end. Accepted is False
+   --  only before the controller has started. Failure is empty when the hardware confirmed the stop, and otherwise
+   --  tells the user what was done instead.
    with procedure Reload_Server;
    with
      function Get_Extra_HTTP_Content (Name : Virtual_String) return access constant Ada.Streams.Stream_Element_Array;
@@ -259,6 +263,9 @@ private
       Upload_Finish             : Upload_Finish_ID := No_Upload_Finish;
       --  The received upload that Upload_Finisher is writing to storage and moving into place, which the reply to this
       --  request waits for, or No_Upload_Finish.
+      --  POST /cancel requests:
+      Cancellation_Queued       : Boolean := False;
+      --  Whether this request has handed its cancellation to Canceller, whose result the reply waits for.
       --  GET /uploads requests:
       Uploads_Directory_Content : aliased Directory_Content;
    end record;
@@ -426,6 +433,56 @@ private
    --  Do the work of Upload_Finisher for Job and return why it failed, or an empty string on success. Closes
    --  Job.Descriptor. On failure before the upload is moved into place its temporary file is deleted and the
    --  destination is left as it was. Never raises.
+
+   type Cancellation_Result is record
+      Succeeded : Boolean := False;
+      Error     : Ada.Strings.Unbounded.Unbounded_String;
+      --  The information of the exception that Cancel_Gcode raised, or empty when it returned.
+   end record;
+
+   type Cancellation_State is (No_Cancellation, Cancellation_Waiting, Cancellation_Running, Cancellation_Finished);
+
+   protected Cancellations is
+      --  The socket server's worker task hands each POST /cancel to Canceller here. Cancel_Gcode only returns once the
+      --  machine has stopped and the hardware has executed everything queued for it, which can take seconds, or longer
+      --  while a homing move waits for its switch, and on the worker every other request would wait for it, the
+      --  emergency stop's too. As for Upload_Finishes, the worker must never wait for Canceller: everything here
+      --  except Stop_Waiting returns at once, and Stop_Waiting only waits while Canceller is waking the client that
+      --  stops waiting.
+
+      procedure Submit (Client : Prunt_Client_Access; Queued : out Boolean);
+      --  Queue a call of Cancel_Gcode for Client, which is woken once the result can be taken. Queued is False, and
+      --  nothing is queued, while the call for another request has not finished or its result has not been taken.
+
+      entry Next;
+      --  Wait for a queued call and mark it as running.
+
+      procedure Complete (Result : Cancellation_Result; Wake : out Prunt_Client_Access);
+      --  Record the result of the running call and return the client to wake, or null when it has stopped waiting. A
+      --  returned client counts as being woken until End_Wake is called.
+
+      procedure End_Wake;
+      --  Record that Canceller is not waking any client.
+
+      procedure Take_Result (Client : Prunt_Client_Access; Done : out Boolean; Result : out Cancellation_Result);
+      --  Set Done when the call that Client queued has finished, and if so return its result and forget it.
+
+      entry Stop_Waiting (Client : Prunt_Client_Access);
+      --  Forget that Client waits for the call it queued, which still runs if it has not finished, and return once
+      --  Canceller is not waking Client. Client need not have queued anything.
+   private
+      entry Wait_For_Wake_End;
+
+      State     : Cancellation_State := No_Cancellation;
+      Waiter    : Prunt_Client_Access := null;
+      --  The client that the queued, running or finished call is for, or null once it has stopped waiting.
+      Result    : Cancellation_Result;
+      Waking    : Prunt_Client_Access := null;
+      Releasing : Prunt_Client_Access := null;
+   end Cancellations;
+
+   task Canceller;
+   --  Run each call of Cancel_Gcode queued in Cancellations, then wake the client waiting to reply.
 
    task Server;
 

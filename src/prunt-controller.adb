@@ -57,10 +57,16 @@ package body Prunt.Controller is
    end Request_Smart_Plug_Shutdown;
 
    procedure Cut_Smart_Plug_Power is
-      Accepted : Boolean;
+      Requested : Boolean;
+      pragma Unreferenced (Requested);
    begin
-      Smart_Plug_Control.Switch (False, Accepted);
-      if Accepted then
+      Cut_Smart_Plug_Power (Requested);
+   end Cut_Smart_Plug_Power;
+
+   procedure Cut_Smart_Plug_Power (Requested : out Boolean) is
+   begin
+      Smart_Plug_Control.Switch (False, Requested);
+      if Requested then
          My_Logger.Log ("Smart plug power off requested. Reload after powering on.");
       else
          My_Logger.Log ("Unable to switch off smart plug power: the plug is disabled or not ready.");
@@ -2051,7 +2057,7 @@ package body Prunt.Controller is
       Motion_Idle_Confirmed   : Boolean := True;
       --  True when the hardware is known to have executed every command up to Shutdown_Command_Index, so shutdown
       --  can fence module output changes with a further stationary command. Run starts with the hardware as
-      --  Reset_Hardware leaves it, so a run that never set up its pipeline has nothing for Soft_Halt to confirm.
+      --  Start_Hardware leaves it, so a run that never set up its pipeline has nothing for Soft_Halt to confirm.
       Shutdown_Command_Index  : Command_Index := 0;
       Runtime_Workers_Stopped : Boolean := True;
 
@@ -2075,9 +2081,17 @@ package body Prunt.Controller is
 
       type Run_End_Reason is (Reload_Requested, Power_Off_Requested, Error_Reported);
 
+      procedure Restart_Hardware;
+      --  Stop and start the hardware. An emergency stop from now on counts as stopping it again. Run starts the
+      --  hardware only through this. After an emergency stop during the restart, which Start_Hardware may have undone,
+      --  stop the hardware again and raise Hardware_Communication_Error, so it stays stopped until the next reload.
+      --  Only stop it, and raise, once a module worker has been abandoned.
+
       procedure Safe_Shutdown (Power_Off : Boolean; Reset_Succeeded : out Boolean; Reconnect : Boolean := False);
       --  Stop all remaining hardware users and settle disabled outputs. Then cut smart plug power if requested,
-      --  otherwise reset the board. Also cut smart plug power if shutdown fails.
+      --  otherwise reset the board. Also cut smart plug power if shutdown fails. After an emergency stop, only release
+      --  the modules and leave the hardware stopped until a reload resets it. If the board does not answer, report
+      --  that as a recoverable error and release the modules, so that Run waits for a reload to try again.
 
       procedure Wait_For_Reload_Or_Error (Reason : out Run_End_Reason; Already_Stopped : Boolean := False);
       --  Wait for a control request or error without performing teardown in an abortable region.
@@ -2234,6 +2248,13 @@ package body Prunt.Controller is
             Pause_Handler_Instances.Load (Handlers);
          end Load_Pause_Handlers;
       begin
+         if Emergency_Stop_In_Effect then
+            --  The restart that led here may have erased the emergency stop's error, or left the hardware stopped.
+            Report_Emergency_Stop ("Emergency stop requested while Prunt was starting.");
+            Started := False;
+            return;
+         end if;
+
          if My_Default_Modules.Worker_Was_Abandoned then
             --  The abandoned worker may still return from its hardware call and carry on with the released module's
             --  settings, so no new module may use the hardware alongside it.
@@ -2712,7 +2733,45 @@ package body Prunt.Controller is
          end loop;
       end Process_Gcode_Queue;
 
+      procedure Restart_Hardware is
+      begin
+         if My_Default_Modules.Worker_Was_Abandoned then
+            --  The abandoned worker may still be in a hardware call, which Start_Hardware must not run alongside. Stop
+            --  may, and keeps the outputs off should the worker carry on.
+            begin
+               Stop_Hardware;
+            exception
+               when Hardware_Communication_Error =>
+                  null;
+            end;
+            raise Hardware_Communication_Error
+              with "A background task of a released module did not stop and may still be using the hardware. Restart "
+              & "Prunt to start again.";
+         end if;
+
+         Stopped_Since_Hardware_Restart := False;
+         Stop_Hardware;
+         Start_Hardware;
+         if Stopped_Since_Hardware_Restart then
+            Stop_Hardware;
+            raise Hardware_Communication_Error with "Emergency stop requested while the hardware was restarting.";
+         end if;
+      end Restart_Hardware;
+
       procedure Safe_Shutdown (Power_Off : Boolean; Reset_Succeeded : out Boolean; Reconnect : Boolean := False) is
+         procedure Release_Modules_After_Hardware_Stop;
+         --  The emergency stop has stopped the hardware, which runs no commands until it is reset, so no stationary
+         --  command can fence the module shutdown. The hardware has already turned off its motors and heaters, so
+         --  release the modules and leave it stopped until a reload resets it. Still cut power if requested.
+
+         procedure Release_Modules_After_Hardware_Stop is
+         begin
+            Motion_Idle_Confirmed := False;
+            if Power_Off then
+               Cut_Smart_Plug_Power;
+            end if;
+            Clear_Active_Modules;
+         end Release_Modules_After_Hardware_Stop;
       begin
          Reset_Succeeded := False;
          Reset_Runtime_State;
@@ -2724,8 +2783,11 @@ package body Prunt.Controller is
 
          if Reconnect then
             --  A later explicit reload has no live modules; reconnect and confirm the board's state.
-            Reset_Hardware;
+            Restart_Hardware;
             Shutdown_Command_Index := 0;
+         elsif Stopped_Since_Hardware_Restart then
+            Release_Modules_After_Hardware_Stop;
+            return;
          elsif not Motion_Idle_Confirmed then
             --  Soft_Halt could not confirm physical idle, for example after a board link failure or the death of the
             --  step generator worker, so a stationary command might never complete. Keep the error that ended the
@@ -2754,12 +2816,29 @@ package body Prunt.Controller is
             --  Reset may reconnect and configure the board. Keep outputs disabled until power is removed; a later
             --  explicit reload will reset the board, including when the plug is unavailable.
             Cut_Smart_Plug_Power;
+         elsif Stopped_Since_Hardware_Restart then
+            --  An emergency stop since the idle wait has stopped the hardware, which stays stopped until a reload
+            --  requested after the stop restarts it.
+            Release_Modules_After_Hardware_Stop;
          else
-            Reset_Hardware;
+            Restart_Hardware;
             Shutdown_Command_Index := 0;
             Reset_Succeeded := True;
          end if;
       exception
+         when E : Hardware_Communication_Error =>
+            Reset_Succeeded := False;
+            if Emergency_Stop_In_Effect then
+               --  An emergency stop during the shutdown or its restart may have stopped the hardware.
+               Release_Modules_After_Hardware_Stop;
+            else
+               --  The board did not answer, for example while its link is down, so treat this as a shutdown that
+               --  could not confirm idle. Run then waits for a reload, which tries to reset the board again.
+               Report_External_Error (E, Is_Fatal => False);
+               Motion_Idle_Confirmed := False;
+               Cut_Smart_Plug_Power;
+               Clear_Active_Modules;
+            end if;
          when others =>
             Cut_Smart_Plug_Power;
             raise;
@@ -3691,8 +3770,6 @@ package body Prunt.Controller is
          delay 0.1;
       end loop;
 
-      --  TODO: We need to stop the user from being able to unpause the step generator while we're trying to cancel.
-
       begin
          Gcode_Cancellation_Barrier.Wait_Until_Not_Submitting;
          My_Gcode_Queue.Cancel_All;
@@ -3771,6 +3848,65 @@ package body Prunt.Controller is
       end;
    end Cancel_Gcode;
 
+   procedure Emergency_Stop (Accepted : out Boolean; Failure : out Virtual_String) is
+      Power_Cut_Requested : Boolean;
+   begin
+      Failure := "";
+
+      --  Before Run the hardware may still be connecting or updating its firmware, and nothing can be moving.
+      Accepted := Reload_Signal.Startup_Is_Done;
+      if not Accepted then
+         return;
+      end if;
+
+      Stopped_Since_Reload_Request := True;
+      Stopped_Since_Hardware_Restart := True;
+      begin
+         Stop_Hardware;
+         Report_Emergency_Stop
+           ("Emergency stop: the hardware stopped all motion and turned off its motors and heaters.");
+      exception
+         when E : others =>
+            Cut_Smart_Plug_Power (Power_Cut_Requested);
+            declare
+               --  The plug only takes the request, so even then the power may still be on.
+               Message : constant String :=
+                 "The hardware did not confirm that it stopped ("
+                 & Ada.Exceptions.Exception_Message (E)
+                 & (if Power_Cut_Requested
+                    then "), so smart plug power off was requested. Check that the machine has lost power."
+                    else
+                      "), and the smart plug is disabled or not ready, so it could not cut the power. Cut the "
+                      & "machine's power now.");
+            begin
+               Report_Emergency_Stop ("Emergency stop: " & Message);
+               Failure := Conversions.To_Virtual_String (Message);
+            exception
+               when Constraint_Error =>
+                  --  The hardware's message was not UTF-8.
+                  Failure :=
+                    (if Power_Cut_Requested
+                     then "The hardware did not confirm that it stopped, so smart plug power off was requested."
+                     else "The hardware did not confirm that it stopped, and the smart plug could not cut the power.");
+            end;
+      end;
+      --  A restart that began during Stop_Hardware may have started the hardware again after it stopped.
+      Stopped_Since_Hardware_Restart := True;
+   end Emergency_Stop;
+
+   procedure Report_Emergency_Stop (Message : String) is
+      Full_Message : constant String := Message & " Restart the server to continue, then home every axis again.";
+   begin
+      My_Logger.Log (Conversions.To_Virtual_String (Full_Message));
+      begin
+         raise Emergency_Stop_Error with Full_Message;
+      exception
+         when E : Emergency_Stop_Error =>
+            Exception_Occurrence_Holder.all.Set_Recoverable
+              (Ada.Task_Termination.Unhandled_Exception, Ada.Task_Identification.Current_Task, E);
+      end;
+   end Report_Emergency_Stop;
+
    procedure Pause_Stepgen is
    begin
       My_Step_Generator.Pause;
@@ -3778,7 +3914,11 @@ package body Prunt.Controller is
 
    procedure Resume_Stepgen is
    begin
-      My_Step_Generator.Resume;
+      --  Cancel_Gcode pauses the step generator before it stops it, so a resume in between would only run more of the
+      --  motion being cancelled. The web server cancels on another task than the one that resumes, so one can come.
+      if not Gcode_Cancellation_Barrier.Is_Cancellation_Active then
+         My_Step_Generator.Resume;
+      end if;
    end Resume_Stepgen;
 
    function Ready_For_Gcode return Boolean is
@@ -4341,6 +4481,8 @@ package body Prunt.Controller is
       begin
          if Startup_Done then
             Reload_Requested := True;
+            --  A reload requested after an emergency stop may start Prunt again.
+            Stopped_Since_Reload_Request := False;
          else
             --  Apply saved configuration even while startup is waiting for the board to connect.
             Reset_Configuration;
@@ -4353,6 +4495,9 @@ package body Prunt.Controller is
          Startup_Done := True;
          My_Web_Server.Notify_Startup_Done;
       end Mark_Startup_Done;
+
+      function Startup_Is_Done return Boolean
+      is (Startup_Done);
    end Reload_Signal;
 
    procedure Signal_Reload is

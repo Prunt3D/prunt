@@ -1,5 +1,5 @@
 import { ServerException, StartupState, wsClient } from './ws.js';
-import { allowFirmwareUpdate, cancelMachine, pauseMachine, resumeMachine } from './api.js';
+import { allowFirmwareUpdate, cancelMachine, emergencyStop, pauseMachine, resumeMachine } from './api.js';
 import { initConfigView } from './config_view.js';
 import { initStatusView } from './status_view.js';
 import { initControlView } from './control_view.js';
@@ -201,7 +201,26 @@ function setupGlobalControls() {
         }
     });
 
+    setupEmergencyStopControl();
     setupCancelControl();
+}
+
+// The emergency stop acts on the first click, as asking first would delay it, and is never disabled: pressing it again
+// does no harm. The server's error banner then says what the hardware did and stays until the server is restarted.
+// A modal dialog makes the rest of the page unusable, the top bar's button included, so the dialogs that can be open
+// while the machine moves have an E-stop button of their own.
+function setupEmergencyStopControl() {
+    for (const btnStop of Array.from(document.querySelectorAll<HTMLButtonElement>('.btn-emergency-stop'))) {
+        btnStop.addEventListener('click', async () => {
+            try {
+                await emergencyStop();
+            } catch (e) {
+                console.error(e);
+                const reason = e instanceof Error ? e.message : String(e);
+                alert(t('ui.global.emergencyStopFailed', 'Emergency stop failed: {reason}', { reason }));
+            }
+        });
+    }
 }
 
 // Cancelling discards work that can not be resumed, so it asks first. The dialog's own buttons say what each does,

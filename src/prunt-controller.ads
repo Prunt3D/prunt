@@ -113,10 +113,27 @@ generic
    --  Executing a command also confirms execution of all output changes queued before that command. Shutdown uses
    --  a stationary command to fence module shutdown changes before its settling delay.
 
-   with procedure Reset_Hardware;
-   --  Reset the device to power-on state after controller and module workers stop. Normal shutdown disables and
-   --  settles the outputs first; emergency shutdown and reconnection may proceed without confirmed physical idle.
-   --  Explicit smart plug power-off skips this reset and leaves outputs disabled until a subsequent reload.
+   with procedure Stop_Hardware;
+   --  Stop all motion at once, without decelerating, including a loop move still waiting for its stop condition,
+   --  discard every queued command, and turn off every motor and heater. Keep them off and refuse motion until the
+   --  next Start_Hardware: from now on, including in a task already blocked in one of them, Enqueue_Command,
+   --  Setup_For_Loop_Move and Reset_Position raise Hardware_Communication_Error, and so does Wait_Until_Idle for a
+   --  command that was not executed. Other hardware calls, such as setting a heater target, must still return but
+   --  leave the outputs off. Raise Hardware_Communication_Error if the hardware did not confirm the stop.
+   --
+   --  Prunt calls this for an emergency stop, which is how one stops a homing move, and before every Start_Hardware.
+   --  Called from any task once Run has started, while other tasks may be in any hardware call, including another
+   --  Stop_Hardware or Start_Hardware, and again while the hardware is already stopped. A call during Start_Hardware
+   --  may leave the hardware stopped or not, or make Start_Hardware raise Hardware_Communication_Error; Prunt then
+   --  restarts the hardware before it uses it again. It must not wait for queued motion and must return in bounded
+   --  time.
+
+   with procedure Start_Hardware;
+   --  Return the stopped hardware to its power-on state, ready for motion: connected, idle, with no commands queued
+   --  and every output off. Called only after Stop_Hardware, once the controller and module workers have stopped.
+   --  Normal shutdown disables and settles the outputs before stopping the hardware; emergency shutdown and
+   --  reconnection may stop it without confirmed physical idle. Explicit smart plug power-off skips this restart and
+   --  leaves outputs disabled until a subsequent reload.
 
    Config_Path : String;
    --  Path of the printer configuration file.
@@ -200,7 +217,7 @@ package Prunt.Controller is
 
    procedure Run;
    --  Start the controller. Does not return while the controller is running. Call it with the hardware as
-   --  Reset_Hardware leaves it: connected, idle and with no commands queued.
+   --  Start_Hardware leaves it: connected, idle and with no commands queued.
 
    procedure Report_Last_Command_Executed (Index : Command_Index);
    --  Report the last command that has been fully executed. There are no restrictions on how often this procedure
@@ -265,11 +282,26 @@ package Prunt.Controller is
    --  confirm where it stopped. That and any other exception from the cancellation, which may leave the step generator
    --  or the planners stopped, also end the run as a recoverable error, so that a reload sets them up again.
 
+   procedure Emergency_Stop (Accepted : out Boolean; Failure : out Virtual_String);
+   --  Stop the machine at once and keep it stopped until the user reloads, as the web interface's emergency stop
+   --  button does. Unlike Cancel_Gcode or a pause, this also stops a homing move, and it returns without waiting for
+   --  the run to end. Stop_Hardware stops all motion at once and turns off the motors and heaters, and if the
+   --  hardware does not confirm the stop, this also cuts smart plug power. The run then ends with a recoverable error,
+   --  every axis has to be homed again, and Prunt only starts again after a reload requested after the stop. Accepted
+   --  is False only before Run has started, when nothing can be moving. Failure is empty when the hardware confirmed
+   --  the stop. Otherwise it tells the user so, and whether the smart plug took the request to cut the power, which it
+   --  does not confirm, or could not take it, so that the user must cut the power. May be called from any task, at any
+   --  time, and repeatedly.
+
+   procedure Reload_Server;
+   --  Request a reload, as the web interface's Restart Server button does: end the run, reset the hardware and start
+   --  again with the stored configuration. Before Run has started, only apply the stored configuration.
+
    procedure Pause_Stepgen;
    --  Request runtime pause handling.
 
    procedure Resume_Stepgen;
-   --  Request runtime resume handling.
+   --  Request runtime resume handling. Ignored while G-code is being cancelled, see Cancel_Gcode.
 
    function Stepgen_Paused return Boolean;
    --  Return True while the step generator is paused.
@@ -356,6 +388,29 @@ private
    --  Leave the current block without allowing subsequent hardware commands to run.
 
    procedure Cut_Smart_Plug_Power;
+
+   procedure Cut_Smart_Plug_Power (Requested : out Boolean);
+   --  As above, and set Requested when the smart plug took the power-off request, which it then carries out without
+   --  confirming that the power is off. It is False when the plug is disabled or not ready.
+
+   Emergency_Stop_Error : exception;
+
+   procedure Report_Emergency_Stop (Message : String);
+   --  Log Message and report it as a recoverable Emergency_Stop_Error, which ends the run.
+
+   Stopped_Since_Reload_Request : Boolean := False
+   with Atomic;
+   --  Set by an emergency stop and cleared by the next reload request, so Prunt does not start again after a stop that
+   --  came after the reload request that is restarting it.
+
+   Stopped_Since_Hardware_Restart : Boolean := False
+   with Atomic;
+   --  Set by an emergency stop before and after it calls Stop_Hardware, and cleared as Run begins to restart the
+   --  hardware, which may run no commands while this is set.
+
+   function Emergency_Stop_In_Effect return Boolean
+   is (Stopped_Since_Reload_Request or else Stopped_Since_Hardware_Restart);
+   --  True while Prunt must not start, as a hardware failure may then be due to an emergency stop.
 
    package My_Default_Modules_Children is
       package Idle_Emitter is new My_Default_Modules.Idle_Emitter;
@@ -957,9 +1012,6 @@ private
 
    My_Gcode_Queue : Gcode_Queues.Queue;
 
-   procedure Reload_Server;
-   --  Handle a web-server reload request.
-
    function Get_Status_Values_String return Virtual_String
    is (My_Status_Data.JSON_Data);
    --  Return the current status values encoded as JSON for the web server.
@@ -1003,6 +1055,7 @@ private
         Pause_Stepgen               => My_Step_Generator.Pause,
         Resume_Stepgen              => My_Step_Generator.Resume,
         Cancel_Gcode                => Cancel_Gcode,
+        Emergency_Stop              => Emergency_Stop,
         Reload_Server               => Reload_Server,
         Get_Extra_HTTP_Content      => Get_Extra_HTTP_Content,
         Release_Extra_HTTP_Content  => Release_Extra_HTTP_Content,
@@ -1051,6 +1104,8 @@ private
       procedure Request_Power_Off (Queued : out Boolean);
       procedure Mark_Startup_Done;
       procedure Reset_Configuration;
+      function Startup_Is_Done return Boolean;
+      --  True once Run has started.
    private
       Reload_Requested    : Boolean := False;
       Power_Off_Requested : Boolean := False;

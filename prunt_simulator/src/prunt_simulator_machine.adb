@@ -33,6 +33,12 @@ package body Prunt_Simulator_Machine is
    Delay_Batch_Size           : constant Positive := 100;
    Unsafe_Queue_Stall_Timeout : constant Duration := 0.100;
    Executor_Failed_Message    : constant String := "Simulator executor stopped after an error.";
+   Stopped_Message            : constant String := "Simulator hardware is stopped.";
+
+   Stop_Flag : Boolean := False
+   with Atomic, Volatile;
+   --  Set by Stop_Hardware and cleared by Start_Hardware. The executor polls it between commands and on every
+   --  tick of a loop move.
 
    function Environment_Boolean (Name : String; Default : Boolean) return Boolean;
 
@@ -54,7 +60,9 @@ package body Prunt_Simulator_Machine is
 
    Real_Time_Simulation : constant Boolean := Environment_Boolean ("PRUNT_SIM_REALTIME", True);
 
-   type Command_Queue_Item_Kind is (Motion_Command, Logical_Position_Reset);
+   type Command_Queue_Item_Kind is (Motion_Command, Logical_Position_Reset, Stop_Marker);
+   --  A Stop_Marker is not queued. Dequeue returns one once after Stop_Hardware, so an executor waiting for the
+   --  next command of a move learns that none will come.
 
    type Command_Queue_Item is record
       Kind         : Command_Queue_Item_Kind := Motion_Command;
@@ -76,6 +84,12 @@ package body Prunt_Simulator_Machine is
       procedure Mark_Executor_Failed;
       --  Record that the executor has stopped for good, and release producers blocked on a full queue.
       function Executor_Failed return Boolean;
+      procedure Stop;
+      --  Discard every queued command, wake the executor with a Stop_Marker, and refuse commands until Clear.
+      function Is_Stopped return Boolean;
+      entry Wait_Until_Executor_Stopped;
+      --  Wait until the executor has taken the Stop_Marker, after which it executes nothing until the next command, or
+      --  has failed.
    private
       Commands               : Command_Array (1 .. Queue_Capacity);
       Count                  : Natural := 0;
@@ -84,6 +98,8 @@ package body Prunt_Simulator_Machine is
       Has_Pending_Loop_Setup : Boolean := False;
       Pending_Loop_Setup     : Loop_Move_Setup := (others => <>);
       Has_Failed             : Boolean := False;
+      Stopped                : Boolean := False;
+      Stop_Unseen            : Boolean := False;
    end Command_Queue;
 
    protected Execution_State is
@@ -116,6 +132,8 @@ package body Prunt_Simulator_Machine is
       begin
          if Has_Failed then
             raise Hardware_Communication_Error with Executor_Failed_Message;
+         elsif Stopped then
+            raise Hardware_Communication_Error with Stopped_Message;
          end if;
       end Raise_If_Failed;
 
@@ -129,7 +147,7 @@ package body Prunt_Simulator_Machine is
          Pending_Loop_Setup := Setup;
       end Setup_For_Loop_Move;
 
-      entry Enqueue (Command : Queued_Command) when Count < Queue_Capacity or else Has_Failed is
+      entry Enqueue (Command : Queued_Command) when Count < Queue_Capacity or else Has_Failed or else Stopped is
       begin
          Raise_If_Failed;
          Commands (Tail) :=
@@ -144,7 +162,7 @@ package body Prunt_Simulator_Machine is
          Count := Count + 1;
       end Enqueue;
 
-      entry Enqueue_Reset (Pos : Motor_Position) when Count < Queue_Capacity or else Has_Failed is
+      entry Enqueue_Reset (Pos : Motor_Position) when Count < Queue_Capacity or else Has_Failed or else Stopped is
       begin
          Raise_If_Failed;
          if Has_Pending_Loop_Setup then
@@ -161,11 +179,19 @@ package body Prunt_Simulator_Machine is
          Count := Count + 1;
       end Enqueue_Reset;
 
-      entry Dequeue (Item : out Command_Queue_Item) when Count > 0 is
+      entry Dequeue (Item : out Command_Queue_Item) when Count > 0 or else Stop_Unseen is
       begin
-         Item := Commands (Head);
-         Head := (if Head = Queue_Capacity then 1 else Head + 1);
-         Count := Count - 1;
+         if Stop_Unseen then
+            Item :=
+              (Kind    => Stop_Marker,
+               Command => (Index => 0, Pos => [others => 0.0], Safe_Stop_After => True),
+               others  => <>);
+            Stop_Unseen := False;
+         else
+            Item := Commands (Head);
+            Head := (if Head = Queue_Capacity then 1 else Head + 1);
+            Count := Count - 1;
+         end if;
       end Dequeue;
 
       procedure Clear is
@@ -175,6 +201,9 @@ package body Prunt_Simulator_Machine is
          Tail := 1;
          Has_Pending_Loop_Setup := False;
          Pending_Loop_Setup := (others => <>);
+         Stopped := False;
+         Stop_Unseen := False;
+         Stop_Flag := False;
       end Clear;
 
       procedure Mark_Executor_Failed is
@@ -186,6 +215,28 @@ package body Prunt_Simulator_Machine is
       begin
          return Has_Failed;
       end Executor_Failed;
+
+      procedure Stop is
+      begin
+         Stop_Flag := True;
+         Stopped := True;
+         Stop_Unseen := True;
+         Count := 0;
+         Head := 1;
+         Tail := 1;
+         Has_Pending_Loop_Setup := False;
+         Pending_Loop_Setup := (others => <>);
+      end Stop;
+
+      function Is_Stopped return Boolean is
+      begin
+         return Stopped;
+      end Is_Stopped;
+
+      entry Wait_Until_Executor_Stopped when not Stop_Unseen or else Has_Failed is
+      begin
+         null;
+      end Wait_Until_Executor_Stopped;
    end Command_Queue;
 
    protected body Execution_State is
@@ -272,6 +323,7 @@ package body Prunt_Simulator_Machine is
       Executed_Physical_Pos : Motor_Position;
       Loop_Delta            : Motor_Position;
       Pending_Delay_Samples : Natural range 0 .. Delay_Batch_Size := 0;
+      Loop_Abandoned        : Boolean := False;
 
       procedure Account_For_Tick;
       procedure Flush_Pending_Delay;
@@ -326,10 +378,14 @@ package body Prunt_Simulator_Machine is
       --  avoids treating an ordinary producer task handoff as an underflow.
       Command_Queue.Dequeue (Item);
       loop
-         if Item.Kind = Logical_Position_Reset then
+         if Item.Kind = Stop_Marker then
+            --  Stop_Hardware has discarded the rest of the move.
+            Flush_Pending_Delay;
+         elsif Item.Kind = Logical_Position_Reset then
             Execution_State.Reset_Logical_Position (Item.Reset_Pos);
          elsif Item.Is_Loop_Move then
             Tail_Length := 0;
+            Loop_Abandoned := False;
             if not Item.Command.Safe_Stop_After then
                loop
                   if Tail_Length = Maximum_Tail_Length then
@@ -337,138 +393,154 @@ package body Prunt_Simulator_Machine is
                   end if;
                   Tail_Length := @ + 1;
                   Dequeue_After_Unsafe_Command (Tail_Items (Tail_Length));
-                  if Tail_Items (Tail_Length).Kind /= Motion_Command then
+                  if Tail_Items (Tail_Length).Kind = Stop_Marker then
+                     --  Stop_Hardware came before the tail was complete, so the loop move never starts.
+                     Loop_Abandoned := True;
+                     exit;
+                  elsif Tail_Items (Tail_Length).Kind /= Motion_Command then
                      raise Program_Error with "A logical position reset was queued inside a loop-move tail.";
                   end if;
                   exit when Tail_Items (Tail_Length).Command.Safe_Stop_After;
                end loop;
             end if;
 
-            Start_Logical_Pos := Execution_State.Logical_Position;
-            Replay_Logical_Pos := Start_Logical_Pos;
-            Replay_Physical_Pos := Execution_State.Physical_Position;
-            Loop_Delta :=
-              [for Motor in Prunt_Simulator_Types.Motor_Name => Item.Command.Pos (Motor) - Start_Logical_Pos (Motor)];
+            if Loop_Abandoned or else Stop_Flag then
+               Flush_Pending_Delay;
+            else
+               Start_Logical_Pos := Execution_State.Logical_Position;
+               Replay_Logical_Pos := Start_Logical_Pos;
+               Replay_Physical_Pos := Execution_State.Physical_Position;
+               Loop_Delta :=
+                 [for Motor in Prunt_Simulator_Types.Motor_Name =>
+                    Item.Command.Pos (Motor) - Start_Logical_Pos (Motor)];
 
-            declare
-               type Motor_Loop_State is (Stationary, Repeating, Tailing, Complete);
-               type Motor_Loop_State_Array is array (Prunt_Simulator_Types.Motor_Name) of Motor_Loop_State;
-               type Motor_Tail_Index_Array is
-                 array (Prunt_Simulator_Types.Motor_Name) of Natural range 0 .. Maximum_Tail_Length;
+               declare
+                  type Motor_Loop_State is (Stationary, Repeating, Tailing, Complete);
+                  type Motor_Loop_State_Array is array (Prunt_Simulator_Types.Motor_Name) of Motor_Loop_State;
+                  type Motor_Tail_Index_Array is
+                    array (Prunt_Simulator_Types.Motor_Name) of Natural range 0 .. Maximum_Tail_Length;
 
-               State                    : Motor_Loop_State_Array := [others => Stationary];
-               Trigger_Logical_Position : Motor_Position := Start_Logical_Pos;
-               Next_Tail_Index          : Motor_Tail_Index_Array := [others => 0];
-               Loop_Count               : Loop_Move_Count := 0;
-               Timed_Out                : Boolean := False;
+                  State                    : Motor_Loop_State_Array := [others => Stationary];
+                  Trigger_Logical_Position : Motor_Position := Start_Logical_Pos;
+                  Next_Tail_Index          : Motor_Tail_Index_Array := [others => 0];
+                  Loop_Count               : Loop_Move_Count := 0;
+                  Timed_Out                : Boolean := False;
+                  Stopped_Early            : Boolean := False;
 
-               function Has_Moving_Motor return Boolean
-               is (for some Offset of Loop_Delta => Offset /= 0.0);
+                  function Has_Moving_Motor return Boolean
+                  is (for some Offset of Loop_Delta => Offset /= 0.0);
 
-               function All_Motors_Complete return Boolean
-               is (for all Motor_State of State => Motor_State in Stationary | Complete);
-            begin
-               if not Has_Moving_Motor then
-                  raise Program_Error with "Loop move has no moving motor.";
-               end if;
-
-               for Motor in Prunt_Simulator_Types.Motor_Name loop
-                  if Loop_Delta (Motor) /= 0.0 then
-                     State (Motor) := Repeating;
-                  end if;
-               end loop;
-
-               while not All_Motors_Complete loop
-                  if (for some Motor_State of State => Motor_State = Repeating) then
-                     if Loop_Count = Item.Loop_Setup.Maximum_Loop_Count then
-                        Timed_Out := True;
-                        for Motor in Prunt_Simulator_Types.Motor_Name loop
-                           if State (Motor) = Repeating then
-                              Trigger_Logical_Position (Motor) := Replay_Logical_Pos (Motor);
-                              if Tail_Length = 0 then
-                                 State (Motor) := Complete;
-                              else
-                                 State (Motor) := Tailing;
-                                 Next_Tail_Index (Motor) := 1;
-                              end if;
-                           end if;
-                        end loop;
-                     else
-                        Loop_Count := @ + 1;
-                     end if;
+                  function All_Motors_Complete return Boolean
+                  is (for all Motor_State of State => Motor_State in Stationary | Complete);
+               begin
+                  if not Has_Moving_Motor then
+                     raise Program_Error with "Loop move has no moving motor.";
                   end if;
 
                   for Motor in Prunt_Simulator_Types.Motor_Name loop
-                     case State (Motor) is
-                        when Repeating             =>
-                           Replay_Logical_Pos (Motor) := @ + Loop_Delta (Motor);
-                           Replay_Physical_Pos (Motor) := @ + Loop_Delta (Motor);
+                     if Loop_Delta (Motor) /= 0.0 then
+                        State (Motor) := Repeating;
+                     end if;
+                  end loop;
 
-                        when Tailing               =>
+                  while not All_Motors_Complete loop
+                     if Stop_Flag then
+                        --  Stop_Hardware leaves every motor where it is.
+                        Stopped_Early := True;
+                        exit;
+                     end if;
+
+                     if (for some Motor_State of State => Motor_State = Repeating) then
+                        if Loop_Count = Item.Loop_Setup.Maximum_Loop_Count then
+                           Timed_Out := True;
+                           for Motor in Prunt_Simulator_Types.Motor_Name loop
+                              if State (Motor) = Repeating then
+                                 Trigger_Logical_Position (Motor) := Replay_Logical_Pos (Motor);
+                                 if Tail_Length = 0 then
+                                    State (Motor) := Complete;
+                                 else
+                                    State (Motor) := Tailing;
+                                    Next_Tail_Index (Motor) := 1;
+                                 end if;
+                              end if;
+                           end loop;
+                        else
+                           Loop_Count := @ + 1;
+                        end if;
+                     end if;
+
+                     for Motor in Prunt_Simulator_Types.Motor_Name loop
+                        case State (Motor) is
+                           when Repeating             =>
+                              Replay_Logical_Pos (Motor) := @ + Loop_Delta (Motor);
+                              Replay_Physical_Pos (Motor) := @ + Loop_Delta (Motor);
+
+                           when Tailing               =>
+                              declare
+                                 Tail_Index           : constant Positive := Next_Tail_Index (Motor);
+                                 New_Logical_Position : constant Dimensionless :=
+                                   Trigger_Logical_Position (Motor)
+                                   + Tail_Items (Tail_Index).Command.Pos (Motor)
+                                   - Item.Command.Pos (Motor);
+                              begin
+                                 Replay_Physical_Pos (Motor) := @ + New_Logical_Position - Replay_Logical_Pos (Motor);
+                                 Replay_Logical_Pos (Motor) := New_Logical_Position;
+                                 if Tail_Index = Tail_Length then
+                                    State (Motor) := Complete;
+                                 else
+                                    Next_Tail_Index (Motor) := @ + 1;
+                                 end if;
+                              end;
+
+                           when Stationary | Complete =>
+                              null;
+                        end case;
+                     end loop;
+
+                     Account_For_Tick;
+                     for Motor in Prunt_Simulator_Types.Motor_Name loop
+                        if State (Motor) = Repeating then
                            declare
-                              Tail_Index           : constant Positive := Next_Tail_Index (Motor);
-                              New_Logical_Position : constant Dimensionless :=
-                                Trigger_Logical_Position (Motor)
-                                + Tail_Items (Tail_Index).Command.Pos (Motor)
-                                - Item.Command.Pos (Motor);
+                              Condition : Prunt_Simulator_Types.Generic_Types.Stop_Condition renames
+                                Item.Loop_Setup.Stop_Conditions (Motor);
                            begin
-                              Replay_Physical_Pos (Motor) := @ + New_Logical_Position - Replay_Logical_Pos (Motor);
-                              Replay_Logical_Pos (Motor) := New_Logical_Position;
-                              if Tail_Index = Tail_Length then
-                                 State (Motor) := Complete;
-                              else
-                                 Next_Tail_Index (Motor) := @ + 1;
+                              if Prunt_Simulator_Hardware.Get_Input_Switch_State_At_Position
+                                   (Condition.Input_Switch, Replay_Physical_Pos)
+                                = Condition.Stop_State
+                              then
+                                 Trigger_Logical_Position (Motor) := Replay_Logical_Pos (Motor);
+                                 if Tail_Length = 0 then
+                                    State (Motor) := Complete;
+                                 else
+                                    State (Motor) := Tailing;
+                                    Next_Tail_Index (Motor) := 1;
+                                 end if;
                               end if;
                            end;
+                        end if;
+                     end loop;
 
-                        when Stationary | Complete =>
-                           null;
-                     end case;
+                     Publish
+                       (Replay_Physical_Pos,
+                        (if All_Motors_Complete and then Tail_Length > 0
+                         then Tail_Items (Tail_Length).Command.Index
+                         else Item.Command.Index));
                   end loop;
 
-                  Account_For_Tick;
-                  for Motor in Prunt_Simulator_Types.Motor_Name loop
-                     if State (Motor) = Repeating then
-                        declare
-                           Condition : Prunt_Simulator_Types.Generic_Types.Stop_Condition renames
-                             Item.Loop_Setup.Stop_Conditions (Motor);
-                        begin
-                           if Prunt_Simulator_Hardware.Get_Input_Switch_State_At_Position
-                                (Condition.Input_Switch, Replay_Physical_Pos)
-                             = Condition.Stop_State
-                           then
-                              Trigger_Logical_Position (Motor) := Replay_Logical_Pos (Motor);
-                              if Tail_Length = 0 then
-                                 State (Motor) := Complete;
-                              else
-                                 State (Motor) := Tailing;
-                                 Next_Tail_Index (Motor) := 1;
-                              end if;
-                           end if;
-                        end;
-                     end if;
-                  end loop;
+                  if Tail_Length = 0 and then not Stopped_Early then
+                     for Motor in Prunt_Simulator_Types.Motor_Name loop
+                        pragma Assert (State (Motor) in Stationary | Complete);
+                     end loop;
+                  end if;
 
-                  Publish
-                    (Replay_Physical_Pos,
-                     (if All_Motors_Complete and then Tail_Length > 0
-                      then Tail_Items (Tail_Length).Command.Index
-                      else Item.Command.Index));
-               end loop;
-
-               if Tail_Length = 0 then
-                  for Motor in Prunt_Simulator_Types.Motor_Name loop
-                     pragma Assert (State (Motor) in Stationary | Complete);
-                  end loop;
-               end if;
-
-               Flush_Pending_Delay;
-               Execution_State.Set_After_Loop (Replay_Logical_Pos, Replay_Physical_Pos);
-               if Timed_Out then
-                  raise Constraint_Error with "Simulator homing detector did not trigger before timeout.";
-               end if;
-            end;
-         else
+                  Flush_Pending_Delay;
+                  Execution_State.Set_After_Loop (Replay_Logical_Pos, Replay_Physical_Pos);
+                  if Timed_Out then
+                     raise Constraint_Error with "Simulator homing detector did not trigger before timeout.";
+                  end if;
+               end;
+            end if;
+         elsif not Stop_Flag then
             Account_For_Tick;
             if Item.Command.Safe_Stop_After then
                Flush_Pending_Delay;
@@ -477,7 +549,12 @@ package body Prunt_Simulator_Machine is
             Publish (Executed_Physical_Pos, Item.Command.Index);
          end if;
 
-         if Item.Kind = Logical_Position_Reset or else Item.Is_Loop_Move or else Item.Command.Safe_Stop_After then
+         --  Waiting is not an underflow at a safe stop or after Stop_Hardware, which leaves nothing queued.
+         if Item.Kind in Logical_Position_Reset | Stop_Marker
+           or else Item.Is_Loop_Move
+           or else Item.Command.Safe_Stop_After
+           or else Stop_Flag
+         then
             Command_Queue.Dequeue (Item);
          else
             Dequeue_After_Unsafe_Command (Item);
@@ -535,24 +612,34 @@ package body Prunt_Simulator_Machine is
    end Reset_Position;
 
    procedure Wait_Until_Idle (Last_Command_Index : Command_Index) is
-      Failed : Boolean;
+      Failed  : Boolean;
+      Stopped : Boolean;
    begin
       loop
          --  The executor publishes its last index before marking itself failed, so once the failure is seen the index
          --  read after it is final.
          Failed := Command_Queue.Executor_Failed;
+         Stopped := Command_Queue.Is_Stopped;
          exit when Execution_State.Last >= Last_Command_Index;
          if Failed then
             raise Hardware_Communication_Error with Executor_Failed_Message;
+         elsif Stopped then
+            raise Hardware_Communication_Error with Stopped_Message;
          end if;
          delay 0.001;
       end loop;
    end Wait_Until_Idle;
 
-   procedure Reset_Hardware is
+   procedure Start_Hardware is
       Physical_Pos : Motor_Position;
    begin
       --  The executor can not be restarted, so a reset could not leave the machine able to execute commands.
+      if Command_Queue.Executor_Failed then
+         raise Hardware_Communication_Error with Executor_Failed_Message;
+      end if;
+
+      --  The executor may still be leaving the move it was executing when Stop_Hardware was called.
+      Command_Queue.Wait_Until_Executor_Stopped;
       if Command_Queue.Executor_Failed then
          raise Hardware_Communication_Error with Executor_Failed_Message;
       end if;
@@ -563,6 +650,11 @@ package body Prunt_Simulator_Machine is
       Prunt_Simulator_Hardware.Set_Current_Motor_Position (Physical_Pos);
       Prunt_Simulator_Samples.Reset
         (Motor_Position => To_Axis_Position (Physical_Pos), Switch_State => Current_Switch_States);
-   end Reset_Hardware;
+   end Start_Hardware;
+
+   procedure Stop_Hardware is
+   begin
+      Command_Queue.Stop;
+   end Stop_Hardware;
 
 end Prunt_Simulator_Machine;

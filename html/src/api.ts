@@ -62,6 +62,13 @@ export async function resumeMachine() {
     if (!res.ok) throw new Error("Failed to resume");
 }
 
+// Stop the machine at once, also while it is homing. The server replies as soon as it has told the hardware to stop,
+// and then reports the stop as an error that stays until the server is restarted.
+export async function emergencyStop() {
+    const res = await fetch(`${API_BASE}/emergency-stop`, { method: "POST" });
+    if (!res.ok) throw new Error((await res.text()) || `Emergency stop request failed (${res.status}).`);
+}
+
 // Discard the running file and all queued G-code. The server pauses the machine itself and replies once it has
 // stopped and the hardware has run everything already sent to it, so this can take a few seconds.
 export async function cancelMachine() {

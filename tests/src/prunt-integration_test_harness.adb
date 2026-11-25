@@ -158,6 +158,20 @@ package body Prunt.Integration_Test_Harness is
       function Sample_Count return Natural;
       function Event_Count return Natural;
       procedure Snapshot (Samples_Out : out Sample_Vectors.Vector; Events_Out : out Event_Vectors.Vector);
+      procedure Hold_Loop_Moves;
+      --  Keep every later loop move repeating, as if its stop condition were never met, until Stop_Hardware.
+      --  Clear ends this.
+      function Holds_Loop_Moves return Boolean;
+      procedure Start_Held_Loop (Command : Queued_Command);
+      --  Start repeating the loop move Command instead of executing it with its tail.
+      function Held_Loop_Running return Boolean;
+      procedure Step_Held_Loop;
+      --  Execute one more repetition of the held loop move. It executes no queued command, so the executed index
+      --  stays where it was.
+      procedure Stop;
+      --  Stop as Stop_Hardware does: drop the held loop move and every queued command, and refuse motion
+      --  until Clear.
+      function Is_Stopped return Boolean;
    private
       Queue                  : Machine_Queue_Array (1 .. Command_Queue_Capacity);
       Count                  : Natural := 0;
@@ -178,6 +192,10 @@ package body Prunt.Integration_Test_Harness is
       Max_Command_Offset     : Position := [others => 0.0 * mm];
       Samples                : Sample_Vectors.Vector;
       Events                 : Event_Vectors.Vector;
+      Hold_Loops             : Boolean := False;
+      Held_Loop              : Boolean := False;
+      Held_Loop_Delta        : Motor_Position := [others => 0.0];
+      Stopped                : Boolean := False;
    end Machine;
 
    protected Controller_Task_State is
@@ -230,6 +248,7 @@ package body Prunt.Integration_Test_Harness is
    procedure Wait_For_Gcode_Ready;
    procedure Wait_For_Motion (Minimum_New_Samples : Natural; Timeout : Time);
    procedure Wait_Until_Idle (Last_Command_Index : Command_Index);
+   procedure Stop_Machine;
 
    procedure Enable_Motor (Motor : Motor_Name);
    procedure Disable_Motor (Motor : Motor_Name);
@@ -336,8 +355,18 @@ package body Prunt.Integration_Test_Harness is
    end Thermistor_State;
 
    protected body Machine is
+      procedure Raise_If_Stopped;
+
+      procedure Raise_If_Stopped is
+      begin
+         if Stopped then
+            raise Hardware_Communication_Error with "The integration machine is stopped.";
+         end if;
+      end Raise_If_Stopped;
+
       procedure Setup_For_Loop_Move (Setup : Loop_Move_Setup) is
       begin
+         Raise_If_Stopped;
          if Has_Pending_Loop_Setup then
             raise Program_Error with "Loop move setup was not consumed by the next command.";
          end if;
@@ -345,8 +374,9 @@ package body Prunt.Integration_Test_Harness is
          Pending_Loop_Setup := Setup;
       end Setup_For_Loop_Move;
 
-      entry Enqueue (Command : Queued_Command) when Count < Command_Queue_Capacity is
+      entry Enqueue (Command : Queued_Command) when Count < Command_Queue_Capacity or else Stopped is
       begin
+         Raise_If_Stopped;
          Queue (Tail) :=
            (Kind         => Command_Item,
             Command      => Command,
@@ -358,8 +388,11 @@ package body Prunt.Integration_Test_Harness is
          Count := Count + 1;
       end Enqueue;
 
-      entry Record_Reset_Position (Pos : Motor_Position) when Count < Command_Queue_Capacity or else not Started is
+      entry Record_Reset_Position (Pos : Motor_Position)
+        when Count < Command_Queue_Capacity or else not Started or else Stopped
+      is
       begin
+         Raise_If_Stopped;
          if not Started and then Count = 0 then
             Last_Pos := To_Position (Pos);
             Started := True;
@@ -391,6 +424,9 @@ package body Prunt.Integration_Test_Harness is
          Max_Command_Offset := [others => 0.0 * mm];
          Samples.Clear;
          Events.Clear;
+         Hold_Loops := False;
+         Held_Loop := False;
+         Stopped := False;
       end Clear;
 
       procedure Clear_Trace is
@@ -575,6 +611,53 @@ package body Prunt.Integration_Test_Harness is
          Samples_Out := Samples;
          Events_Out := Events;
       end Snapshot;
+
+      procedure Hold_Loop_Moves is
+      begin
+         Hold_Loops := True;
+         Record_Event ("machine", "hold_loop_moves");
+      end Hold_Loop_Moves;
+
+      function Holds_Loop_Moves return Boolean
+      is (Hold_Loops);
+
+      procedure Start_Held_Loop (Command : Queued_Command) is
+      begin
+         Held_Loop := True;
+         Held_Loop_Delta := [for Motor in Motor_Name => Command.Pos (Motor) - Last_Motor_Pos (Motor)];
+         Record_Event ("machine", "loop_move_held", Command => Command.Index);
+      end Start_Held_Loop;
+
+      function Held_Loop_Running return Boolean
+      is (Held_Loop);
+
+      procedure Step_Held_Loop is
+      begin
+         if not Held_Loop then
+            --  Stop_Hardware ended it since the caller checked.
+            return;
+         end if;
+
+         Record_Executed_Command
+           ((Index           => Last_Command,
+             Pos             => [for Motor in Motor_Name => Last_Motor_Pos (Motor) + Held_Loop_Delta (Motor)],
+             Safe_Stop_After => False));
+      end Step_Held_Loop;
+
+      procedure Stop is
+      begin
+         Stopped := True;
+         Held_Loop := False;
+         Count := 0;
+         Head := 1;
+         Tail := 1;
+         Has_Pending_Loop_Setup := False;
+         Pending_Loop_Setup := (others => <>);
+         Record_Event ("machine", "stop", Command => Last_Command);
+      end Stop;
+
+      function Is_Stopped return Boolean
+      is (Stopped);
    end Machine;
 
    protected body Controller_Task_State is
@@ -718,7 +801,11 @@ package body Prunt.Integration_Test_Harness is
    begin
       while Machine.Current_Time < Target loop
          Assert (not Controller_Task_State.Stopped, Controller_Task_State.Message);
-         Machine.Dequeue (Item, Found);
+         if Machine.Held_Loop_Running then
+            Found := False;
+         else
+            Machine.Dequeue (Item, Found);
+         end if;
 
          if Found then
             case Item.Kind is
@@ -737,14 +824,22 @@ package body Prunt.Integration_Test_Harness is
                            exit when Tail_Item.Command.Safe_Stop_After;
                         else
                            Assert (not Controller_Task_State.Stopped, Controller_Task_State.Message);
+                           --  Stop_Hardware discards the rest of the tail.
+                           exit when Machine.Is_Stopped;
                            delay 0.001;
                         end if;
                      end loop;
 
-                     Machine.Record_Executed_Loop_Command
-                       (Item.Command, Item.Loop_Setup, Loop_Tail, Loop_Move_Tail_Index (Tail_Length), Timed_Out);
-                     Assert (not Timed_Out, "A loop move exceeded its maximum loop count.");
-                     Report_Command_Executed (Loop_Tail (Tail_Length).Index);
+                     if Machine.Is_Stopped then
+                        null;
+                     elsif Machine.Holds_Loop_Moves then
+                        Machine.Start_Held_Loop (Item.Command);
+                     else
+                        Machine.Record_Executed_Loop_Command
+                          (Item.Command, Item.Loop_Setup, Loop_Tail, Loop_Move_Tail_Index (Tail_Length), Timed_Out);
+                        Assert (not Timed_Out, "A loop move exceeded its maximum loop count.");
+                        Report_Command_Executed (Loop_Tail (Tail_Length).Index);
+                     end if;
                   else
                      Machine.Record_Executed_Command (Item.Command);
                      Report_Command_Executed (Item.Command.Index);
@@ -753,6 +848,9 @@ package body Prunt.Integration_Test_Harness is
                when Reset_Position_Item =>
                   Machine.Record_Executed_Reset_Position (Item.Reset_Pos);
             end case;
+            Empty_Waits := 0;
+         elsif Machine.Held_Loop_Running then
+            Machine.Step_Held_Loop;
             Empty_Waits := 0;
          else
             Empty_Waits := Empty_Waits + 1;
@@ -824,10 +922,18 @@ package body Prunt.Integration_Test_Harness is
       Deadline : constant Ada.Calendar.Time := Ada.Calendar."+" (Ada.Calendar.Clock, Duration (10.0));
    begin
       while Machine.Last_Executed < Last_Command_Index loop
+         if Machine.Is_Stopped then
+            raise Hardware_Communication_Error with "The integration machine is stopped.";
+         end if;
          Assert (Ada.Calendar.Clock < Deadline, "Timed out waiting for command" & Last_Command_Index'Image);
          delay 0.001;
       end loop;
    end Wait_Until_Idle;
+
+   procedure Stop_Machine is
+   begin
+      Machine.Stop;
+   end Stop_Machine;
 
    function Event_Kind_Count (Kind : String) return Natural is
       Samples : Sample_Vectors.Vector;
@@ -1079,7 +1185,8 @@ package body Prunt.Integration_Test_Harness is
         Setup_For_Loop_Move                     => Setup_For_Loop_Move,
         Reset_Position                          => Reset_Position,
         Wait_Until_Idle                         => Wait_Until_Idle,
-        Reset_Hardware                          => Machine.Clear,
+        Stop_Hardware                           => Stop_Machine,
+        Start_Hardware                          => Machine.Clear,
         Config_Path                             => Integration_Config_Path,
         Config_Overrides                        => Build_Config_Overrides,
         Get_Extra_HTTP_Content                  => Get_Extra_HTTP_Content,
@@ -1529,6 +1636,52 @@ package body Prunt.Integration_Test_Harness is
          Run_Cancel_At (JSON_Time (Action.Get ("time_s")), Cancel);
       elsif Kind = "set_thermistor_temperature" then
          Thermistor_State.Set (JSON_Temperature (Action.Get ("temperature_c")));
+      elsif Kind = "hold_loop_moves" then
+         --  Keep every later loop move repeating, as a homing switch that never triggers would, until an emergency
+         --  stop.
+         Machine.Hold_Loop_Moves;
+      elsif Kind = "emergency_stop" then
+         declare
+            Accepted : Boolean;
+            Failure  : Virtual_String;
+         begin
+            Log_Event ("emergency_stop", "requested");
+            Controller_Instance.Emergency_Stop (Accepted, Failure);
+            Assert (Accepted, "Controller refused the emergency stop.");
+            Assert
+              (Failure.Is_Empty,
+               "The integration machine always confirms a stop, but the emergency stop reported: "
+               & VSS.Strings.Conversions.To_UTF_8_String (Failure));
+         end;
+      elsif Kind = "check_last_error" then
+         --  Check that the controller's stored error contains "contains". A reload clears it.
+         declare
+            Expected   : constant String :=
+              VSS.Strings.Conversions.To_UTF_8_String (Virtual_String'(Action.Get ("contains").Get));
+            Last_Error : constant String := Controller_Instance.Last_Error_Message;
+         begin
+            Assert
+              (Ada.Strings.Fixed.Index (Last_Error, Expected) > 0,
+               "The controller's error """ & Last_Error & """ does not contain """ & Expected & """.");
+         end;
+      elsif Kind = "reload" then
+         --  Request a reload, as the web interface's Restart Server button does, and wait until G-code can run again.
+         --  Resetting the hardware clears the trace and the events.
+         declare
+            Was_Ready : constant Boolean := Controller_Instance.Ready_For_Gcode;
+            Deadline  : constant Ada.Calendar.Time := Ada.Calendar."+" (Ada.Calendar.Clock, Duration (20.0));
+         begin
+            Controller_Instance.Reload_Server;
+            if Was_Ready then
+               while Controller_Instance.Ready_For_Gcode loop
+                  Advance_By (0.005 * s, 20);
+                  delay 0.001;
+                  Assert (Ada.Calendar.Clock < Deadline, "Timed out waiting for the reload to stop the controller.");
+               end loop;
+            end if;
+            Wait_For_Gcode_Ready;
+            Log_Event ("reload", "completed");
+         end;
       elsif Kind = "check_position" then
          --  Check the position reached so far, as the "final_position" expectation does at the end. This shows where
          --  the machine is while it waits, for example during a pause or resume.

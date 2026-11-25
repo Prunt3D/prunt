@@ -185,6 +185,9 @@ a.btn { text-decoration: none; }
 .btn-warning:hover:not(:disabled) { background-color: var(--caution); color: var(--paper); }
 .btn-danger { border-color: var(--fault); color: var(--fault); }
 .btn-danger:hover:not(:disabled) { background-color: var(--fault); color: var(--paper); }
+/* Filled, unlike the outlined Cancel beside it, so it can be found at a glance. */
+.btn-emergency-stop { border-color: var(--fault); background-color: var(--fault); color: var(--paper); }
+.btn-emergency-stop:hover:not(:disabled) { border-color: var(--ink); background-color: var(--ink); color: var(--paper); }
 .btn-secondary { background-color: var(--sheet); }
 .header-actions { display: flex; align-items: center; gap: var(--space-3); min-width: 0; }
 .header-actions-sm { display: flex; flex-wrap: wrap; gap: var(--space-2); }

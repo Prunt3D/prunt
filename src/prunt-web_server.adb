@@ -696,6 +696,113 @@ package body Prunt.Web_Server is
       end loop;
    end Upload_Finisher;
 
+   protected body Cancellations is
+      procedure Submit (Client : Prunt_Client_Access; Queued : out Boolean) is
+      begin
+         Queued := State = No_Cancellation;
+         if Queued then
+            State := Cancellation_Waiting;
+            Waiter := Client;
+         end if;
+      end Submit;
+
+      entry Next when State = Cancellation_Waiting is
+      begin
+         State := Cancellation_Running;
+      end Next;
+
+      procedure Complete (Result : Cancellation_Result; Wake : out Prunt_Client_Access) is
+      begin
+         Wake := Waiter;
+         if Waiter = null then
+            State := No_Cancellation;
+         else
+            State := Cancellation_Finished;
+            Cancellations.Result := Complete.Result;
+            Waking := Waiter;
+         end if;
+      end Complete;
+
+      procedure End_Wake is
+      begin
+         Waking := null;
+      end End_Wake;
+
+      procedure Take_Result (Client : Prunt_Client_Access; Done : out Boolean; Result : out Cancellation_Result) is
+      begin
+         if Client = null or else Waiter /= Client then
+            Done := True;
+            Take_Result.Result :=
+              (Succeeded => False,
+               Error     => Ada.Strings.Unbounded.To_Unbounded_String ("The result of the cancellation was lost."));
+         elsif State = Cancellation_Finished then
+            Done := True;
+            Take_Result.Result := Cancellations.Result;
+            State := No_Cancellation;
+            Waiter := null;
+         else
+            Done := False;
+            Take_Result.Result := (others => <>);
+         end if;
+      end Take_Result;
+
+      entry Stop_Waiting (Client : Prunt_Client_Access) when Releasing = null is
+      begin
+         if Client /= null and then Waiter = Client then
+            Waiter := null;
+            if State = Cancellation_Finished then
+               State := No_Cancellation;
+            end if;
+         end if;
+
+         if Client /= null and then Waking = Client then
+            Releasing := Client;
+            requeue Wait_For_Wake_End;
+         end if;
+      end Stop_Waiting;
+
+      entry Wait_For_Wake_End when Waking /= Releasing is
+      begin
+         Releasing := null;
+      end Wait_For_Wake_End;
+   end Cancellations;
+
+   task body Canceller is
+   begin
+      loop
+         declare
+            Result : Cancellation_Result;
+            Wake   : Prunt_Client_Access;
+         begin
+            Cancellations.Next;
+            begin
+               Cancel_Gcode (Result.Succeeded);
+            exception
+               when E : others =>
+                  Result.Succeeded := False;
+                  Result.Error := Ada.Strings.Unbounded.To_Unbounded_String (Exception_Information (E));
+                  My_Logger.Log
+                    (Conversions.To_Virtual_String
+                       ("Unhandled exception in Web_Server.Canceller: " & Exception_Information (E)));
+            end;
+            Cancellations.Complete (Result, Wake);
+
+            if Wake /= null then
+               --  Otherwise the reply would wait until the socket server next polls every blocked connection.
+               Unblock_Send (Wake.all);
+            end if;
+
+            Cancellations.End_Wake;
+         exception
+            when E : others =>
+               Cancellations.End_Wake;
+               My_Logger.Log
+                 (Conversions.To_Virtual_String
+                    ("Unhandled exception in Web_Server.Canceller: " & Exception_Information (E)));
+         end;
+      end loop;
+   end Canceller;
+
    overriding
    procedure Body_Error
      (Client : in out Prunt_Client; Stream : in out Root_Stream_Type'Class; Error : Exception_Occurrence) is
@@ -1045,7 +1152,21 @@ package body Prunt.Web_Server is
             Reply_Text (Client, 413, "Content Too Large", Exception_Information (Error), True);
          end;
       elsif Status.Kind = File then
-         if Status.File = "pause/pause" then
+         if Status.File = "emergency-stop" then
+            declare
+               Accepted : Boolean;
+               Failure  : Virtual_String;
+            begin
+               Emergency_Stop (Accepted, Failure);
+               if not Accepted then
+                  Reply_Text (Client, 409, "Conflict", "Prunt has not started, so nothing is moving.", True);
+               elsif Failure.Is_Empty then
+                  Reply_Text (Client, 204, "No Content", "", True);
+               else
+                  Reply_Text (Client, 500, "Internal Server Error", Conversions.To_UTF_8_String (Failure), True);
+               end if;
+            end;
+         elsif Status.File = "pause/pause" then
             Pause_Stepgen;
             Reply_Text (Client, 204, "No Content", "", True);
          elsif Status.File = "pause/resume" then
@@ -1063,21 +1184,46 @@ package body Prunt.Web_Server is
                end if;
             end;
          elsif Status.File = "cancel" then
-            declare
-               Succeeded : Boolean;
-            begin
-               Cancel_Gcode (Succeeded);
-               if Succeeded then
-                  Reply_Text (Client, 204, "No Content", "", True);
-               else
-                  Reply_Text
-                    (Client,
-                     409,
-                     "Conflict",
-                     "Can not cancel G-code while Prunt is not running or another cancellation is in progress.",
-                     True);
-               end if;
-            end;
+            --  Canceller cancels, so that this task serves other requests, such as an emergency stop, while the
+            --  cancellation waits for the machine to stop.
+            if not Client.Content.Cancellation_Queued then
+               Cancellations.Submit (Checked_Self_Access (Client), Client.Content.Cancellation_Queued);
+            end if;
+
+            if Client.Content.Cancellation_Queued then
+               declare
+                  Done   : Boolean;
+                  Result : Cancellation_Result;
+               begin
+                  Cancellations.Take_Result (Client.Content.Self_Access, Done, Result);
+                  if not Done then
+                     --  The HTTP server calls this again once Canceller wakes this client.
+                     raise Content_Not_Ready;
+                  end if;
+
+                  Client.Content.Cancellation_Queued := False;
+                  if Ada.Strings.Unbounded.Length (Result.Error) /= 0 then
+                     Reply_Text
+                       (Client, 500, "Internal Server Error", Ada.Strings.Unbounded.To_String (Result.Error), True);
+                  elsif Result.Succeeded then
+                     Reply_Text (Client, 204, "No Content", "", True);
+                  else
+                     Reply_Text
+                       (Client,
+                        409,
+                        "Conflict",
+                        "Can not cancel G-code while Prunt is not running or another cancellation is in progress.",
+                        True);
+                  end if;
+               end;
+            else
+               Reply_Text
+                 (Client,
+                  409,
+                  "Conflict",
+                  "Can not cancel G-code while Prunt is not running or another cancellation is in progress.",
+                  True);
+            end if;
          elsif Status.File = "config/values" then
             declare
                Conflict : Boolean;
@@ -1313,6 +1459,8 @@ package body Prunt.Web_Server is
          Reply_Text (Client, 404, "Not Found", "File not found.", True);
       end if;
    exception
+      when Content_Not_Ready =>
+         raise;
       when E : others =>
          Reply_Text (Client, 500, "Internal Server Error", Exception_Information (E), True);
          My_Logger.Log
@@ -1542,8 +1690,9 @@ package body Prunt.Web_Server is
       Release_Extra_Content (Client);
       Discard_Incomplete_Upload (Client);
 
-      --  Upload_Finisher may still be waking this client, which must stay allocated until it is done.
+      --  Upload_Finisher or Canceller may still be waking this client, which must stay allocated until it is done.
       Stop_Waiting_For_Upload (Client);
+      Cancellations.Stop_Waiting (Client.Content.Self_Access);
 
       Client.Content.Big_String_Content.Content := "";
       Client.Content.Post_Content.Content := Post_Bodies.Null_Bounded_String;

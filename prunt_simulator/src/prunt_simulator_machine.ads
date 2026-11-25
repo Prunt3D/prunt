@@ -40,6 +40,14 @@ package Prunt_Simulator_Machine is
    procedure Setup_For_Loop_Move (Setup : Loop_Move_Setup);
    procedure Reset_Position (Pos : Motor_Position);
    procedure Wait_Until_Idle (Last_Command_Index : Command_Index);
-   procedure Reset_Hardware;
+
+   procedure Stop_Hardware;
+   --  Stop the executor at once where the machine is, including in a loop move, and discard every queued command.
+   --  Until Start_Hardware, the operations above raise Hardware_Communication_Error, except that Wait_Until_Idle still
+   --  returns for an index the executor completed before the stop.
+
+   procedure Start_Hardware;
+   --  Wait for the executor to leave the move it was executing when Stop_Hardware was called, then make the machine
+   --  ready for motion where it stopped, with no commands queued.
 
 end Prunt_Simulator_Machine;
