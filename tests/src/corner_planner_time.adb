@@ -33,7 +33,7 @@ procedure Corner_Planner_Time is
    type Motor_Map_Type is array (Axis_Name, Motor_Name) of Curvature;
    type Motor_Limits is array (Motor_Name) of Dimensionless;
 
-   function To_Bits is new Ada.Unchecked_Conversion (Long_Float, Interfaces.Unsigned_64);
+   function To_Bits is new Ada.Unchecked_Conversion (Dimensionless, Interfaces.Unsigned_64);
 
    function Block_Allows_Blended_Entry (Data : Boolean) return Boolean is
       pragma Unreferenced (Data);
@@ -132,7 +132,7 @@ begin
                begin
                   Motion_Time := @ + T;
                   Segment_Count := @ + 1;
-                  Checksum := (Checksum xor To_Bits (Long_Float (T / s))) * 1_099_511_628_211;
+                  Checksum := (Checksum xor To_Bits (T / s)) * 1_099_511_628_211;
                end;
             end loop;
             exit Blocks_Loop when Planner.Flush_Resetting_Data (Block);

@@ -19,7 +19,7 @@
 
 with Ada.Assertions;
 with Ada.Exceptions;
-with Ada.Numerics.Long_Elementary_Functions;
+with Ada.Numerics.Generic_Elementary_Functions;
 with Ada.Strings.Unbounded;
 with Prunt.Motion_Planner.Planner.Corner_Blender;
 with Prunt.Motion_Planner.Planner.Early_Kinematic_Limiter;
@@ -60,7 +60,7 @@ package body Prunt.Motion_Planner.Planner.Test is
       Smoothed_Increase_Ratio_Min => -1.0);
    --  Smooth_Deviation that smooths stops, starts and inexact reversals too, wherever the E deviation allows.
 
-   use Ada.Numerics.Long_Elementary_Functions;
+   package Dimensionless_Math is new Ada.Numerics.Generic_Elementary_Functions (Dimensionless);
    package Tested_Corner_Blender is new Corner_Blender;
    package Tested_Density_Normalizer is new Extrusion_Density_Normalizer;
    package Tested_Early_Kinematic_Limiter is new Early_Kinematic_Limiter;
@@ -72,9 +72,8 @@ package body Prunt.Motion_Planner.Planner.Test is
    package Natural_End_Preprocessor is new Preprocessor;
    package Limits_Preprocessor is new Preprocessor;
 
-   Identity_Tolerance_Factor : constant Long_Float := 32_768.0;
+   Identity_Tolerance_Factor : constant Dimensionless := 32_768.0;
 
-   type Raw_Vector is array (Axis_Name) of Long_Float;
    type Raw_Axis_Array is array (Positive range <>) of Axis_Name;
    type Sample_Fraction_Array is array (Positive range <>) of Dimensionless;
 
@@ -82,16 +81,15 @@ package body Prunt.Motion_Planner.Planner.Test is
    Sample_Fractions : constant Sample_Fraction_Array := [0.0, 0.13, 0.41, 0.72, 1.0];
 
    function Bounds_Are_Zero (Bounds : Unit_Speed_Axial_Derivative_Bounds) return Boolean;
-   function Dot (Left, Right : Raw_Vector) return Long_Float;
    function Point_Distance (Left, Right : Position) return Length;
-   function Raw_Derivative_0 (Jet : Endpoint_Tangent_Jet) return Raw_Vector;
-   function Raw_Derivative_1 (Jet : Endpoint_Tangent_Jet) return Raw_Vector;
-   function Raw_Derivative_2 (Jet : Endpoint_Tangent_Jet) return Raw_Vector;
-   function Raw_Derivative_3 (Jet : Endpoint_Tangent_Jet) return Raw_Vector;
+   function Raw_Derivative_0 (Jet : Endpoint_Tangent_Jet) return Position_Scale;
+   function Raw_Derivative_1 (Jet : Endpoint_Tangent_Jet) return Position_Scale;
+   function Raw_Derivative_2 (Jet : Endpoint_Tangent_Jet) return Position_Scale;
+   function Raw_Derivative_3 (Jet : Endpoint_Tangent_Jet) return Position_Scale;
    procedure Reset_Early_Limiter_Block (Block : out Execution_Block);
 
    procedure Assert_Roundoff_Residual
-     (Residual, Magnitude : Long_Float; Name : String; T : in out Trendy_Test.Operation'Class);
+     (Residual, Magnitude : Dimensionless; Name : String; T : in out Trendy_Test.Operation'Class);
    procedure Check_Helix_Direction (Clockwise : Boolean; T : in out Trendy_Test.Operation'Class);
    procedure Check_Unit_Tangent_Identities
      (Jet : Endpoint_Tangent_Jet; Name : String; T : in out Trendy_Test.Operation'Class);
@@ -120,16 +118,6 @@ package body Prunt.Motion_Planner.Planner.Test is
       return True;
    end Bounds_Are_Zero;
 
-   function Dot (Left, Right : Raw_Vector) return Long_Float is
-      Result : Long_Float := 0.0;
-   begin
-      for Axis in Axis_Name loop
-         Result := Result + Left (Axis) * Right (Axis);
-      end loop;
-
-      return Result;
-   end Dot;
-
    function Point_Distance (Left, Right : Position) return Length is
       Distance_Squared : Dimensionless := 0.0;
    begin
@@ -137,27 +125,27 @@ package body Prunt.Motion_Planner.Planner.Test is
          Distance_Squared := Distance_Squared + ((Left (Axis) - Right (Axis)) / mm)**2;
       end loop;
 
-      return Dimensionless (Sqrt (Long_Float (Distance_Squared))) * mm;
+      return Dimensionless_Math.Sqrt (Distance_Squared) * mm;
    end Point_Distance;
 
-   function Raw_Derivative_0 (Jet : Endpoint_Tangent_Jet) return Raw_Vector is
+   function Raw_Derivative_0 (Jet : Endpoint_Tangent_Jet) return Position_Scale is
    begin
-      return [for Axis in Axis_Name => Long_Float (Jet.Tangent (Axis))];
+      return Jet.Tangent;
    end Raw_Derivative_0;
 
-   function Raw_Derivative_1 (Jet : Endpoint_Tangent_Jet) return Raw_Vector is
+   function Raw_Derivative_1 (Jet : Endpoint_Tangent_Jet) return Position_Scale is
    begin
-      return [for Axis in Axis_Name => Long_Float (Jet.Tangent_Derivative_1 (Axis) * mm)];
+      return [for Axis in Axis_Name => Jet.Tangent_Derivative_1 (Axis) * mm];
    end Raw_Derivative_1;
 
-   function Raw_Derivative_2 (Jet : Endpoint_Tangent_Jet) return Raw_Vector is
+   function Raw_Derivative_2 (Jet : Endpoint_Tangent_Jet) return Position_Scale is
    begin
-      return [for Axis in Axis_Name => Long_Float (Jet.Tangent_Derivative_2 (Axis) * mm**2)];
+      return [for Axis in Axis_Name => Jet.Tangent_Derivative_2 (Axis) * mm**2];
    end Raw_Derivative_2;
 
-   function Raw_Derivative_3 (Jet : Endpoint_Tangent_Jet) return Raw_Vector is
+   function Raw_Derivative_3 (Jet : Endpoint_Tangent_Jet) return Position_Scale is
    begin
-      return [for Axis in Axis_Name => Long_Float (Jet.Tangent_Derivative_3 (Axis) * mm**3)];
+      return [for Axis in Axis_Name => Jet.Tangent_Derivative_3 (Axis) * mm**3];
    end Raw_Derivative_3;
 
    No_Normalization : constant Extrusion_Normalization_Parameters :=
@@ -209,10 +197,10 @@ package body Prunt.Motion_Planner.Planner.Test is
    end Reset_Early_Limiter_Block;
 
    procedure Assert_Roundoff_Residual
-     (Residual, Magnitude : Long_Float; Name : String; T : in out Trendy_Test.Operation'Class)
+     (Residual, Magnitude : Dimensionless; Name : String; T : in out Trendy_Test.Operation'Class)
    is
-      Tolerance : constant Long_Float :=
-        Identity_Tolerance_Factor * Long_Float'Model_Epsilon * Long_Float'Max (1.0, Magnitude);
+      Tolerance : constant Dimensionless :=
+        Identity_Tolerance_Factor * Dimensionless'Model_Epsilon * Dimensionless'Max (1.0, Magnitude);
    begin
       T.Assert (abs Residual <= Tolerance, Name & ": residual" & Residual'Image & ", tolerance" & Tolerance'Image);
    end Assert_Roundoff_Residual;
@@ -226,13 +214,13 @@ package body Prunt.Motion_Planner.Planner.Test is
       Phase_Delta    : constant Dimensionless := (if Clockwise then -5.1 else 5.1);
       End_Phase      : constant Dimensionless := Start_Phase + Phase_Delta;
       Start_Point    : constant Position :=
-        [X_Axis => Center (X_Axis) + Dimensionless (Cos (Long_Float (Start_Phase))) * Radius,
-         Y_Axis => Center (Y_Axis) + Dimensionless (Sin (Long_Float (Start_Phase))) * Radius,
+        [X_Axis => Center (X_Axis) + Dimensionless_Math.Cos (Start_Phase) * Radius,
+         Y_Axis => Center (Y_Axis) + Dimensionless_Math.Sin (Start_Phase) * Radius,
          Z_Axis => Center (Z_Axis),
          E_Axis => Center (E_Axis)];
       End_Point      : constant Position :=
-        [X_Axis => Center (X_Axis) + Dimensionless (Cos (Long_Float (End_Phase))) * Radius,
-         Y_Axis => Center (Y_Axis) + Dimensionless (Sin (Long_Float (End_Phase))) * Radius,
+        [X_Axis => Center (X_Axis) + Dimensionless_Math.Cos (End_Phase) * Radius,
+         Y_Axis => Center (Y_Axis) + Dimensionless_Math.Sin (End_Phase) * Radius,
          Z_Axis => Center (Z_Axis) + 15.0 * mm,
          E_Axis => Center (E_Axis) - 7.0 * mm];
       Primitive      : constant Path_Primitive := Make_Helix_Primitive (Start_Point, End_Point, Center, Clockwise);
@@ -278,17 +266,17 @@ package body Prunt.Motion_Planner.Planner.Test is
    procedure Check_Unit_Tangent_Identities
      (Jet : Endpoint_Tangent_Jet; Name : String; T : in out Trendy_Test.Operation'Class)
    is
-      D0 : constant Raw_Vector := Raw_Derivative_0 (Jet);
-      D1 : constant Raw_Vector := Raw_Derivative_1 (Jet);
-      D2 : constant Raw_Vector := Raw_Derivative_2 (Jet);
-      D3 : constant Raw_Vector := Raw_Derivative_3 (Jet);
+      D0 : constant Position_Scale := Raw_Derivative_0 (Jet);
+      D1 : constant Position_Scale := Raw_Derivative_1 (Jet);
+      D2 : constant Position_Scale := Raw_Derivative_2 (Jet);
+      D3 : constant Position_Scale := Raw_Derivative_3 (Jet);
 
-      D0_D0 : constant Long_Float := Dot (D0, D0);
-      D0_D1 : constant Long_Float := Dot (D0, D1);
-      D0_D2 : constant Long_Float := Dot (D0, D2);
-      D0_D3 : constant Long_Float := Dot (D0, D3);
-      D1_D1 : constant Long_Float := Dot (D1, D1);
-      D1_D2 : constant Long_Float := Dot (D1, D2);
+      D0_D0 : constant Dimensionless := Dot (D0, D0);
+      D0_D1 : constant Dimensionless := Dot (D0, D1);
+      D0_D2 : constant Dimensionless := Dot (D0, D2);
+      D0_D3 : constant Dimensionless := Dot (D0, D3);
+      D1_D1 : constant Dimensionless := Dot (D1, D1);
+      D1_D2 : constant Dimensionless := Dot (D1, D2);
    begin
       Assert_Roundoff_Residual (D0_D0 - 1.0, abs D0_D0 + 1.0, Name & " dot(T,T) = 1", T);
       Assert_Roundoff_Residual (D0_D1, abs D0_D1, Name & " dot(T,T') = 0", T);
@@ -408,7 +396,7 @@ package body Prunt.Motion_Planner.Planner.Test is
 
       --  G1 X100 Y0.<304 zeros>1 and G1 X100 E0.<304 zeros>1 from the origin give a 1E-307 Y direction component or
       --  E density. The axial ceilings 0.999 * 500 / 1E-307 and 0.999 * 50 / 1E-307, and the motor's per-command
-      --  delta ceiling, would exceed Long_Float'Last.
+      --  delta ceiling, would exceed Dimensioned_Float'Last.
       Check (Y_Axis, Ignore_E => True);
       Check (E_Axis, Ignore_E => True);
       Check (E_Axis, Ignore_E => False);
@@ -428,8 +416,8 @@ package body Prunt.Motion_Planner.Planner.Test is
       Center         : constant Position := [others => 0.0 * mm];
       Tiny_Start     : constant Position := [X_Axis => Tiny_Radius, others => 0.0 * mm];
       Tiny_End       : constant Position :=
-        [X_Axis => Dimensionless (Cos (Long_Float (Tiny_Angle))) * Tiny_Radius,
-         Y_Axis => Dimensionless (Sin (Long_Float (Tiny_Angle))) * Tiny_Radius,
+        [X_Axis => Dimensionless_Math.Cos (Tiny_Angle) * Tiny_Radius,
+         Y_Axis => Dimensionless_Math.Sin (Tiny_Angle) * Tiny_Radius,
          others => 0.0 * mm];
       Tiny_Primitive : constant Path_Primitive :=
         Make_Helix_Primitive (Tiny_Start, Tiny_End, Center, Clockwise => False);
@@ -911,12 +899,12 @@ package body Prunt.Motion_Planner.Planner.Test is
       Block       : constant Block_Access := new Execution_Block (3);
       Workspace   : constant Workspace_Access := new Planning_Workspace (Corners_Index'Last);
       Motor_Map   : constant Motor_Position_Map := [others => [others => 0.0 / mm]];
-      Line_Length : constant Long_Float := 900.0;
+      Line_Length : constant Length := 900.0 * mm;
 
       procedure Run_Case (Family : Corner_Family; Turn_Degrees : Positive; Deviation, Miss : Length);
 
       procedure Run_Case (Family : Corner_Family; Turn_Degrees : Positive; Deviation, Miss : Length) is
-         Turn   : constant Long_Float := Long_Float (Turn_Degrees) * Ada.Numerics.Pi / 180.0;
+         Turn   : constant Angle := Dimensionless (Turn_Degrees) * Ada.Numerics.Pi / 180.0;
          Name   : constant String := Family'Image & " at" & Turn_Degrees'Image & " degrees";
          Limits : constant Axial_Deviation_Limits := [others => Deviation];
       begin
@@ -937,11 +925,11 @@ package body Prunt.Motion_Planner.Planner.Test is
                      Shape_Bias               => (if Family = Biased_Biarc then 1.0 else 0.0),
                      others                   => <>));
          end case;
-         Block.Corners (1) := [X_Axis => Dimensionless (-Line_Length) * mm, others => 0.0 * mm];
+         Block.Corners (1) := [X_Axis => -Line_Length, others => 0.0 * mm];
          Block.Corners (2) := [others => 0.0 * mm];
          Block.Corners (3) :=
-           [X_Axis => Dimensionless (Line_Length * Cos (Turn)) * mm,
-            Y_Axis => Dimensionless (Line_Length * Sin (Turn)) * mm,
+           [X_Axis => Line_Length * Dimensionless_Math.Cos (Turn),
+            Y_Axis => Line_Length * Dimensionless_Math.Sin (Turn),
             others => 0.0 * mm];
          for I in Block.Primitives'Range loop
             Block.Primitives (I) := Make_Line_Primitive;
@@ -969,14 +957,15 @@ package body Prunt.Motion_Planner.Planner.Test is
                   declare
                      Point : constant Position :=
                        Point_At_Distance (Block.Corner_Transitions (2), Curve_Length * Dimensionless (I) / 1024.0);
-                     X     : constant Long_Float := Long_Float (Point (X_Axis) / mm);
-                     Y     : constant Long_Float := Long_Float (Point (Y_Axis) / mm);
+                     X     : constant Length := Point (X_Axis);
+                     Y     : constant Length := Point (Y_Axis);
                   begin
                      Nearest := Length'Min (Nearest, Point_Distance (Point, Block.Corners (2)));
                      Farthest :=
                        Length'Max
                          (Farthest,
-                          Dimensionless (Long_Float'Min (abs Y, abs (X * Sin (Turn) - Y * Cos (Turn)))) * mm);
+                          Length'Min
+                            (abs Y, abs (X * Dimensionless_Math.Sin (Turn) - Y * Dimensionless_Math.Cos (Turn))));
                   end;
                end loop;
                T.Assert (Nearest <= Miss + 1.0E-9 * mm, Name & " misses the corner by" & Nearest'Image);
@@ -1615,74 +1604,74 @@ package body Prunt.Motion_Planner.Planner.Test is
 
       type Section_Points is array (0 .. Section_Samples) of Position;
 
-      function Random return Long_Float;
+      function Random return Dimensionless;
       --  A deterministic value in [0, 1).
 
-      function Random return Long_Float is
+      function Random return Dimensionless is
       begin
          State := (State * 1_103_515_245 + 12_345) mod 2_147_483_648;
-         return Long_Float (State) / 2_147_483_648.0;
+         return Dimensionless (State) / 2_147_483_648.0;
       end Random;
 
-      function Between (Low, High : Long_Float) return Long_Float
+      function Between (Low, High : Dimensionless) return Dimensionless
       is (Low + (High - Low) * Random);
 
-      function Planar (X, Y, Z : Long_Float) return Position
-      is ([X_Axis => Dimensionless (X) * mm,
-           Y_Axis => Dimensionless (Y) * mm,
-           Z_Axis => Dimensionless (Z) * mm,
-           E_Axis => 0.0 * mm]);
+      function Planar (X, Y, Z : Length) return Position
+      is ([X_Axis => X, Y_Axis => Y, Z_Axis => Z, E_Axis => 0.0 * mm]);
 
       procedure Place_Primitive
         (Finishing_Corner             : Finishing_Corners_Index;
-         Corner_X, Corner_Y, Corner_Z : Long_Float;
-         Heading                      : Long_Float;
+         Corner_X, Corner_Y, Corner_Z : Length;
+         Heading                      : Angle;
          Leaving                      : Boolean;
          Is_Arc                       : Boolean;
-         Rise                         : Long_Float);
+         Rise                         : Length);
       --  Set the far corner and the primitive of one side of the middle corner, which the primitive meets with
       --  the given heading.
 
       procedure Place_Primitive
         (Finishing_Corner             : Finishing_Corners_Index;
-         Corner_X, Corner_Y, Corner_Z : Long_Float;
-         Heading                      : Long_Float;
+         Corner_X, Corner_Y, Corner_Z : Length;
+         Heading                      : Angle;
          Leaving                      : Boolean;
          Is_Arc                       : Boolean;
-         Rise                         : Long_Float)
+         Rise                         : Length)
       is
          Far       : constant Corners_Index := (if Leaving then Finishing_Corner else Finishing_Corner - 1);
-         Direction : constant Long_Float := (if Leaving then 1.0 else -1.0);
+         Direction : constant Dimensionless := (if Leaving then 1.0 else -1.0);
       begin
          if Is_Arc then
             declare
-               Radius   : constant Long_Float := Between (0.8, 30.0);
-               Side     : constant Long_Float := (if Random < 0.5 then 1.0 else -1.0);
-               Sweep    : constant Long_Float := Between (0.2, 1.4);
-               Centre_X : constant Long_Float := Corner_X - Side * Radius * Sin (Heading);
-               Centre_Y : constant Long_Float := Corner_Y + Side * Radius * Cos (Heading);
-               Turn     : constant Long_Float := Direction * Side * Sweep;
-               Offset_X : constant Long_Float := Corner_X - Centre_X;
-               Offset_Y : constant Long_Float := Corner_Y - Centre_Y;
+               Radius   : constant Length := Between (0.8, 30.0) * mm;
+               Side     : constant Dimensionless := (if Random < 0.5 then 1.0 else -1.0);
+               Sweep    : constant Angle := Between (0.2, 1.4);
+               Centre_X : constant Length := Corner_X - Side * Radius * Dimensionless_Math.Sin (Heading);
+               Centre_Y : constant Length := Corner_Y + Side * Radius * Dimensionless_Math.Cos (Heading);
+               Turn     : constant Angle := Direction * Side * Sweep;
+               Offset_X : constant Length := Corner_X - Centre_X;
+               Offset_Y : constant Length := Corner_Y - Centre_Y;
             begin
                Block.Corners (Far) :=
                  Planar
-                   (Centre_X + Offset_X * Cos (Turn) - Offset_Y * Sin (Turn),
-                    Centre_Y + Offset_X * Sin (Turn) + Offset_Y * Cos (Turn),
+                   (Centre_X + Offset_X * Dimensionless_Math.Cos (Turn) - Offset_Y * Dimensionless_Math.Sin (Turn),
+                    Centre_Y + Offset_X * Dimensionless_Math.Sin (Turn) + Offset_Y * Dimensionless_Math.Cos (Turn),
                     Corner_Z + Direction * Rise);
                Block.Primitives (Finishing_Corner) :=
                  Make_Helix_Primitive
                    (Block.Corners (Finishing_Corner - 1),
                     Block.Corners (Finishing_Corner),
-                    Planar (Centre_X, Centre_Y, 0.0),
+                    Planar (Centre_X, Centre_Y, 0.0 * mm),
                     Clockwise => Side < 0.0);
             end;
          else
             declare
-               Run : constant Long_Float := Direction * Between (0.3, 15.0);
+               Run : constant Length := Direction * Between (0.3, 15.0) * mm;
             begin
                Block.Corners (Far) :=
-                 Planar (Corner_X + Run * Cos (Heading), Corner_Y + Run * Sin (Heading), Corner_Z + Direction * Rise);
+                 Planar
+                   (Corner_X + Run * Dimensionless_Math.Cos (Heading),
+                    Corner_Y + Run * Dimensionless_Math.Sin (Heading),
+                    Corner_Z + Direction * Rise);
                Block.Primitives (Finishing_Corner) := Make_Line_Primitive;
             end;
          end if;
@@ -1775,21 +1764,21 @@ package body Prunt.Motion_Planner.Planner.Test is
             Incoming_Arc : constant Boolean := Case_Number mod 3 = 0;
             Outgoing_Arc : constant Boolean := Case_Number mod 4 >= 2 and then Case_Number mod 3 /= 1;
             Rising       : constant Boolean := Case_Number mod 5 = 0;
-            Uniform      : constant Length := Dimensionless (Between (0.01, 0.2)) * mm;
+            Uniform      : constant Length := Between (0.01, 0.2) * mm;
             Limits       : constant Axial_Deviation_Limits :=
               (if Incoming_Arc or else Outgoing_Arc or else Case_Number mod 2 = 0
                then [E_Axis => 0.0 * mm, others => Uniform]
                else
-                 [X_Axis => Dimensionless (Between (0.01, 0.2)) * mm,
-                  Y_Axis => Dimensionless (Between (0.01, 0.2)) * mm,
-                  Z_Axis => Dimensionless (Between (0.01, 0.2)) * mm,
+                 [X_Axis => Between (0.01, 0.2) * mm,
+                  Y_Axis => Between (0.01, 0.2) * mm,
+                  Z_Axis => Between (0.01, 0.2) * mm,
                   E_Axis => 0.0 * mm]);
-            Miss         : constant Length := Dimensionless (Between (0.01, 0.3)) * mm;
-            Corner_X     : constant Long_Float := Between (-40.0, 40.0);
-            Corner_Y     : constant Long_Float := Between (-40.0, 40.0);
-            Corner_Z     : constant Long_Float := Between (0.0, 10.0);
-            Heading      : constant Long_Float := Between (0.0, 2.0 * Ada.Numerics.Pi);
-            Turn         : constant Long_Float := (if Random < 0.5 then 1.0 else -1.0) * Between (0.04, 2.9);
+            Miss         : constant Length := Between (0.01, 0.3) * mm;
+            Corner_X     : constant Length := Between (-40.0, 40.0) * mm;
+            Corner_Y     : constant Length := Between (-40.0, 40.0) * mm;
+            Corner_Z     : constant Length := Between (0.0, 10.0) * mm;
+            Heading      : constant Angle := Between (0.0, 2.0 * Ada.Numerics.Pi);
+            Turn         : constant Angle := (if Random < 0.5 then 1.0 else -1.0) * Between (0.04, 2.9);
             Name         : constant String := "Case" & Case_Number'Image;
          begin
             Reset_Early_Limiter_Block (Block);
@@ -1799,8 +1788,8 @@ package body Prunt.Motion_Planner.Planner.Test is
                Stereographic_Params =>
                  (Axial_Deviation_Maxes    => Limits,
                   Corner_Miss_Distance_Max => Miss,
-                  Shape_Bias               => Dimensionless (Long_Float (Case_Number mod 7 - 3) / 3.0),
-                  Circularity              => Dimensionless (Long_Float (Case_Number mod 3) / 2.0)));
+                  Shape_Bias               => Dimensionless (Case_Number mod 7 - 3) / 3.0,
+                  Circularity              => Dimensionless (Case_Number mod 3) / 2.0));
             Block.Corners (2) := Planar (Corner_X, Corner_Y, Corner_Z);
             Place_Primitive
               (2,
@@ -1810,7 +1799,7 @@ package body Prunt.Motion_Planner.Planner.Test is
                Heading,
                False,
                Incoming_Arc,
-               (if Rising then Between (0.05, 3.0) else 0.0));
+               (if Rising then Between (0.05, 3.0) * mm else 0.0 * mm));
             Place_Primitive
               (3,
                Corner_X,
@@ -1819,7 +1808,7 @@ package body Prunt.Motion_Planner.Planner.Test is
                Heading + Turn,
                True,
                Outgoing_Arc,
-               (if Rising then Between (0.05, 3.0) else 0.0));
+               (if Rising then Between (0.05, 3.0) * mm else 0.0 * mm));
 
             Normalize_And_Blend (Block, Motor_Map, Workspace);
 
@@ -2136,29 +2125,29 @@ package body Prunt.Motion_Planner.Planner.Test is
       --  implies follows the arcs' turning angles, not the equal trims, and its warp's closure is longer than the
       --  path at every width, so this corner used to fail its repairs and stop.
       declare
-         Left_Radius  : constant Long_Float := 20.0;
-         Right_Radius : constant Long_Float := 4.5;
+         Left_Radius  : constant Length := 20.0 * mm;
+         Right_Radius : constant Length := 4.5 * mm;
       begin
          Reset_Early_Limiter_Block (Block.all);
          Block.Corners (1) :=
-           [X_Axis => Dimensionless (-Left_Radius * Sin (0.5)) * mm,
-            Y_Axis => Dimensionless (Left_Radius * (1.0 - Cos (0.5))) * mm,
+           [X_Axis => -Left_Radius * Dimensionless_Math.Sin (0.5),
+            Y_Axis => Left_Radius * (1.0 - Dimensionless_Math.Cos (0.5)),
             others => 0.0 * mm];
          Block.Corners (3) :=
-           [X_Axis => Dimensionless (Right_Radius * Sin (1.0)) * mm,
-            Y_Axis => Dimensionless (-Right_Radius * (1.0 - Cos (1.0))) * mm,
+           [X_Axis => Right_Radius * Dimensionless_Math.Sin (1.0),
+            Y_Axis => -Right_Radius * (1.0 - Dimensionless_Math.Cos (1.0)),
             others => 0.0 * mm];
          Block.Primitives (2) :=
            Make_Helix_Primitive
              (Block.Corners (1),
               Block.Corners (2),
-              [Y_Axis => Dimensionless (Left_Radius) * mm, others => 0.0 * mm],
+              [Y_Axis => Left_Radius, others => 0.0 * mm],
               Clockwise => False);
          Block.Primitives (3) :=
            Make_Helix_Primitive
              (Block.Corners (2),
               Block.Corners (3),
-              [Y_Axis => Dimensionless (-Right_Radius) * mm, others => 0.0 * mm],
+              [Y_Axis => -Right_Radius, others => 0.0 * mm],
               Clockwise => True);
          T.Assert
            (Block.Primitives (2).Kind = Helix_Primitive_Kind and then Block.Primitives (3).Kind = Helix_Primitive_Kind,
@@ -2802,32 +2791,30 @@ package body Prunt.Motion_Planner.Planner.Test is
       Step          : constant Time := 1.0E-4 * s;
       Executed_Time : Time := 0.0 * s;
 
-      function E_At (At_Time : Time) return Long_Float;
+      function E_At (At_Time : Time) return Length;
 
-      function E_At (At_Time : Time) return Long_Float is
+      function E_At (At_Time : Time) return Length is
          Remaining : Time := At_Time;
       begin
          for I in Block.Primitives'Range loop
             if Remaining <= Segment_Time (Block'Access, I) or else I = Block.N_Corners then
                return
-                 Long_Float
-                   (Segment_Pos_At_Time
-                      (Block'Access, I, Time'Max (0.0 * s, Time'Min (Remaining, Segment_Time (Block'Access, I))))
-                         (E_Axis)
-                    / mm);
+                 Segment_Pos_At_Time
+                   (Block'Access, I, Time'Max (0.0 * s, Time'Min (Remaining, Segment_Time (Block'Access, I))))
+                   (E_Axis);
             end if;
             Remaining := Remaining - Segment_Time (Block'Access, I);
          end loop;
-         return Long_Float (Block.Corners (Block.N_Corners) (E_Axis) / mm);
+         return Block.Corners (Block.N_Corners) (E_Axis);
       end E_At;
 
-      H       : constant Long_Float := Long_Float (Step / s);
-      Limits  : constant array (1 .. 4) of Long_Float :=
-        [Long_Float (Block.Params.Axial_Velocity_Maxes (E_Axis) / (mm / s)),
-         Long_Float (Block.Params.Axial_Acceleration_Maxes (E_Axis) / (mm / s**2)),
-         Long_Float (Block.Params.Axial_Jerk_Maxes (E_Axis) / (mm / s**3)),
-         Long_Float (Block.Params.Axial_Snap_Maxes (E_Axis) / (mm / s**4))];
-      Peaks   : array (1 .. 4) of Long_Float := [others => 0.0];
+      Limits  : constant array (1 .. 4) of Dimensionless :=
+        [Block.Params.Axial_Velocity_Maxes (E_Axis) / (mm / s),
+         Block.Params.Axial_Acceleration_Maxes (E_Axis) / (mm / s**2),
+         Block.Params.Axial_Jerk_Maxes (E_Axis) / (mm / s**3),
+         Block.Params.Axial_Snap_Maxes (E_Axis) / (mm / s**4)];
+      Peaks   : array (1 .. 4) of Dimensionless := [others => 0.0];
+      --  The configured limit and the executed peak of each time derivative of E, element Order in mm/s**Order.
       At_Time : Time;
    begin
       for I in Block.Primitives'Range loop
@@ -2836,16 +2823,18 @@ package body Prunt.Motion_Planner.Planner.Test is
       At_Time := 2.0 * Step;
       while At_Time <= Executed_Time - 2.0 * Step loop
          declare
-            M2 : constant Long_Float := E_At (At_Time - 2.0 * Step);
-            M1 : constant Long_Float := E_At (At_Time - Step);
-            C0 : constant Long_Float := E_At (At_Time);
-            P1 : constant Long_Float := E_At (At_Time + Step);
-            P2 : constant Long_Float := E_At (At_Time + 2.0 * Step);
+            M2 : constant Length := E_At (At_Time - 2.0 * Step);
+            M1 : constant Length := E_At (At_Time - Step);
+            C0 : constant Length := E_At (At_Time);
+            P1 : constant Length := E_At (At_Time + Step);
+            P2 : constant Length := E_At (At_Time + 2.0 * Step);
          begin
-            Peaks (1) := Long_Float'Max (Peaks (1), abs (P1 - M1) / (2.0 * H));
-            Peaks (2) := Long_Float'Max (Peaks (2), abs (P1 - 2.0 * C0 + M1) / H**2);
-            Peaks (3) := Long_Float'Max (Peaks (3), abs (P2 - 2.0 * P1 + 2.0 * M1 - M2) / (2.0 * H**3));
-            Peaks (4) := Long_Float'Max (Peaks (4), abs (P2 - 4.0 * P1 + 6.0 * C0 - 4.0 * M1 + M2) / H**4);
+            Peaks (1) := Dimensionless'Max (Peaks (1), abs (P1 - M1) / (2.0 * Step) / (mm / s));
+            Peaks (2) := Dimensionless'Max (Peaks (2), abs (P1 - 2.0 * C0 + M1) / Step**2 / (mm / s**2));
+            Peaks (3) :=
+              Dimensionless'Max (Peaks (3), abs (P2 - 2.0 * P1 + 2.0 * M1 - M2) / (2.0 * Step**3) / (mm / s**3));
+            Peaks (4) :=
+              Dimensionless'Max (Peaks (4), abs (P2 - 4.0 * P1 + 6.0 * C0 - 4.0 * M1 + M2) / Step**4 / (mm / s**4));
          end;
          At_Time := At_Time + Step / 3.0;
       end loop;
@@ -3026,16 +3015,18 @@ package body Prunt.Motion_Planner.Planner.Test is
               (Start_Distance => Block.Extrusion_Transitions (I - 1).Half_Width,
                Distance       =>
                  Total - Block.Extrusion_Transitions (I - 1).Half_Width - Block.Extrusion_Transitions (I).Half_Width));
-         Limits : constant array (1 .. 4) of Long_Float :=
-           [Long_Float (Whole.Velocity (E_Axis)),
-            Long_Float (Whole.Acceleration (E_Axis) * mm),
-            Long_Float (Whole.Jerk (E_Axis) * mm**2),
-            Long_Float (Whole.Snap (E_Axis) * mm**3)];
-         Peaks  : array (1 .. 4) of Long_Float := [others => 0.0];
-         H      : constant Long_Float := 1.0E-2;
+         Limits : constant array (1 .. 4) of Dimensionless :=
+           [Whole.Velocity (E_Axis),
+            Whole.Acceleration (E_Axis) * mm,
+            Whole.Jerk (E_Axis) * mm**2,
+            Whole.Snap (E_Axis) * mm**3];
+         Peaks  : array (1 .. 4) of Dimensionless := [others => 0.0];
+         --  The analytical bound and the executed peak of each distance derivative of E, element Order in
+         --  mm**(1 - Order).
+         H      : constant Length := 1.0E-2 * mm;
 
-         function E (D : Long_Float) return Long_Float
-         is (Long_Float (Extrusion_At_Distance (Block'Access, I, Dimensionless (D) * mm) / mm));
+         function E (D : Length) return Length
+         is (Extrusion_At_Distance (Block'Access, I, D));
       begin
          T.Assert
            (Block.Extrusion_Transitions (I - 1).Half_Width > 0.0 * mm
@@ -3048,17 +3039,19 @@ package body Prunt.Motion_Planner.Planner.Test is
             "Between its transitions a segment has only its own density");
          for K in 3 .. 997 loop
             declare
-               D  : constant Long_Float := Long_Float (Total / mm) * Long_Float (K) / 1000.0;
-               M2 : constant Long_Float := E (D - 2.0 * H);
-               M1 : constant Long_Float := E (D - H);
-               C0 : constant Long_Float := E (D);
-               P1 : constant Long_Float := E (D + H);
-               P2 : constant Long_Float := E (D + 2.0 * H);
+               D  : constant Length := Total * Dimensionless (K) / 1000.0;
+               M2 : constant Length := E (D - 2.0 * H);
+               M1 : constant Length := E (D - H);
+               C0 : constant Length := E (D);
+               P1 : constant Length := E (D + H);
+               P2 : constant Length := E (D + 2.0 * H);
             begin
-               Peaks (1) := Long_Float'Max (Peaks (1), abs (P1 - M1) / (2.0 * H));
-               Peaks (2) := Long_Float'Max (Peaks (2), abs (P1 - 2.0 * C0 + M1) / H**2);
-               Peaks (3) := Long_Float'Max (Peaks (3), abs (P2 - 2.0 * P1 + 2.0 * M1 - M2) / (2.0 * H**3));
-               Peaks (4) := Long_Float'Max (Peaks (4), abs (P2 - 4.0 * P1 + 6.0 * C0 - 4.0 * M1 + M2) / H**4);
+               Peaks (1) := Dimensionless'Max (Peaks (1), abs (P1 - M1) / (2.0 * H));
+               Peaks (2) := Dimensionless'Max (Peaks (2), abs (P1 - 2.0 * C0 + M1) / H**2 * mm);
+               Peaks (3) :=
+                 Dimensionless'Max (Peaks (3), abs (P2 - 2.0 * P1 + 2.0 * M1 - M2) / (2.0 * H**3) * mm**2);
+               Peaks (4) :=
+                 Dimensionless'Max (Peaks (4), abs (P2 - 4.0 * P1 + 6.0 * C0 - 4.0 * M1 + M2) / H**4 * mm**3);
             end;
          end loop;
          for Order in Peaks'Range loop
@@ -3418,7 +3411,7 @@ package body Prunt.Motion_Planner.Planner.Test is
               (Block.Limited_Segment_Feedrates (2) = Initial_Limit,
                "Geometry retries retain the tangential velocity cap in the same scalar coordinates");
             T.Assert
-              (Initial_Limit <= (if Ignore_E then 10.0 else 10.0 / Dimensionless (Sqrt (2.0))) * mm / s,
+              (Initial_Limit <= (if Ignore_E then 10.0 else 10.0 / Dimensionless_Math.Sqrt (2.0)) * mm / s,
                "The tangential cap uses the configured XYZ or XYZE metric");
          end;
       end loop;
@@ -3588,7 +3581,8 @@ package body Prunt.Motion_Planner.Planner.Test is
       Block     : aliased Execution_Block (4);
       Motor_Map : Motor_Position_Map := [others => [others => 0.0 / mm]];
       Smooth    : Boolean := False;
-      type Numbers is array (Positive range <>) of Long_Float;
+      type Numbers is array (Positive range <>) of Dimensionless;
+      --  Time derivatives of E or their limits, element Order in mm/s**Order.
 
       procedure Check_Segment (I : Finishing_Corners_Index);
       procedure Check_Segment (I : Finishing_Corners_Index) is
@@ -3617,20 +3611,23 @@ package body Prunt.Motion_Planner.Planner.Test is
                Local              : constant Time :=
                  Time'Max (0.0 * s, Time'Min (Total_Time (Profile), At_Time - Prefix));
                D                  : Length;
-               V                  : Long_Float;
-               A, J, Snap_Raw, Cr : Long_Float := 0.0;
-               Density            : constant Long_Float := Long_Float (Block.Extrusion_Densities (I));
+               V                  : Velocity;
+               A                  : Acceleration := 0.0 * mm / s**2;
+               J                  : Jerk := 0.0 * mm / s**3;
+               Sn                 : Snap := 0.0 * mm / s**4;
+               Cr                 : Crackle := 0.0 * mm / s**5;
+               Density            : constant Dimensionless := Block.Extrusion_Densities (I);
                E                  : Numbers (1 .. 5);
 
                procedure Sample (Part : Feedrate_Profile; U : Time; Cm : Crackle; V0 : Velocity; Offset : Length);
                procedure Sample (Part : Feedrate_Profile; U : Time; Cm : Crackle; V0 : Velocity; Offset : Length) is
                begin
                   D := Offset + Distance_At_Time (Part, U, Cm, V0);
-                  V := Long_Float (Velocity_At_Time (Part, U, Cm, V0) / (mm / s));
-                  A := Long_Float (Acceleration_At_Time (Part, U, Cm) / (mm / s**2));
-                  J := Long_Float (Jerk_At_Time (Part, U, Cm) / (mm / s**3));
-                  Snap_Raw := Long_Float (Snap_At_Time (Part, U, Cm) / (mm / s**4));
-                  Cr := Long_Float (Crackle_At_Time (Part, U, Cm) / (mm / s**5));
+                  V := Velocity_At_Time (Part, U, Cm, V0);
+                  A := Acceleration_At_Time (Part, U, Cm);
+                  J := Jerk_At_Time (Part, U, Cm);
+                  Sn := Snap_At_Time (Part, U, Cm);
+                  Cr := Crackle_At_Time (Part, U, Cm);
                end Sample;
             begin
                if At_Time < Prefix and then Ends.Enabled then
@@ -3642,7 +3639,7 @@ package body Prunt.Motion_Planner.Planner.Test is
                      0.0 * mm);
                elsif At_Time < Prefix then
                   D := At_Time * Start_Vel;
-                  V := Long_Float (Start_Vel / (mm / s));
+                  V := Start_Vel;
                elsif At_Time > Prefix + Total_Time (Profile) and then Ends.Enabled then
                   Sample
                     (Ends.Suffix.Profile,
@@ -3651,14 +3648,19 @@ package body Prunt.Motion_Planner.Planner.Test is
                      Ends.Suffix.Boundary_Velocity,
                      Window.Start_Distance + Window.Distance);
                elsif At_Time > Prefix + Total_Time (Profile) then
-                  V := Long_Float (Block.Corner_Velocity_Limits (I) / (mm / s));
+                  V := Block.Corner_Velocity_Limits (I);
                   D :=
                     Window.Start_Distance + Window.Distance
                     + (At_Time - Prefix - Total_Time (Profile)) * Block.Corner_Velocity_Limits (I);
                else
                   Sample (Profile, Local, C, Start_Vel, Window.Start_Distance);
                end if;
-               E := [Density * V, Density * A, Density * J, Density * Snap_Raw, Density * Cr];
+               E :=
+                 [Density * V / (mm / s),
+                  Density * A / (mm / s**2),
+                  Density * J / (mm / s**3),
+                  Density * Sn / (mm / s**4),
+                  Density * Cr / (mm / s**5)];
                T.Assert
                  (abs (Segment_Pos_At_Time (Block'Access, I, At_Time) (E_Axis)
                        - (Block.Extrusion_Reference_Positions (I - 1) + Block.Extrusion_Densities (I) * D))
@@ -3697,7 +3699,7 @@ package body Prunt.Motion_Planner.Planner.Test is
                      P1 : constant Position := Segment_Pos_At_Time (Block'Access, I, At_Time + DT);
                   begin
                      T.Assert
-                       (Smooth or else abs (Long_Float ((P1 (E_Axis) - P0 (E_Axis)) / DT / (mm / s)) - E (1)) < 0.001,
+                       (Smooth or else abs ((P1 (E_Axis) - P0 (E_Axis)) / DT / (mm / s) - E (1)) < 0.001,
                         "Executed E velocity agrees with the independently differentiated profile");
                   end;
                end if;
@@ -4816,8 +4818,8 @@ package body Prunt.Motion_Planner.Planner.Test is
          Phase := 0.0;
          for I in Block.Corners'Range loop
             Block.Corners (I) :=
-              [X_Axis => Radius * Dimensionless (Cos (Long_Float (Phase))) * mm,
-               Y_Axis => Radius * Dimensionless (Sin (Long_Float (Phase))) * mm,
+              [X_Axis => Radius * Dimensionless_Math.Cos (Phase) * mm,
+               Y_Axis => Radius * Dimensionless_Math.Sin (Phase) * mm,
                others => 0.0 * mm];
             Phase := Phase + 0.001 + 1.0 * Random**3;
             if I > Block.Corners'First then
@@ -5943,16 +5945,16 @@ package body Prunt.Motion_Planner.Planner.Test is
       --  is not on an axis, so reconstructing it from its phase would not be exact.
       for Step in 0 .. 11 loop
          declare
-            Theta       : constant Long_Float := 2.0 * Ada.Numerics.Pi * (Long_Float (Step) + 0.37) / 12.0;
+            Theta       : constant Angle := 2.0 * Ada.Numerics.Pi * (Dimensionless (Step) + 0.37) / 12.0;
             Start       : constant Position :=
-              [X_Axis => 5.0 * mm * Dimensionless (Cos (Theta)),
-               Y_Axis => 5.0 * mm * Dimensionless (Sin (Theta)),
+              [X_Axis => 5.0 * mm * Dimensionless_Math.Cos (Theta),
+               Y_Axis => 5.0 * mm * Dimensionless_Math.Sin (Theta),
                others => 0.0 * mm];
             Finish      : constant Position := [Start with delta Z_Axis => 2.0 * mm];
             Travel      : constant Position :=
               [Finish with delta
-                 X_Axis => Finish (X_Axis) - 10.0 * mm * Dimensionless (Sin (Theta)),
-                 Y_Axis => Finish (Y_Axis) + 10.0 * mm * Dimensionless (Cos (Theta))];
+                 X_Axis => Finish (X_Axis) - 10.0 * mm * Dimensionless_Math.Sin (Theta),
+                 Y_Axis => Finish (Y_Axis) + 10.0 * mm * Dimensionless_Math.Cos (Theta)];
             Left, Right : aliased Execution_Block (2);
          begin
             Configure (Left, Helical => True);

@@ -18,7 +18,6 @@
 --------------------------------------------------
 
 with Ada.Numerics;
-with Ada.Numerics.Long_Elementary_Functions;
 with Prunt.Motion_Planner.Stereographic_Curves;
 with Trendy_Test; use Trendy_Test;
 
@@ -29,7 +28,7 @@ package body Prunt.Motion_Planner.Corner_Transitions.Test is
    Dense_Samples      : constant Positive := 1_024;
    Derivative_Samples : constant Positive := 512;
    Geometry_Tolerance : constant Length := 2.0E-5 * mm;
-   Numeric_Tolerance  : constant Long_Float := 2.0E-10;
+   Numeric_Tolerance  : constant Dimensionless := 2.0E-10;
 
    Origin    : constant Position := [others => 0.0 * mm];
    R4_Origin : constant Position := [X_Axis => 2.0 * mm, Y_Axis => -3.0 * mm, Z_Axis => 5.0 * mm, E_Axis => 7.0 * mm];
@@ -79,35 +78,36 @@ package body Prunt.Motion_Planner.Corner_Transitions.Test is
    is
       Bounds       : constant Unit_Speed_Axial_Derivative_Bounds := Derivative_Bounds (Transition);
       In_Bounds    : Boolean := True;
-      Worst_Excess : Long_Float := 0.0;
-      K            : constant Long_Float := Long_Float (mm / Arc.Radius);
+      Worst_Excess : Dimensionless := 0.0;
+      K            : constant Curvature := 1.0 / Arc.Radius;
    begin
       for Sample in 0 .. Derivative_Samples loop
          declare
-            Theta : constant Long_Float :=
-              Long_Float (Arc.Sweep) * Long_Float (Sample) / Long_Float (Derivative_Samples);
-            C     : constant Long_Float := Ada.Numerics.Long_Elementary_Functions.Cos (Theta);
-            Sine  : constant Long_Float := Ada.Numerics.Long_Elementary_Functions.Sin (Theta);
+            Theta : constant Dimensionless := Arc.Sweep * Dimensionless (Sample) / Dimensionless (Derivative_Samples);
+            C     : constant Dimensionless := Math.Cos (Theta);
+            Sine  : constant Dimensionless := Math.Sin (Theta);
          begin
             for Axis in Axis_Name loop
                declare
-                  U      : constant Long_Float := Long_Float (Arc.Radial_Start (Axis));
-                  V      : constant Long_Float := Long_Float (Arc.Tangent_Start (Axis));
-                  Values : constant array (Positive range 1 .. 5) of Long_Float :=
+                  U      : constant Dimensionless := Arc.Radial_Start (Axis);
+                  V      : constant Dimensionless := Arc.Tangent_Start (Axis);
+                  --  The n-th derivative of a unit-speed arc and its bound are in mm**(1 - n), so each order is
+                  --  compared, and its excess reported, as a multiple of that unit.
+                  Values : constant array (Positive range 1 .. 5) of Dimensionless :=
                     [abs (-U * Sine + V * C),
-                     abs ((-U * C - V * Sine) * K),
-                     abs ((U * Sine - V * C) * K**2),
-                     abs ((U * C + V * Sine) * K**3),
-                     abs ((-U * Sine + V * C) * K**4)];
-                  Limits : constant array (Positive range 1 .. 5) of Long_Float :=
-                    [Long_Float (Bounds.Velocity (Axis)),
-                     Long_Float (Bounds.Acceleration (Axis) * mm),
-                     Long_Float (Bounds.Jerk (Axis) * mm**2),
-                     Long_Float (Bounds.Snap (Axis) * mm**3),
-                     Long_Float (Bounds.Crackle (Axis) * mm**4)];
+                     abs ((-U * C - V * Sine) * K) * mm,
+                     abs ((U * Sine - V * C) * K**2) * mm**2,
+                     abs ((U * C + V * Sine) * K**3) * mm**3,
+                     abs ((-U * Sine + V * C) * K**4) * mm**4];
+                  Limits : constant array (Positive range 1 .. 5) of Dimensionless :=
+                    [Bounds.Velocity (Axis),
+                     Bounds.Acceleration (Axis) * mm,
+                     Bounds.Jerk (Axis) * mm**2,
+                     Bounds.Snap (Axis) * mm**3,
+                     Bounds.Crackle (Axis) * mm**4];
                begin
                   for Order in Values'Range loop
-                     Worst_Excess := Long_Float'Max (Worst_Excess, Values (Order) - Limits (Order));
+                     Worst_Excess := Dimensionless'Max (Worst_Excess, Values (Order) - Limits (Order));
                      In_Bounds :=
                        In_Bounds and then Values (Order) <= Limits (Order) * (1.0 + Numeric_Tolerance) + 1.0E-12;
                   end loop;

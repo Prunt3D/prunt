@@ -69,13 +69,10 @@ package body Prunt.Integration_Test_Harness is
    subtype Motor_Position is Generic_Types.Motor_Position;
    subtype Loop_Move_Setup is Generic_Types.Loop_Move_Setup;
 
-   type Axis_Name is (X_Axis, Y_Axis, Z_Axis, E_Axis);
-   type Axis_Position is array (Axis_Name) of Long_Float;
-
    Base_Sample_Rate_Hz                    : constant Positive := 2_000;
    Sample_Rate_Hz                         : constant Positive := 10_000;
    Sample_Rate_Scale                      : constant Positive := Sample_Rate_Hz / Base_Sample_Rate_Hz;
-   Sample_Period_S                        : constant Long_Float := 1.0 / Long_Float (Sample_Rate_Hz);
+   Sample_Period                          : constant Time := s / Dimensionless (Sample_Rate_Hz);
    Command_Queue_Capacity                 : constant Positive := 128;
    Hardware_Maximum_Loop_Move_Tail_Length : constant Positive := Command_Queue_Capacity - 1;
    Short_Empty_Wait_Limit                 : constant Natural := 50;
@@ -85,21 +82,24 @@ package body Prunt.Integration_Test_Harness is
    Idle_Stable_Position_Count             : constant Natural := 20;
    Submit_Timeout_S                       : constant Duration := 300.0;
 
+   Motor_Unit_Distance : constant Length := 1.0 * mm;
+   --  How far a motor moves its axis per unit of Motor_Position, as the Distance_Per_Rotation override sets it.
+
    type Sample is record
-      T            : Long_Float := 0.0;
-      Position     : Axis_Position := [others => 0.0];
-      Velocity     : Axis_Position := [others => 0.0];
-      Acceleration : Axis_Position := [others => 0.0];
-      Jerk         : Axis_Position := [others => 0.0];
-      Snap         : Axis_Position := [others => 0.0];
-      Crackle      : Axis_Position := [others => 0.0];
+      T            : Time := 0.0 * s;
+      Position     : Prunt.Position := [others => 0.0 * mm];
+      Velocity     : Axial_Velocities := [others => 0.0 * mm / s];
+      Acceleration : Axial_Accelerations := [others => 0.0 * mm / s**2];
+      Jerk         : Axial_Jerks := [others => 0.0 * mm / s**3];
+      Snap         : Axial_Snaps := [others => 0.0 * mm / s**4];
+      Crackle      : Axial_Crackles := [others => 0.0 * mm / s**5];
       Command      : Command_Index := 0;
    end record;
 
    package Sample_Vectors is new Ada.Containers.Vectors (Positive, Sample);
 
    type Event is record
-      T       : Long_Float := 0.0;
+      T       : Time := 0.0 * s;
       Kind    : Unbounded_String;
       Label   : Unbounded_String;
       Target  : Unbounded_String;
@@ -145,13 +145,13 @@ package body Prunt.Integration_Test_Harness is
          Tail_Length : Loop_Move_Tail_Index;
          Timed_Out   : out Boolean);
       procedure Record_Executed_Reset_Position (Pos : Motor_Position);
-      function Current_Time return Long_Float;
-      function Current_Position return Axis_Position;
-      function Max_Position_Offset return Axis_Position;
+      function Current_Time return Time;
+      function Current_Position return Position;
+      function Max_Position_Offset return Position;
       --  Largest distance, per axis, between the reported position and where the motors really are, at any executed
       --  command or now. A position reset never moves the motors, so a reset away from the current position offsets
       --  every later command until another reset undoes it. Homing that sets a new position offsets it too.
-      function Current_Position_Offset return Axis_Position;
+      function Current_Position_Offset return Position;
       --  Distance, per axis, between the reported position and where the motors really are now. Unlike
       --  Max_Position_Offset this tells apart a homing offset that must persist from a later reset that undoes it.
       function Last_Executed return Command_Index;
@@ -164,18 +164,18 @@ package body Prunt.Integration_Test_Harness is
       Head                   : Positive := 1;
       Tail                   : Positive := 1;
       Started                : Boolean := False;
-      Now_S                  : Long_Float := 0.0;
-      Last_Pos               : Axis_Position := [others => 0.0];
+      Now                    : Time := 0.0 * s;
+      Last_Pos               : Position := [others => 0.0 * mm];
       Last_Motor_Pos         : Motor_Position := [others => 0.0];
-      Last_Vel               : Axis_Position := [others => 0.0];
-      Last_Accel             : Axis_Position := [others => 0.0];
-      Last_Jerk              : Axis_Position := [others => 0.0];
-      Last_Snap              : Axis_Position := [others => 0.0];
+      Last_Vel               : Axial_Velocities := [others => 0.0 * mm / s];
+      Last_Accel             : Axial_Accelerations := [others => 0.0 * mm / s**2];
+      Last_Jerk              : Axial_Jerks := [others => 0.0 * mm / s**3];
+      Last_Snap              : Axial_Snaps := [others => 0.0 * mm / s**4];
       Last_Command           : Command_Index := 0;
       Has_Pending_Loop_Setup : Boolean := False;
       Pending_Loop_Setup     : Loop_Move_Setup := (others => <>);
-      Position_Offset        : Axis_Position := [others => 0.0];
-      Max_Command_Offset     : Axis_Position := [others => 0.0];
+      Position_Offset        : Position := [others => 0.0 * mm];
+      Max_Command_Offset     : Position := [others => 0.0 * mm];
       Samples                : Sample_Vectors.Vector;
       Events                 : Event_Vectors.Vector;
    end Machine;
@@ -190,12 +190,12 @@ package body Prunt.Integration_Test_Harness is
       Stop_Message : Unbounded_String;
    end Controller_Task_State;
 
-   procedure Advance_By (Delta_S : Long_Float; Empty_Wait_Limit : Natural := Short_Empty_Wait_Limit);
-   procedure Advance_To (Target_S : Long_Float; Empty_Wait_Limit : Natural := Short_Empty_Wait_Limit);
-   procedure Advance_Until_Idle (Timeout_S : Long_Float);
+   procedure Advance_By (Step : Time; Empty_Wait_Limit : Natural := Short_Empty_Wait_Limit);
+   procedure Advance_To (Target : Time; Empty_Wait_Limit : Natural := Short_Empty_Wait_Limit);
+   procedure Advance_Until_Idle (Timeout : Time);
    procedure Assert (Condition : Boolean; Message : String);
    function Axis_Label (Axis : Axis_Name) return String;
-   function Axis_Value (Position : Axis_Position; Name : String) return Long_Float;
+   function Axis_Value (Pos : Position; Name : String) return Length;
    function Build_Config_Overrides return Config.Config_Override_Vectors.Vector;
    procedure Enqueue_Command (Command : Queued_Command);
    procedure Setup_For_Loop_Move (Setup : Loop_Move_Setup);
@@ -204,7 +204,13 @@ package body Prunt.Integration_Test_Harness is
    function Find_Scenario_Path (Name : String) return String;
    function Get_Board_Specific_Documentation (Key : Virtual_String) return Virtual_String;
    function Get_Extra_HTTP_Content (Name : Virtual_String) return access constant Ada.Streams.Stream_Element_Array;
-   function Image (Value : Long_Float) return String;
+   function Image (Value : Dimensionless) return String;
+   function JSON_Length (Value : JSON_Value) return Length;
+   --  A number of millimetres in a scenario.
+   function JSON_Temperature (Value : JSON_Value) return Temperature;
+   --  A number of degrees Celsius in a scenario.
+   function JSON_Time (Value : JSON_Value) return Time;
+   --  A number of seconds in a scenario.
    function Reset_Position_Value (Pos : Motor_Position) return String;
    procedure Log_Event
      (Kind : String; Label : String; Target : String := ""; Value : String := ""; Command : Command_Index := 0);
@@ -217,12 +223,12 @@ package body Prunt.Integration_Test_Harness is
         access procedure (Command : Virtual_String; Succeeded : out Boolean; Command_ID : out Gcode_Command_ID);
       Submit_File : access procedure (Path : Virtual_String; Succeeded : out Boolean);
       Cancel      : access procedure (Succeeded : out Boolean));
-   procedure Run_Cancel_At (Time_S : Long_Float; Cancel : access procedure (Succeeded : out Boolean));
+   procedure Run_Cancel_At (At_Time : Time; Cancel : access procedure (Succeeded : out Boolean));
    procedure Run_Expectations (Expect : JSON_Value);
-   function To_Axis_Position (Pos : Motor_Position) return Axis_Position;
-   procedure Wait_For_Event (Expected_Event : JSON_Value; Timeout_S : Long_Float);
+   function To_Position (Pos : Motor_Position) return Position;
+   procedure Wait_For_Event (Expected_Event : JSON_Value; Timeout : Time);
    procedure Wait_For_Gcode_Ready;
-   procedure Wait_For_Motion (Minimum_New_Samples : Natural; Timeout_S : Long_Float);
+   procedure Wait_For_Motion (Minimum_New_Samples : Natural; Timeout : Time);
    procedure Wait_Until_Idle (Last_Command_Index : Command_Index);
 
    procedure Enable_Motor (Motor : Motor_Name);
@@ -252,13 +258,12 @@ package body Prunt.Integration_Test_Harness is
    end Power_Supply_State;
 
    protected Thermistor_State is
-      procedure Set (New_Value_C : Long_Float);
-      function Get_C return Long_Float;
+      procedure Set (New_Value : Temperature);
+      function Get return Temperature;
    private
-      Value_C : Long_Float := 25.0;
+      Value : Temperature := 25.0 * celsius;
    end Thermistor_State;
-   --  What the dummy thermistor reads in degrees Celsius. It stays at 25 C unless a "set_thermistor_temperature"
-   --  action changes it.
+   --  What the dummy thermistor reads. It stays at 25 C unless a "set_thermistor_temperature" action changes it.
 
    Hardware : constant Generic_Types.Hardware_Parameters :=
      (Motor_Hardware                   =>
@@ -319,15 +324,15 @@ package body Prunt.Integration_Test_Harness is
    end Power_Supply_State;
 
    protected body Thermistor_State is
-      procedure Set (New_Value_C : Long_Float) is
+      procedure Set (New_Value : Temperature) is
       begin
-         Value_C := New_Value_C;
+         Value := New_Value;
       end Set;
 
-      function Get_C return Long_Float is
+      function Get return Temperature is
       begin
-         return Value_C;
-      end Get_C;
+         return Value;
+      end Get;
    end Thermistor_State;
 
    protected body Machine is
@@ -356,7 +361,7 @@ package body Prunt.Integration_Test_Harness is
       entry Record_Reset_Position (Pos : Motor_Position) when Count < Command_Queue_Capacity or else not Started is
       begin
          if not Started and then Count = 0 then
-            Last_Pos := To_Axis_Position (Pos);
+            Last_Pos := To_Position (Pos);
             Started := True;
             Record_Event ("machine", "reset_position", Value => Reset_Position_Value (Pos), Command => Last_Command);
          else
@@ -372,29 +377,29 @@ package body Prunt.Integration_Test_Harness is
          Head := 1;
          Tail := 1;
          Started := False;
-         Now_S := 0.0;
-         Last_Pos := [others => 0.0];
+         Now := 0.0 * s;
+         Last_Pos := [others => 0.0 * mm];
          Last_Motor_Pos := [others => 0.0];
-         Last_Vel := [others => 0.0];
-         Last_Accel := [others => 0.0];
-         Last_Jerk := [others => 0.0];
-         Last_Snap := [others => 0.0];
+         Last_Vel := [others => 0.0 * mm / s];
+         Last_Accel := [others => 0.0 * mm / s**2];
+         Last_Jerk := [others => 0.0 * mm / s**3];
+         Last_Snap := [others => 0.0 * mm / s**4];
          Last_Command := 0;
          Has_Pending_Loop_Setup := False;
          Pending_Loop_Setup := (others => <>);
-         Position_Offset := [others => 0.0];
-         Max_Command_Offset := [others => 0.0];
+         Position_Offset := [others => 0.0 * mm];
+         Max_Command_Offset := [others => 0.0 * mm];
          Samples.Clear;
          Events.Clear;
       end Clear;
 
       procedure Clear_Trace is
       begin
-         Now_S := 0.0;
-         Last_Vel := [others => 0.0];
-         Last_Accel := [others => 0.0];
-         Last_Jerk := [others => 0.0];
-         Last_Snap := [others => 0.0];
+         Now := 0.0 * s;
+         Last_Vel := [others => 0.0 * mm / s];
+         Last_Accel := [others => 0.0 * mm / s**2];
+         Last_Jerk := [others => 0.0 * mm / s**3];
+         Last_Snap := [others => 0.0 * mm / s**4];
          Last_Command := 0;
          Samples.Clear;
          Events.Clear;
@@ -427,7 +432,7 @@ package body Prunt.Integration_Test_Harness is
       begin
          Events.Append
            (Event'
-              (T       => Now_S,
+              (T       => Now,
                Kind    => To_Unbounded_String (Kind),
                Label   => To_Unbounded_String (Label),
                Target  => To_Unbounded_String (Target),
@@ -436,22 +441,22 @@ package body Prunt.Integration_Test_Harness is
       end Record_Event;
 
       procedure Record_Executed_Command (Command : Queued_Command) is
-         New_Pos     : constant Axis_Position := To_Axis_Position (Command.Pos);
-         New_Vel     : Axis_Position;
-         New_Accel   : Axis_Position;
-         New_Jerk    : Axis_Position;
-         New_Snap    : Axis_Position;
-         New_Crackle : Axis_Position;
+         New_Pos     : constant Position := To_Position (Command.Pos);
+         New_Vel     : Axial_Velocities;
+         New_Accel   : Axial_Accelerations;
+         New_Jerk    : Axial_Jerks;
+         New_Snap    : Axial_Snaps;
+         New_Crackle : Axial_Crackles;
       begin
-         Now_S := Now_S + Sample_Period_S;
+         Now := Now + Sample_Period;
 
          for Axis in Axis_Name loop
-            Max_Command_Offset (Axis) := Long_Float'Max (Max_Command_Offset (Axis), abs Position_Offset (Axis));
-            New_Vel (Axis) := (New_Pos (Axis) - Last_Pos (Axis)) / Sample_Period_S;
-            New_Accel (Axis) := (New_Vel (Axis) - Last_Vel (Axis)) / Sample_Period_S;
-            New_Jerk (Axis) := (New_Accel (Axis) - Last_Accel (Axis)) / Sample_Period_S;
-            New_Snap (Axis) := (New_Jerk (Axis) - Last_Jerk (Axis)) / Sample_Period_S;
-            New_Crackle (Axis) := (New_Snap (Axis) - Last_Snap (Axis)) / Sample_Period_S;
+            Max_Command_Offset (Axis) := Length'Max (Max_Command_Offset (Axis), abs Position_Offset (Axis));
+            New_Vel (Axis) := (New_Pos (Axis) - Last_Pos (Axis)) / Sample_Period;
+            New_Accel (Axis) := (New_Vel (Axis) - Last_Vel (Axis)) / Sample_Period;
+            New_Jerk (Axis) := (New_Accel (Axis) - Last_Accel (Axis)) / Sample_Period;
+            New_Snap (Axis) := (New_Jerk (Axis) - Last_Jerk (Axis)) / Sample_Period;
+            New_Crackle (Axis) := (New_Snap (Axis) - Last_Snap (Axis)) / Sample_Period;
          end loop;
 
          Last_Pos := New_Pos;
@@ -464,7 +469,7 @@ package body Prunt.Integration_Test_Harness is
 
          Samples.Append
            (Sample'
-              (T            => Now_S,
+              (T            => Now,
                Position     => New_Pos,
                Velocity     => New_Vel,
                Acceleration => New_Accel,
@@ -515,7 +520,7 @@ package body Prunt.Integration_Test_Harness is
       end Record_Executed_Loop_Command;
 
       procedure Record_Executed_Reset_Position (Pos : Motor_Position) is
-         New_Pos : constant Axis_Position := To_Axis_Position (Pos);
+         New_Pos : constant Position := To_Position (Pos);
       begin
          for Axis in Axis_Name loop
             Position_Offset (Axis) := @ + New_Pos (Axis) - Last_Pos (Axis);
@@ -523,29 +528,29 @@ package body Prunt.Integration_Test_Harness is
 
          Last_Pos := New_Pos;
          Last_Motor_Pos := Pos;
-         Last_Vel := [others => 0.0];
-         Last_Accel := [others => 0.0];
-         Last_Jerk := [others => 0.0];
-         Last_Snap := [others => 0.0];
+         Last_Vel := [others => 0.0 * mm / s];
+         Last_Accel := [others => 0.0 * mm / s**2];
+         Last_Jerk := [others => 0.0 * mm / s**3];
+         Last_Snap := [others => 0.0 * mm / s**4];
          Record_Event ("machine", "reset_position", Value => Reset_Position_Value (Pos), Command => Last_Command);
       end Record_Executed_Reset_Position;
 
-      function Current_Time return Long_Float is
+      function Current_Time return Time is
       begin
-         return Now_S;
+         return Now;
       end Current_Time;
 
-      function Current_Position return Axis_Position is
+      function Current_Position return Position is
       begin
          return Last_Pos;
       end Current_Position;
 
-      function Max_Position_Offset return Axis_Position is
+      function Max_Position_Offset return Position is
       begin
-         return [for Axis in Axis_Name => Long_Float'Max (Max_Command_Offset (Axis), abs Position_Offset (Axis))];
+         return [for Axis in Axis_Name => Length'Max (Max_Command_Offset (Axis), abs Position_Offset (Axis))];
       end Max_Position_Offset;
 
-      function Current_Position_Offset return Axis_Position is
+      function Current_Position_Offset return Position is
       begin
          return Position_Offset;
       end Current_Position_Offset;
@@ -630,47 +635,53 @@ package body Prunt.Integration_Test_Harness is
       end case;
    end Axis_Label;
 
-   function Axis_Value (Position : Axis_Position; Name : String) return Long_Float is
+   function Axis_Value (Pos : Position; Name : String) return Length is
    begin
       if Name = "X" then
-         return Position (X_Axis);
+         return Pos (X_Axis);
       elsif Name = "Y" then
-         return Position (Y_Axis);
+         return Pos (Y_Axis);
       elsif Name = "Z" then
-         return Position (Z_Axis);
+         return Pos (Z_Axis);
       elsif Name = "E" then
-         return Position (E_Axis);
+         return Pos (E_Axis);
       else
          raise Constraint_Error with "Unknown axis name: " & Name;
       end if;
    end Axis_Value;
 
-   function Image (Value : Long_Float) return String is
+   function Image (Value : Dimensionless) return String is
    begin
-      return Ada.Strings.Fixed.Trim (Long_Float'Image (Value), Ada.Strings.Both);
+      return Ada.Strings.Fixed.Trim (Dimensionless'Image (Value), Ada.Strings.Both);
    end Image;
+
+   function JSON_Length (Value : JSON_Value) return Length is (Dimensionless'(Value.Get) * mm);
+
+   function JSON_Temperature (Value : JSON_Value) return Temperature is (Dimensionless'(Value.Get) * celsius);
+
+   function JSON_Time (Value : JSON_Value) return Time is (Dimensionless'(Value.Get) * s);
 
    function Reset_Position_Value (Pos : Motor_Position) return String is
    begin
       return
         "X="
-        & Image (Long_Float (Pos (X_Motor)))
+        & Image (Pos (X_Motor))
         & " Y="
-        & Image (Long_Float (Pos (Y_Motor)))
+        & Image (Pos (Y_Motor))
         & " Z="
-        & Image (Long_Float (Pos (Z_Motor)))
+        & Image (Pos (Z_Motor))
         & " E="
-        & Image (Long_Float (Pos (E_Motor)));
+        & Image (Pos (E_Motor));
    end Reset_Position_Value;
 
-   function To_Axis_Position (Pos : Motor_Position) return Axis_Position is
+   function To_Position (Pos : Motor_Position) return Position is
    begin
       return
-        [X_Axis => Long_Float (Pos (X_Motor)),
-         Y_Axis => Long_Float (Pos (Y_Motor)),
-         Z_Axis => Long_Float (Pos (Z_Motor)),
-         E_Axis => Long_Float (Pos (E_Motor))];
-   end To_Axis_Position;
+        [X_Axis => Pos (X_Motor) * Motor_Unit_Distance,
+         Y_Axis => Pos (Y_Motor) * Motor_Unit_Distance,
+         Z_Axis => Pos (Z_Motor) * Motor_Unit_Distance,
+         E_Axis => Pos (E_Motor) * Motor_Unit_Distance];
+   end To_Position;
 
    procedure Assert (Condition : Boolean; Message : String) is
    begin
@@ -689,12 +700,12 @@ package body Prunt.Integration_Test_Harness is
       Machine.Record_Event (Kind, Label, Target, Value, Command);
    end Log_Event;
 
-   procedure Advance_By (Delta_S : Long_Float; Empty_Wait_Limit : Natural := Short_Empty_Wait_Limit) is
+   procedure Advance_By (Step : Time; Empty_Wait_Limit : Natural := Short_Empty_Wait_Limit) is
    begin
-      Advance_To (Machine.Current_Time + Delta_S, Empty_Wait_Limit);
+      Advance_To (Machine.Current_Time + Step, Empty_Wait_Limit);
    end Advance_By;
 
-   procedure Advance_To (Target_S : Long_Float; Empty_Wait_Limit : Natural := Short_Empty_Wait_Limit) is
+   procedure Advance_To (Target : Time; Empty_Wait_Limit : Natural := Short_Empty_Wait_Limit) is
       Item        : Machine_Queue_Item;
       Found       : Boolean;
       Empty_Waits : Natural := 0;
@@ -705,7 +716,7 @@ package body Prunt.Integration_Test_Harness is
       Tail_Item   : Machine_Queue_Item;
       Tail_Found  : Boolean;
    begin
-      while Machine.Current_Time < Target_S loop
+      while Machine.Current_Time < Target loop
          Assert (not Controller_Task_State.Stopped, Controller_Task_State.Message);
          Machine.Dequeue (Item, Found);
 
@@ -751,20 +762,20 @@ package body Prunt.Integration_Test_Harness is
       end loop;
    end Advance_To;
 
-   procedure Advance_Until_Idle (Timeout_S : Long_Float) is
-      Sim_Deadline          : constant Long_Float := Machine.Current_Time + Timeout_S;
+   procedure Advance_Until_Idle (Timeout : Time) is
+      Sim_Deadline          : constant Time := Machine.Current_Time + Timeout;
       Wall_Deadline         : constant Ada.Calendar.Time := Ada.Calendar."+" (Ada.Calendar.Clock, Duration (120.0));
-      Last_Pos              : Axis_Position := Machine.Current_Position;
+      Last_Pos              : Position := Machine.Current_Position;
       Start_Event_Count     : constant Natural := Machine.Event_Count;
       Start_Sample_Count    : constant Natural := Machine.Sample_Count;
       Stable_Position_Count : Natural := 0;
 
-      function Same_Position (Left, Right : Axis_Position) return Boolean;
+      function Same_Position (Left, Right : Position) return Boolean;
 
-      function Same_Position (Left, Right : Axis_Position) return Boolean is
+      function Same_Position (Left, Right : Position) return Boolean is
       begin
          for Axis in Axis_Name loop
-            if abs (Left (Axis) - Right (Axis)) > 1.0E-5 then
+            if abs (Left (Axis) - Right (Axis)) > 1.0E-5 * mm then
                return False;
             end if;
          end loop;
@@ -773,7 +784,7 @@ package body Prunt.Integration_Test_Harness is
       end Same_Position;
    begin
       loop
-         Advance_By (0.01);
+         Advance_By (0.01 * s);
 
          declare
             Current_Event_Count : constant Natural := Machine.Event_Count;
@@ -955,7 +966,7 @@ package body Prunt.Integration_Test_Harness is
              "Direct_Entry",
              "Direct_Entry",
              "Distance_Per_Rotation"],
-            Create (Long_Float'(1.0)));
+            Create (Long_Float (Motor_Unit_Distance / mm)));
       end loop;
 
       Add_Override
@@ -1056,7 +1067,7 @@ package body Prunt.Integration_Test_Harness is
    end Build_Config_Overrides;
 
    Integration_Config_Path        : constant String := "integration_test_config.json";
-   Integration_Interpolation_Time : constant Time := Dimensionless (Sample_Period_S) * s;
+   Integration_Interpolation_Time : constant Time := Sample_Period;
 
    package Controller_Instance is new
      Prunt.Controller
@@ -1159,26 +1170,26 @@ package body Prunt.Integration_Test_Harness is
       Deadline : constant Ada.Calendar.Time := Ada.Calendar."+" (Ada.Calendar.Clock, Duration (20.0));
    begin
       while not Controller_Instance.Ready_For_Gcode loop
-         Advance_By (0.005, 20);
+         Advance_By (0.005 * s, 20);
          delay 0.001;
          Assert (Ada.Calendar.Clock < Deadline, "Timed out waiting for controller G-code processor.");
       end loop;
    end Wait_For_Gcode_Ready;
 
-   procedure Wait_For_Motion (Minimum_New_Samples : Natural; Timeout_S : Long_Float) is
+   procedure Wait_For_Motion (Minimum_New_Samples : Natural; Timeout : Time) is
       Start_Sample_Count : constant Natural := Machine.Sample_Count;
       Target_Samples     : constant Natural := Start_Sample_Count + Minimum_New_Samples;
-      Deadline           : constant Ada.Calendar.Time := Ada.Calendar."+" (Ada.Calendar.Clock, Duration (Timeout_S));
+      Deadline           : constant Ada.Calendar.Time := Ada.Calendar."+" (Ada.Calendar.Clock, Duration (Timeout / s));
    begin
       while Machine.Sample_Count < Target_Samples loop
-         Advance_By (0.002, Submit_Empty_Wait_Limit);
+         Advance_By (0.002 * s, Submit_Empty_Wait_Limit);
          delay 0.001;
          Assert (Ada.Calendar.Clock < Deadline, "Timed out waiting for deterministic motion samples.");
       end loop;
    end Wait_For_Motion;
 
-   procedure Wait_For_Event (Expected_Event : JSON_Value; Timeout_S : Long_Float) is
-      Deadline : constant Ada.Calendar.Time := Ada.Calendar."+" (Ada.Calendar.Clock, Duration (Timeout_S));
+   procedure Wait_For_Event (Expected_Event : JSON_Value; Timeout : Time) is
+      Deadline : constant Ada.Calendar.Time := Ada.Calendar."+" (Ada.Calendar.Clock, Duration (Timeout / s));
    begin
       while Event_Match_Count
               (Expected_Event_Field (Expected_Event, "kind"),
@@ -1187,7 +1198,7 @@ package body Prunt.Integration_Test_Harness is
                Expected_Event_Field (Expected_Event, "value"))
         = 0
       loop
-         Advance_By (0.002);
+         Advance_By (0.002 * s);
          delay 0.001;
          Assert
            (Ada.Calendar.Clock < Deadline,
@@ -1195,12 +1206,12 @@ package body Prunt.Integration_Test_Harness is
       end loop;
    end Wait_For_Event;
 
-   procedure Run_Cancel_At (Time_S : Long_Float; Cancel : access procedure (Succeeded : out Boolean)) is
+   procedure Run_Cancel_At (At_Time : Time; Cancel : access procedure (Succeeded : out Boolean)) is
    begin
-      Advance_To (Time_S, Cancel_Empty_Wait_Limit);
+      Advance_To (At_Time, Cancel_Empty_Wait_Limit);
       Assert
-        (Machine.Current_Time >= Time_S,
-         "Timed out waiting for motion before cancellation time " & Image (Time_S) & "s.");
+        (Machine.Current_Time >= At_Time,
+         "Timed out waiting for motion before cancellation time " & Image (At_Time / s) & "s.");
       Log_Event ("cancel", "cancel_requested");
 
       declare
@@ -1246,7 +1257,7 @@ package body Prunt.Integration_Test_Harness is
          Deadline : constant Ada.Calendar.Time := Ada.Calendar."+" (Ada.Calendar.Clock, Duration (10.0));
       begin
          while not Cancel_Result.Done loop
-            Advance_By (0.002);
+            Advance_By (0.002 * s);
             delay 0.001;
             if Ada.Calendar.Clock >= Deadline then
                --  Leaving this block waits for Canceller, so a stuck cancellation would otherwise hang the scenario
@@ -1301,14 +1312,14 @@ package body Prunt.Integration_Test_Harness is
             while not Success loop
                Submit (Command, Success, Command_ID);
                exit when Success;
-               Advance_By (0.002, Submit_Empty_Wait_Limit);
+               Advance_By (0.002 * s, Submit_Empty_Wait_Limit);
                Assert (Ada.Calendar.Clock < Deadline, "Timed out submitting G-code command.");
             end loop;
 
             Assert
               (Success, "Controller rejected G-code command: " & VSS.Strings.Conversions.To_UTF_8_String (Command));
             Assert (Command_ID /= 0, "Controller accepted a G-code command without assigning an ID.");
-            Advance_By (0.002, Submit_Empty_Wait_Limit);
+            Advance_By (0.002 * s, Submit_Empty_Wait_Limit);
          end;
       elsif Kind = "submit_control" then
          --  Parse "body", an object, as a machine control request to control/"action", as the web server does, and
@@ -1348,7 +1359,7 @@ package body Prunt.Integration_Test_Harness is
                  Result
                  in Prunt.Machine_Control.Accepted | Prunt.Machine_Control.Applied | Prunt.Machine_Control.Rejected
                  or else Action.Has_Field ("expect_result");
-               Advance_By (0.002, Submit_Empty_Wait_Limit);
+               Advance_By (0.002 * s, Submit_Empty_Wait_Limit);
                Assert (Ada.Calendar.Clock < Deadline, "Timed out submitting control request " & Action_Name & ".");
             end loop;
 
@@ -1383,7 +1394,7 @@ package body Prunt.Integration_Test_Harness is
             Assert
               ((Result = Prunt.Machine_Control.Accepted) = (Command_ID /= 0),
                "Controller assigned an ID to a control request exactly when it accepted it.");
-            Advance_By (0.002, Submit_Empty_Wait_Limit);
+            Advance_By (0.002 * s, Submit_Empty_Wait_Limit);
          end;
       elsif Kind = "submit_gcode_file" then
          declare
@@ -1411,7 +1422,7 @@ package body Prunt.Integration_Test_Harness is
                while not Success loop
                   Submit_File (Path, Success);
                   exit when Success;
-                  Advance_By (0.002, Submit_Empty_Wait_Limit);
+                  Advance_By (0.002 * s, Submit_Empty_Wait_Limit);
                   Assert (Ada.Calendar.Clock < Deadline, "Timed out submitting G-code file.");
                end loop;
             end;
@@ -1485,73 +1496,78 @@ package body Prunt.Integration_Test_Harness is
       elsif Kind = "real_time_delay" then
          --  Let controller tasks run without advancing the simulated machine. The step generator stops once the
          --  hardware queue is full, so the planner and G-code processor can fill their queues ahead of motion.
-         delay Duration (Long_Float'(Action.Get ("duration_s").Get));
+         delay Duration (JSON_Time (Action.Get ("duration_s")) / s);
       elsif Kind = "advance_to_s" then
-         Advance_To (Long_Float'(Action.Get ("time_s").Get), Long_Empty_Wait_Limit);
+         Advance_To (JSON_Time (Action.Get ("time_s")), Long_Empty_Wait_Limit);
       elsif Kind = "advance_by_s" then
-         Advance_By (Long_Float'(Action.Get ("duration_s").Get), Long_Empty_Wait_Limit);
+         Advance_By (JSON_Time (Action.Get ("duration_s")), Long_Empty_Wait_Limit);
       elsif Kind = "wait_for_motion" then
          declare
             Sample_Count : Natural := 1;
-            Timeout      : Long_Float := 60.0;
+            Timeout      : Time := 60.0 * s;
          begin
             if Action.Has_Field ("sample_count") then
                Sample_Count := Natural'(Action.Get ("sample_count").Get);
             end if;
             if Action.Has_Field ("timeout_s") then
-               Timeout := Action.Get ("timeout_s").Get;
+               Timeout := JSON_Time (Action.Get ("timeout_s"));
             end if;
 
             Wait_For_Motion (Sample_Count, Timeout);
          end;
       elsif Kind = "wait_for_event" then
          declare
-            Timeout : Long_Float := 10.0;
+            Timeout : Time := 10.0 * s;
          begin
             if Action.Has_Field ("timeout_s") then
-               Timeout := Action.Get ("timeout_s").Get;
+               Timeout := JSON_Time (Action.Get ("timeout_s"));
             end if;
 
             Wait_For_Event (Action.Get ("event"), Timeout);
          end;
       elsif Kind = "cancel_at_s" then
-         Run_Cancel_At (Long_Float'(Action.Get ("time_s").Get), Cancel);
+         Run_Cancel_At (JSON_Time (Action.Get ("time_s")), Cancel);
       elsif Kind = "set_thermistor_temperature" then
-         Thermistor_State.Set (Long_Float'(Action.Get ("temperature_c").Get));
+         Thermistor_State.Set (JSON_Temperature (Action.Get ("temperature_c")));
       elsif Kind = "check_position" then
          --  Check the position reached so far, as the "final_position" expectation does at the end. This shows where
          --  the machine is while it waits, for example during a pause or resume.
          declare
-            Pos       : constant Axis_Position := Machine.Current_Position;
-            Tolerance : Long_Float := 0.01;
+            Pos       : constant Position := Machine.Current_Position;
+            Tolerance : Length := 0.01 * mm;
 
             procedure Check_Axis (Name : Virtual_String; Value : JSON_Value);
 
             procedure Check_Axis (Name : Virtual_String; Value : JSON_Value) is
                Name_String : constant String := VSS.Strings.Conversions.To_UTF_8_String (Name);
-               Expected    : constant Long_Float := Value.Get;
-               Actual      : constant Long_Float := Axis_Value (Pos, Name_String);
+               Expected    : constant Length := JSON_Length (Value);
+               Actual      : constant Length := Axis_Value (Pos, Name_String);
             begin
                Assert
                  (abs (Actual - Expected) <= Tolerance,
-                  "Axis " & Name_String & " position was " & Image (Actual) & ", expected " & Image (Expected));
+                  "Axis "
+                  & Name_String
+                  & " position was "
+                  & Image (Actual / mm)
+                  & ", expected "
+                  & Image (Expected / mm));
             end Check_Axis;
          begin
             if Action.Has_Field ("tolerance") then
-               Tolerance := Action.Get ("tolerance").Get;
+               Tolerance := JSON_Length (Action.Get ("tolerance"));
             end if;
             Action.Get ("position").Map_JSON_Object (Check_Axis'Access);
          end;
       elsif Kind = "pause" then
          declare
-            Timeout           : Long_Float := 20.0;
+            Timeout           : Time := 20.0 * s;
             Wait_Until_Paused : Boolean := True;
          begin
             if Action.Has_Field ("wait_until_paused") then
                Wait_Until_Paused := Action.Get ("wait_until_paused").Get;
             end if;
             if Action.Has_Field ("timeout_s") then
-               Timeout := Action.Get ("timeout_s").Get;
+               Timeout := JSON_Time (Action.Get ("timeout_s"));
             end if;
 
             Log_Event ("pause", "pause_requested");
@@ -1559,13 +1575,14 @@ package body Prunt.Integration_Test_Harness is
 
             if Wait_Until_Paused then
                declare
-                  Deadline : constant Ada.Calendar.Time := Ada.Calendar."+" (Ada.Calendar.Clock, Duration (Timeout));
+                  Deadline : constant Ada.Calendar.Time :=
+                    Ada.Calendar."+" (Ada.Calendar.Clock, Duration (Timeout / s));
                begin
                   --  Keep the short empty-queue limit so the state is checked again whenever the queue stays empty.
                   --  The step generator can pause with nothing left to run, for example when idle with no park move,
                   --  and Long_Empty_Wait_Limit would spend at least 10 s waiting for commands that never come.
                   while not Controller_Instance.Stepgen_Paused loop
-                     Advance_By (0.01);
+                     Advance_By (0.01 * s);
                      delay 0.001;
                      --  With the queue empty, Advance_By can wait past the deadline after the pause, which counts.
                      Assert
@@ -1586,7 +1603,7 @@ package body Prunt.Integration_Test_Harness is
 
             while not Controller_Task_State.Stopped loop
                begin
-                  Advance_By (0.01, Long_Empty_Wait_Limit);
+                  Advance_By (0.01 * s, Long_Empty_Wait_Limit);
                exception
                   when others =>
                      if not Controller_Task_State.Stopped then
@@ -1601,14 +1618,14 @@ package body Prunt.Integration_Test_Harness is
          end;
       elsif Kind = "resume" then
          declare
-            Timeout            : Long_Float := 20.0;
+            Timeout            : Time := 20.0 * s;
             Wait_Until_Resumed : Boolean := True;
          begin
             if Action.Has_Field ("wait_until_resumed") then
                Wait_Until_Resumed := Action.Get ("wait_until_resumed").Get;
             end if;
             if Action.Has_Field ("timeout_s") then
-               Timeout := Action.Get ("timeout_s").Get;
+               Timeout := JSON_Time (Action.Get ("timeout_s"));
             end if;
 
             Log_Event ("pause", "resume_requested");
@@ -1616,13 +1633,14 @@ package body Prunt.Integration_Test_Harness is
 
             if Wait_Until_Resumed then
                declare
-                  Deadline : constant Ada.Calendar.Time := Ada.Calendar."+" (Ada.Calendar.Clock, Duration (Timeout));
+                  Deadline : constant Ada.Calendar.Time :=
+                    Ada.Calendar."+" (Ada.Calendar.Clock, Duration (Timeout / s));
                begin
                   --  As for pause. The step generator clears its paused state only after queueing the resume plan's
                   --  last command. When no motion follows the resume, a step can run out of commands before it
                   --  reaches its target time, and waiting for more would outlast the deadline.
                   while Controller_Instance.Stepgen_Paused loop
-                     Advance_By (0.01);
+                     Advance_By (0.01 * s);
                      delay 0.001;
                      --  As for pause, a resume seen after the deadline counts.
                      Assert
@@ -1644,7 +1662,7 @@ package body Prunt.Integration_Test_Harness is
             use all type Prunt.Print_Time_Estimates.Print_Progress;
 
             Min_Passes : Natural := 1;
-            Timeout    : Long_Float := 60.0;
+            Timeout    : Time := 60.0 * s;
             Deadline   : Ada.Calendar.Time;
             Estimate   : Controller_Instance.Print_Time_Estimate;
          begin
@@ -1652,9 +1670,9 @@ package body Prunt.Integration_Test_Harness is
                Min_Passes := Natural'(Action.Get ("min_passes").Get);
             end if;
             if Action.Has_Field ("timeout_s") then
-               Timeout := Action.Get ("timeout_s").Get;
+               Timeout := JSON_Time (Action.Get ("timeout_s"));
             end if;
-            Deadline := Ada.Calendar."+" (Ada.Calendar.Clock, Duration (Timeout));
+            Deadline := Ada.Calendar."+" (Ada.Calendar.Clock, Duration (Timeout / s));
             loop
                Estimate := Controller_Instance.Get_Print_Time_Estimate;
                exit when
@@ -1676,9 +1694,9 @@ package body Prunt.Integration_Test_Harness is
                "progress",
                Value =>
                  "unsmoothed_remaining_s="
-                 & Image (Long_Float (Progress_Remaining / s))
+                 & Image (Progress_Remaining / s)
                  & " error_bound_s="
-                 & Image (Long_Float (Progress_Error / s))
+                 & Image (Progress_Error / s)
                  & " passes="
                  & Estimate.Passes'Image
                  & " executed_line="
@@ -1688,10 +1706,10 @@ package body Prunt.Integration_Test_Harness is
          end;
       elsif Kind = "wait_idle" then
          declare
-            Timeout : Long_Float := 10.0;
+            Timeout : Time := 10.0 * s;
          begin
             if Action.Has_Field ("timeout_s") then
-               Timeout := Action.Get ("timeout_s").Get;
+               Timeout := JSON_Time (Action.Get ("timeout_s"));
             end if;
             Advance_Until_Idle (Timeout);
          end;
@@ -1701,7 +1719,7 @@ package body Prunt.Integration_Test_Harness is
    end Run_Action;
 
    procedure Run_Expectations (Expect : JSON_Value) is
-      Pos : constant Axis_Position := Machine.Current_Position;
+      Pos : constant Position := Machine.Current_Position;
    begin
       if Expect.Has_Field ("estimate") then
          --  Fields: "timeout_s" (real time to wait for the estimate, default 120), "time_matches_samples_within" (the
@@ -1717,14 +1735,14 @@ package body Prunt.Integration_Test_Harness is
             use all type Prunt.Print_Time_Estimates.Print_Progress;
 
             Estimate_Expect : constant JSON_Value := Expect.Get ("estimate");
-            Timeout         : Long_Float := 120.0;
+            Timeout         : Time := 120.0 * s;
             Deadline        : Ada.Calendar.Time;
             Estimate        : Controller_Instance.Print_Time_Estimate;
          begin
             if Estimate_Expect.Has_Field ("timeout_s") then
-               Timeout := Estimate_Expect.Get ("timeout_s").Get;
+               Timeout := JSON_Time (Estimate_Expect.Get ("timeout_s"));
             end if;
-            Deadline := Ada.Calendar."+" (Ada.Calendar.Clock, Duration (Timeout));
+            Deadline := Ada.Calendar."+" (Ada.Calendar.Clock, Duration (Timeout / s));
             loop
                Estimate := Controller_Instance.Get_Print_Time_Estimate;
                exit when Estimate.Phase in Estimated | Estimate_Cancelled;
@@ -1738,17 +1756,17 @@ package body Prunt.Integration_Test_Harness is
 
             if Estimate_Expect.Has_Field ("time_matches_samples_within") then
                declare
-                  Fraction  : constant Long_Float := Estimate_Expect.Get ("time_matches_samples_within").Get;
-                  Executed  : constant Long_Float :=
-                    Long_Float (Machine.Sample_Count - Samples_At_File_Submit) * Sample_Period_S;
-                  Estimated : constant Long_Float := Long_Float (Estimate.Known_Time / s);
+                  Fraction  : constant Dimensionless := Estimate_Expect.Get ("time_matches_samples_within").Get;
+                  Executed  : constant Time :=
+                    Dimensionless (Machine.Sample_Count - Samples_At_File_Submit) * Sample_Period;
+                  Estimated : constant Time := Estimate.Known_Time;
                begin
                   Assert
                     (abs (Estimated - Executed) <= Fraction * Executed,
                      "The print-time estimate was"
-                     & Estimated'Image
+                     & Dimensionless'Image (Estimated / s)
                      & " s, but the file's commands took"
-                     & Executed'Image
+                     & Dimensionless'Image (Executed / s)
                      & " s.");
                end;
             end if;
@@ -1756,17 +1774,18 @@ package body Prunt.Integration_Test_Harness is
             if Estimate_Expect.Has_Field ("manual_time_matches_samples_within") then
                Assert (Manual_Estimate_Recorded, "No estimate_gcode_file action recorded a manual estimate.");
                declare
-                  Fraction  : constant Long_Float := Estimate_Expect.Get ("manual_time_matches_samples_within").Get;
-                  Executed  : constant Long_Float :=
-                    Long_Float (Machine.Sample_Count - Samples_At_File_Submit) * Sample_Period_S;
-                  Estimated : constant Long_Float := Long_Float (Manual_Estimate_Time / s);
+                  Fraction  : constant Dimensionless :=
+                    Estimate_Expect.Get ("manual_time_matches_samples_within").Get;
+                  Executed  : constant Time :=
+                    Dimensionless (Machine.Sample_Count - Samples_At_File_Submit) * Sample_Period;
+                  Estimated : constant Time := Manual_Estimate_Time;
                begin
                   Assert
                     (abs (Estimated - Executed) <= Fraction * Executed,
                      "The manual estimate was"
-                     & Estimated'Image
+                     & Dimensionless'Image (Estimated / s)
                      & " s, but the file's commands took"
-                     & Executed'Image
+                     & Dimensionless'Image (Executed / s)
                      & " s.");
                end;
             end if;
@@ -1786,18 +1805,17 @@ package body Prunt.Integration_Test_Harness is
             if Estimate_Expect.Has_Field ("progress_matches_samples_within_s") then
                Assert (Progress_Recorded, "No record_estimate_progress action recorded the estimate's progress.");
                declare
-                  Tolerance : constant Long_Float :=
-                    Estimate_Expect.Get ("progress_matches_samples_within_s").Get + Long_Float (Progress_Error / s);
-                  Actual    : constant Long_Float :=
-                    Long_Float (Machine.Sample_Count - Progress_Samples) * Sample_Period_S;
-                  Estimated : constant Long_Float := Long_Float (Progress_Remaining / s);
+                  Tolerance : constant Time :=
+                    JSON_Time (Estimate_Expect.Get ("progress_matches_samples_within_s")) + Progress_Error;
+                  Actual    : constant Time := Dimensionless (Machine.Sample_Count - Progress_Samples) * Sample_Period;
+                  Estimated : constant Time := Progress_Remaining;
                begin
                   Assert
                     (abs (Estimated - Actual) <= Tolerance,
                      "The running file's estimate left"
-                     & Estimated'Image
+                     & Dimensionless'Image (Estimated / s)
                      & " s, but its commands took"
-                     & Actual'Image
+                     & Dimensionless'Image (Actual / s)
                      & " s more.");
                end;
             end if;
@@ -1812,22 +1830,27 @@ package body Prunt.Integration_Test_Harness is
 
       if Expect.Has_Field ("final_position") then
          declare
-            Tolerance : Long_Float := 0.01;
+            Tolerance : Length := 0.01 * mm;
 
             procedure Check_Axis (Name : Virtual_String; Value : JSON_Value);
 
             procedure Check_Axis (Name : Virtual_String; Value : JSON_Value) is
                Name_String : constant String := VSS.Strings.Conversions.To_UTF_8_String (Name);
-               Expected    : constant Long_Float := Value.Get;
-               Actual      : constant Long_Float := Axis_Value (Pos, Name_String);
+               Expected    : constant Length := JSON_Length (Value);
+               Actual      : constant Length := Axis_Value (Pos, Name_String);
             begin
                Assert
                  (abs (Actual - Expected) <= Tolerance,
-                  "Axis " & Name_String & " final position was " & Image (Actual) & ", expected " & Image (Expected));
+                  "Axis "
+                  & Name_String
+                  & " final position was "
+                  & Image (Actual / mm)
+                  & ", expected "
+                  & Image (Expected / mm));
             end Check_Axis;
          begin
             if Expect.Has_Field ("position_tolerance") then
-               Tolerance := Expect.Get ("position_tolerance").Get;
+               Tolerance := JSON_Length (Expect.Get ("position_tolerance"));
             end if;
             Expect.Get ("final_position").Map_JSON_Object (Check_Axis'Access);
          end;
@@ -1839,12 +1862,17 @@ package body Prunt.Integration_Test_Harness is
 
             procedure Check_Axis (Name : Virtual_String; Value : JSON_Value) is
                Name_String : constant String := VSS.Strings.Conversions.To_UTF_8_String (Name);
-               Max_Value   : constant Long_Float := Value.Get;
-               Actual      : constant Long_Float := Axis_Value (Pos, Name_String);
+               Max_Value   : constant Length := JSON_Length (Value);
+               Actual      : constant Length := Axis_Value (Pos, Name_String);
             begin
                Assert
                  (Actual <= Max_Value,
-                  "Axis " & Name_String & " final position exceeded " & Image (Max_Value) & ": " & Image (Actual));
+                  "Axis "
+                  & Name_String
+                  & " final position exceeded "
+                  & Image (Max_Value / mm)
+                  & ": "
+                  & Image (Actual / mm));
             end Check_Axis;
          begin
             Expect.Get ("max_position").Map_JSON_Object (Check_Axis'Access);
@@ -1860,16 +1888,21 @@ package body Prunt.Integration_Test_Harness is
 
             procedure Check_Axis (Name : Virtual_String; Value : JSON_Value) is
                Name_String : constant String := VSS.Strings.Conversions.To_UTF_8_String (Name);
-               Max_Value   : constant Long_Float := Value.Get;
-               Actual      : Long_Float := Long_Float'First;
+               Max_Value   : constant Length := JSON_Length (Value);
+               Actual      : Length := Length'First;
             begin
                for S of Samples loop
-                  Actual := Long_Float'Max (Actual, Axis_Value (S.Position, Name_String));
+                  Actual := Length'Max (Actual, Axis_Value (S.Position, Name_String));
                end loop;
 
                Assert
                  (Actual <= Max_Value,
-                  "Axis " & Name_String & " sampled position exceeded " & Image (Max_Value) & ": " & Image (Actual));
+                  "Axis "
+                  & Name_String
+                  & " sampled position exceeded "
+                  & Image (Max_Value / mm)
+                  & ": "
+                  & Image (Actual / mm));
             end Check_Axis;
          begin
             Machine.Snapshot (Samples, Events);
@@ -1880,23 +1913,23 @@ package body Prunt.Integration_Test_Harness is
 
       if Expect.Has_Field ("max_position_offset") then
          declare
-            Offset : constant Axis_Position := Machine.Max_Position_Offset;
+            Offset : constant Position := Machine.Max_Position_Offset;
 
             procedure Check_Axis (Name : Virtual_String; Value : JSON_Value);
 
             procedure Check_Axis (Name : Virtual_String; Value : JSON_Value) is
                Name_String : constant String := VSS.Strings.Conversions.To_UTF_8_String (Name);
-               Max_Value   : constant Long_Float := Value.Get;
-               Actual      : constant Long_Float := Axis_Value (Offset, Name_String);
+               Max_Value   : constant Length := JSON_Length (Value);
+               Actual      : constant Length := Axis_Value (Offset, Name_String);
             begin
                Assert
                  (Actual <= Max_Value,
                   "Axis "
                   & Name_String
                   & " position resets offset the reported position from the motors by more than "
-                  & Image (Max_Value)
+                  & Image (Max_Value / mm)
                   & ": "
-                  & Image (Actual));
+                  & Image (Actual / mm));
             end Check_Axis;
          begin
             Expect.Get ("max_position_offset").Map_JSON_Object (Check_Axis'Access);
@@ -1905,28 +1938,28 @@ package body Prunt.Integration_Test_Harness is
 
       if Expect.Has_Field ("final_position_offset") then
          declare
-            Offset    : constant Axis_Position := Machine.Current_Position_Offset;
-            Tolerance : Long_Float := 0.01;
+            Offset    : constant Position := Machine.Current_Position_Offset;
+            Tolerance : Length := 0.01 * mm;
 
             procedure Check_Axis (Name : Virtual_String; Value : JSON_Value);
 
             procedure Check_Axis (Name : Virtual_String; Value : JSON_Value) is
                Name_String : constant String := VSS.Strings.Conversions.To_UTF_8_String (Name);
-               Expected    : constant Long_Float := Value.Get;
-               Actual      : constant Long_Float := Axis_Value (Offset, Name_String);
+               Expected    : constant Length := JSON_Length (Value);
+               Actual      : constant Length := Axis_Value (Offset, Name_String);
             begin
                Assert
                  (abs (Actual - Expected) <= Tolerance,
                   "Axis "
                   & Name_String
                   & " reported position ended "
-                  & Image (Actual)
+                  & Image (Actual / mm)
                   & " from the motors, expected "
-                  & Image (Expected));
+                  & Image (Expected / mm));
             end Check_Axis;
          begin
             if Expect.Has_Field ("position_tolerance") then
-               Tolerance := Expect.Get ("position_tolerance").Get;
+               Tolerance := JSON_Length (Expect.Get ("position_tolerance"));
             end if;
             Expect.Get ("final_position_offset").Map_JSON_Object (Check_Axis'Access);
          end;
@@ -1941,11 +1974,11 @@ package body Prunt.Integration_Test_Harness is
 
             procedure Check_Axis (Name : Virtual_String; Value : JSON_Value) is
                Name_String : constant String := VSS.Strings.Conversions.To_UTF_8_String (Name);
-               Min_Value   : constant Long_Float := Value.Get;
-               Actual      : Long_Float := Long_Float'First;
+               Min_Value   : constant Length := JSON_Length (Value);
+               Actual      : Length := Length'First;
             begin
                for S of Samples loop
-                  Actual := Long_Float'Max (Actual, Axis_Value (S.Position, Name_String));
+                  Actual := Length'Max (Actual, Axis_Value (S.Position, Name_String));
                end loop;
 
                Assert
@@ -1953,9 +1986,9 @@ package body Prunt.Integration_Test_Harness is
                   "Axis "
                   & Name_String
                   & " sampled position did not reach "
-                  & Image (Min_Value)
+                  & Image (Min_Value / mm)
                   & ": "
-                  & Image (Actual));
+                  & Image (Actual / mm));
             end Check_Axis;
          begin
             Machine.Snapshot (Samples, Events);
@@ -1973,11 +2006,11 @@ package body Prunt.Integration_Test_Harness is
 
             procedure Check_Axis (Name : Virtual_String; Value : JSON_Value) is
                Name_String : constant String := VSS.Strings.Conversions.To_UTF_8_String (Name);
-               Max_Value   : constant Long_Float := Value.Get;
-               Actual      : Long_Float := Long_Float'Last;
+               Max_Value   : constant Length := JSON_Length (Value);
+               Actual      : Length := Length'Last;
             begin
                for S of Samples loop
-                  Actual := Long_Float'Min (Actual, Axis_Value (S.Position, Name_String));
+                  Actual := Length'Min (Actual, Axis_Value (S.Position, Name_String));
                end loop;
 
                Assert
@@ -1985,9 +2018,9 @@ package body Prunt.Integration_Test_Harness is
                   "Axis "
                   & Name_String
                   & " sampled position did not drop below "
-                  & Image (Max_Value)
+                  & Image (Max_Value / mm)
                   & ": "
-                  & Image (Actual));
+                  & Image (Actual / mm));
             end Check_Axis;
          begin
             Machine.Snapshot (Samples, Events);
@@ -2005,19 +2038,19 @@ package body Prunt.Integration_Test_Harness is
 
             procedure Check_Axis (Name : Virtual_String; Value : JSON_Value) is
                Name_String : constant String := VSS.Strings.Conversions.To_UTF_8_String (Name);
-               Max_Value   : constant Long_Float := Value.Get;
-               Actual      : Long_Float := 0.0;
-               Previous    : Long_Float := 0.0;
+               Max_Value   : constant Length := JSON_Length (Value);
+               Actual      : Length := 0.0 * mm;
+               Previous    : Length := 0.0 * mm;
                First       : Boolean := True;
             begin
                for S of Samples loop
                   declare
-                     Current : constant Long_Float := Axis_Value (S.Position, Name_String);
+                     Current : constant Length := Axis_Value (S.Position, Name_String);
                   begin
                      if First then
                         First := False;
                      else
-                        Actual := Long_Float'Max (Actual, abs (Current - Previous));
+                        Actual := Length'Max (Actual, abs (Current - Previous));
                      end if;
                      Previous := Current;
                   end;
@@ -2025,7 +2058,12 @@ package body Prunt.Integration_Test_Harness is
 
                Assert
                  (Actual <= Max_Value,
-                  "Axis " & Name_String & " sampled delta exceeded " & Image (Max_Value) & ": " & Image (Actual));
+                  "Axis "
+                  & Name_String
+                  & " sampled delta exceeded "
+                  & Image (Max_Value / mm)
+                  & ": "
+                  & Image (Actual / mm));
             end Check_Axis;
          begin
             Machine.Snapshot (Samples, Events);
@@ -2043,19 +2081,19 @@ package body Prunt.Integration_Test_Harness is
 
             procedure Check_Axis (Name : Virtual_String; Value : JSON_Value) is
                Name_String : constant String := VSS.Strings.Conversions.To_UTF_8_String (Name);
-               Min_Value   : constant Long_Float := Value.Get;
-               Actual      : Long_Float := 0.0;
-               Previous    : Long_Float := 0.0;
+               Min_Value   : constant Length := JSON_Length (Value);
+               Actual      : Length := 0.0 * mm;
+               Previous    : Length := 0.0 * mm;
                First       : Boolean := True;
             begin
                for S of Samples loop
                   declare
-                     Current : constant Long_Float := Axis_Value (S.Position, Name_String);
+                     Current : constant Length := Axis_Value (S.Position, Name_String);
                   begin
                      if First then
                         First := False;
                      else
-                        Actual := Long_Float'Max (Actual, abs (Current - Previous));
+                        Actual := Length'Max (Actual, abs (Current - Previous));
                      end if;
                      Previous := Current;
                   end;
@@ -2063,7 +2101,12 @@ package body Prunt.Integration_Test_Harness is
 
                Assert
                  (Actual >= Min_Value,
-                  "Axis " & Name_String & " sampled delta did not reach " & Image (Min_Value) & ": " & Image (Actual));
+                  "Axis "
+                  & Name_String
+                  & " sampled delta did not reach "
+                  & Image (Min_Value / mm)
+                  & ": "
+                  & Image (Actual / mm));
             end Check_Axis;
          begin
             Machine.Snapshot (Samples, Events);
@@ -2198,17 +2241,17 @@ package body Prunt.Integration_Test_Harness is
             Snap_Axis    : JSON_Array := Empty_Array;
             Crackle_Axis : JSON_Array := Empty_Array;
          begin
-            for S of Samples loop
+            for Item of Samples loop
                if Axis = Axis_Name'First then
-                  T.Append (Create (S.T));
-                  Commands.Append (Create (Long_Long_Integer (S.Command)));
+                  T.Append (Create (Long_Float (Item.T / s)));
+                  Commands.Append (Create (Long_Long_Integer (Item.Command)));
                end if;
-               Pos_Axis.Append (Create (S.Position (Axis)));
-               Vel_Axis.Append (Create (S.Velocity (Axis)));
-               Acc_Axis.Append (Create (S.Acceleration (Axis)));
-               Jerk_Axis.Append (Create (S.Jerk (Axis)));
-               Snap_Axis.Append (Create (S.Snap (Axis)));
-               Crackle_Axis.Append (Create (S.Crackle (Axis)));
+               Pos_Axis.Append (Create (Long_Float (Item.Position (Axis) / mm)));
+               Vel_Axis.Append (Create (Long_Float (Item.Velocity (Axis) / (mm / s))));
+               Acc_Axis.Append (Create (Long_Float (Item.Acceleration (Axis) / (mm / s**2))));
+               Jerk_Axis.Append (Create (Long_Float (Item.Jerk (Axis) / (mm / s**3))));
+               Snap_Axis.Append (Create (Long_Float (Item.Snap (Axis) / (mm / s**4))));
+               Crackle_Axis.Append (Create (Long_Float (Item.Crackle (Axis) / (mm / s**5))));
             end loop;
             Position.Append (Create (Pos_Axis));
             Velocity.Append (Create (Vel_Axis));
@@ -2223,7 +2266,7 @@ package body Prunt.Integration_Test_Harness is
          declare
             Event_Object : constant JSON_Value := Create_Object;
          begin
-            Event_Object.Set_Field_Long_Float ("t_s", E.T);
+            Event_Object.Set_Field_Long_Float ("t_s", Long_Float (E.T / s));
             Event_Object.Set_Field ("kind", +To_String (E.Kind));
             Event_Object.Set_Field ("label", +To_String (E.Label));
             Event_Object.Set_Field ("target", +To_String (E.Target));
@@ -2242,7 +2285,7 @@ package body Prunt.Integration_Test_Harness is
          end;
       end if;
       Trace.Set_Field ("axes", Axes);
-      Trace.Set_Field_Long_Float ("dt_s", Sample_Period_S);
+      Trace.Set_Field_Long_Float ("dt_s", Long_Float (Sample_Period / s));
       Trace.Set_Field (+"samples", Create (Long_Long_Integer (Natural (Samples.Length))));
       Trace.Set_Field ("events", Event_Array);
       Trace.Set_Field ("t", T);
@@ -2473,7 +2516,7 @@ package body Prunt.Integration_Test_Harness is
                Check_Expected_Controller_Failure;
             end if;
          else
-            Advance_Until_Idle (10.0);
+            Advance_Until_Idle (10.0 * s);
 
             if Scenario.Has_Field ("expect") then
                Run_Expectations (Scenario.Get ("expect"));
@@ -2516,12 +2559,12 @@ package body Prunt.Integration_Test_Harness is
 
    procedure Set_Fan_Duty_Cycle (Fan : Fan_Name; Duty_Cycle : PWM_Scale) is
    begin
-      Log_Event ("fan", "set_duty_cycle", Fan'Image, Image (Long_Float (Duty_Cycle)));
+      Log_Event ("fan", "set_duty_cycle", Fan'Image, Image (Duty_Cycle));
    end Set_Fan_Duty_Cycle;
 
    procedure Reconfigure_Fan (Fan : Fan_Name; PWM_Frequency : Frequency) is
    begin
-      Log_Event ("fan", "reconfigure", Fan'Image, Image (Long_Float (PWM_Frequency / hertz)));
+      Log_Event ("fan", "reconfigure", Fan'Image, Image (PWM_Frequency / hertz));
    end Reconfigure_Fan;
 
    procedure Reconfigure_Low_Or_High_Side_Fan
@@ -2531,7 +2574,7 @@ package body Prunt.Integration_Test_Harness is
         ("fan",
          "reconfigure_low_or_high_side",
          Fan'Image,
-         Image (Long_Float (PWM_Frequency / hertz)) & " " & Boolean'Image (Use_High_Side_Switching));
+         Image (PWM_Frequency / hertz) & " " & Boolean'Image (Use_High_Side_Switching));
    end Reconfigure_Low_Or_High_Side_Fan;
 
    function Get_Tachometer_Frequency (Tachometer : Tachometer_Name; Requires_Fresh : Boolean) return Frequency is
@@ -2555,7 +2598,7 @@ package body Prunt.Integration_Test_Harness is
 
    procedure Set_Heater_Temperature (Heater : Heater_Name; Target : Temperature) is
    begin
-      Log_Event ("heater", "set_temperature", Heater'Image, Image (Long_Float (Target / celsius)));
+      Log_Event ("heater", "set_temperature", Heater'Image, Image (Target / celsius));
    end Set_Heater_Temperature;
 
    procedure Autotune_Heater (Heater : Heater_Name; Params : Heater_Parameters; Assigned_Thermistor : Thermistor_Name)
@@ -2574,7 +2617,7 @@ package body Prunt.Integration_Test_Harness is
    function Get_Thermistor_Temperature (Thermistor : Thermistor_Name; Requires_Fresh : Boolean) return Temperature is
    begin
       Log_Event ("thermistor", "read_temperature", Thermistor'Image, Boolean'Image (Requires_Fresh));
-      return Dimensionless (Thermistor_State.Get_C) * celsius;
+      return Thermistor_State.Get;
    end Get_Thermistor_Temperature;
 
    function Get_Board_Temperature (Probe : Board_Temperature_Probe_Name; Requires_Fresh : Boolean) return Temperature

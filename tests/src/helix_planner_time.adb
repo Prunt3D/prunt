@@ -9,7 +9,6 @@ pragma Extensions_Allowed (On);
 
 with Ada.Command_Line;
 with Ada.Numerics;
-with Ada.Numerics.Long_Elementary_Functions;
 with Ada.Real_Time;
 with Ada.Text_IO;
 with Ada.Unchecked_Conversion;
@@ -21,7 +20,7 @@ with Prunt.Motion_Planner; use Prunt.Motion_Planner;
 with Prunt.Motion_Planner.Planner;
 
 procedure Helix_Planner_Time is
-   use Ada.Numerics.Long_Elementary_Functions;
+   use Dimensioned_Float_Math;
    use type Ada.Real_Time.Time;
    use type Interfaces.Unsigned_64;
 
@@ -36,8 +35,8 @@ procedure Helix_Planner_Time is
       then Benchmark_Move_Count'Value (Ada.Command_Line.Argument (2))
       else 20_000);
    --  A third argument of 0 disables extrusion, so E stays fixed at every corner.
-   E_Per_mm       : constant Long_Float :=
-     (if Ada.Command_Line.Argument_Count >= 3 then Long_Float'Value (Ada.Command_Line.Argument (3)) else 0.04);
+   E_Per_mm       : constant Dimensionless :=
+     (if Ada.Command_Line.Argument_Count >= 3 then Dimensionless'Value (Ada.Command_Line.Argument (3)) else 0.04);
    --  A fourth argument of STEEP gives every arc a large Z rise and makes some arcs full circles.
    Steep          : constant Boolean :=
      Ada.Command_Line.Argument_Count >= 4 and then Ada.Command_Line.Argument (4) = "STEEP";
@@ -117,27 +116,27 @@ procedure Helix_Planner_Time is
 
    --  Park-Miller minimal standard generator, so every run sees the same path.
    Seed : Interfaces.Unsigned_64 := 20_261_015;
-   function Uniform return Long_Float;
-   function Uniform return Long_Float is
+   function Uniform return Dimensionless;
+   function Uniform return Dimensionless is
    begin
       Seed := (Seed * 48_271) mod 2_147_483_647;
-      return Long_Float (Seed) / 2_147_483_647.0;
+      return Dimensionless (Seed) / 2_147_483_647.0;
    end Uniform;
-   function Uniform (Low, High : Long_Float) return Long_Float
+   function Uniform (Low, High : Dimensionless) return Dimensionless
    is (Low + (High - Low) * Uniform);
 
-   function To_Bits is new Ada.Unchecked_Conversion (Long_Float, Interfaces.Unsigned_64);
+   function To_Bits is new Ada.Unchecked_Conversion (Dimensionless, Interfaces.Unsigned_64);
 
    Block : Planner.Block_Handle;
 
-   Pi            : constant Long_Float := Ada.Numerics.Pi;
-   Center_XY     : constant Long_Float := 150.0;
+   Pi            : constant Angle := Ada.Numerics.Pi;
+   Center_XY     : constant Length := 150.0 * mm;
    --  Heading is the direction of travel in radians; it drifts back toward the bed centre so the path stays in bounds.
-   Heading       : Long_Float := 0.0;
-   X             : Long_Float := Center_XY;
-   Y             : Long_Float := Center_XY;
-   Z             : Long_Float := 0.3;
-   E             : Long_Float := 0.0;
+   Heading       : Angle := 0.0;
+   X             : Length := Center_XY;
+   Y             : Length := Center_XY;
+   Z             : Length := 0.3 * mm;
+   E             : Length := 0.0 * mm;
    Current_Pos   : Position;
    Helix_Count   : Natural := 0;
    Line_Count    : Natural := 0;
@@ -150,10 +149,7 @@ procedure Helix_Planner_Time is
    Started       : Ada.Real_Time.Time;
 
    function To_Pos return Position
-   is ([X_Axis => Dimensionless (X) * mm,
-        Y_Axis => Dimensionless (Y) * mm,
-        Z_Axis => Dimensionless (Z) * mm,
-        E_Axis => Dimensionless (E) * mm]);
+   is ([X_Axis => X, Y_Axis => Y, Z_Axis => Z, E_Axis => E]);
 begin
    case Selected_Case is
       when Stereographic_Case =>
@@ -188,53 +184,54 @@ begin
       declare
          --  A random turn at the junction gives a corner that the blender must round. A quarter of the junctions are
          --  left tangent apart from a small kink, which is the common arc-fitted-slicer case.
-         Kink       : constant Long_Float :=
+         Kink       : constant Angle :=
            (if Uniform < 0.25 then Uniform (-0.05, 0.05) else Uniform (-0.6 * Pi, 0.6 * Pi));
-         Far_Out    : constant Boolean := Sqrt ((X - Center_XY)**2 + (Y - Center_XY)**2) > 60.0;
-         Choice     : constant Long_Float := Uniform;
-         Speed      : constant Velocity := Dimensionless (Uniform (40.0, 200.0)) * mm / s;
+         Far_Out    : constant Boolean := Sqrt ((X - Center_XY)**2 + (Y - Center_XY)**2) > 60.0 * mm;
+         Choice     : constant Dimensionless := Uniform;
+         Speed      : constant Velocity := Uniform (40.0, 200.0) * mm / s;
          Layer_Rise : constant Boolean := Uniform < 0.02;
-         Old_X      : constant Long_Float := X;
-         Old_Y      : constant Long_Float := Y;
+         Old_X      : constant Length := X;
+         Old_Y      : constant Length := Y;
       begin
          Heading := Heading + Kink;
          if Far_Out then
-            Heading := Arctan (Center_XY - Y, Center_XY - X);
+            Heading := Arctan ((Center_XY - Y) / mm, (Center_XY - X) / mm);
          end if;
 
          if Choice < 0.2 and then not Layer_Rise then
             --  Straight line, giving line-arc and arc-line junctions.
             declare
-               Length_mm : constant Long_Float := Uniform (0.3, 8.0);
+               Line_Length : constant Length := Uniform (0.3, 8.0) * mm;
             begin
-               X := X + Length_mm * Cos (Heading);
-               Y := Y + Length_mm * Sin (Heading);
-               E := E + E_Per_mm * Length_mm;
+               X := X + Line_Length * Cos (Heading);
+               Y := Y + Line_Length * Sin (Heading);
+               E := E + E_Per_mm * Line_Length;
                Current_Pos := To_Pos;
                Planner.Enqueue_Move (Current_Pos, Speed);
                Line_Count := Line_Count + 1;
             end;
          else
             declare
-               Clockwise : constant Boolean := Uniform < 0.5;
-               Radius    : constant Long_Float := (if Uniform < 0.3 then Uniform (0.4, 2.0) else Uniform (2.0, 40.0));
-               Full      : constant Boolean := Steep and then Uniform < 0.05;
-               Sweep     : constant Long_Float :=
+               Clockwise  : constant Boolean := Uniform < 0.5;
+               Radius     : constant Length :=
+                 (if Uniform < 0.3 then Uniform (0.4, 2.0) else Uniform (2.0, 40.0)) * mm;
+               Full       : constant Boolean := Steep and then Uniform < 0.05;
+               Sweep      : constant Angle :=
                  (if Full then 2.0 * Pi else Uniform (0.1, 1.5)) * (if Clockwise then -1.0 else 1.0);
                --  The centre lies on the left of the heading for counter-clockwise travel and on the right for
                --  clockwise travel, so the arc starts tangent to Heading.
-               Normal    : constant Long_Float := Heading + (if Clockwise then -0.5 * Pi else 0.5 * Pi);
-               CX        : constant Long_Float := Old_X + Radius * Cos (Normal);
-               CY        : constant Long_Float := Old_Y + Radius * Sin (Normal);
-               Start_Phi : constant Long_Float := Arctan (Old_Y - CY, Old_X - CX);
-               End_Phi   : constant Long_Float := Start_Phi + Sweep;
-               Arc_mm    : constant Long_Float := Radius * abs Sweep;
-               Rise      : constant Long_Float :=
+               Normal     : constant Angle := Heading + (if Clockwise then -0.5 * Pi else 0.5 * Pi);
+               CX         : constant Length := Old_X + Radius * Cos (Normal);
+               CY         : constant Length := Old_Y + Radius * Sin (Normal);
+               Start_Phi  : constant Angle := Arctan ((Old_Y - CY) / mm, (Old_X - CX) / mm);
+               End_Phi    : constant Angle := Start_Phi + Sweep;
+               Arc_Length : constant Length := Radius * abs Sweep;
+               Rise       : constant Length :=
                  (if Steep
-                  then Uniform (0.2, 4.0) * (if Climbing then 1.0 else -1.0)
+                  then Uniform (0.2, 4.0) * mm * (if Climbing then 1.0 else -1.0)
                   elsif Layer_Rise
-                  then 0.3
-                  else 0.0);
+                  then 0.3 * mm
+                  else 0.0 * mm);
             begin
                if Full then
                   X := Old_X;
@@ -243,20 +240,17 @@ begin
                   X := CX + Radius * Cos (End_Phi);
                   Y := CY + Radius * Sin (End_Phi);
                end if;
-               if Steep and then (Z + Rise > 280.0 or else Z + Rise < 1.0) then
+               if Steep and then (Z + Rise > 280.0 * mm or else Z + Rise < 1.0 * mm) then
                   Climbing := not Climbing;
                end if;
-               Z := Z + (if Steep and then (Z + Rise > 280.0 or else Z + Rise < 1.0) then -Rise else Rise);
-               E := E + (if Layer_Rise then 0.0 else E_Per_mm * Arc_mm);
+               Z :=
+                 Z + (if Steep and then (Z + Rise > 280.0 * mm or else Z + Rise < 1.0 * mm) then -Rise else Rise);
+               E := E + (if Layer_Rise then 0.0 * mm else E_Per_mm * Arc_Length);
                Heading := Heading + Sweep;
                Current_Pos := To_Pos;
                Planner.Enqueue_Helix
                  (Pos       => Current_Pos,
-                  Center    =>
-                    [X_Axis => Dimensionless (CX) * mm,
-                     Y_Axis => Dimensionless (CY) * mm,
-                     Z_Axis => 0.0 * mm,
-                     E_Axis => 0.0 * mm],
+                  Center    => [X_Axis => CX, Y_Axis => CY, Z_Axis => 0.0 * mm, E_Axis => 0.0 * mm],
                   Clockwise => Clockwise,
                   Feedrate  => Speed);
                Helix_Count := Helix_Count + 1;
@@ -284,10 +278,9 @@ begin
                   begin
                      Total := Total + T;
                      Segment_Count := Segment_Count + 1;
-                     Checksum := (Checksum xor To_Bits (Long_Float (T / s))) * 1_099_511_628_211;
+                     Checksum := (Checksum xor To_Bits (T / s)) * 1_099_511_628_211;
                      if Write_Segments then
-                        Ada.Text_IO.Put_Line
-                          (Segment_Output, Segment_Count'Image & "," & To_Bits (Long_Float (T / s))'Image);
+                        Ada.Text_IO.Put_Line (Segment_Output, Segment_Count'Image & "," & To_Bits (T / s)'Image);
                      end if;
                   end;
                end loop;
@@ -309,7 +302,7 @@ begin
       & Long_Float'Image (Long_Float (Ada.Real_Time.To_Duration (Ada.Real_Time.Clock - Started))));
    Ada.Text_IO.Put_Line ("helix_moves=" & Helix_Count'Image & " line_moves=" & Line_Count'Image);
    Ada.Text_IO.Put_Line ("planned_blocks=" & Block_Count'Image & " planned_segments=" & Segment_Count'Image);
-   Ada.Text_IO.Put_Line ("total_planned_seconds=" & Long_Float'Image (Long_Float (Total / s)));
+   Ada.Text_IO.Put_Line ("total_planned_seconds=" & Dimensionless'Image (Total / s));
    Ada.Text_IO.Put_Line ("segment_time_checksum=" & Checksum'Image);
    if Write_Segments then
       Ada.Text_IO.Close (Segment_Output);

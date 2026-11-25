@@ -22,7 +22,6 @@ pragma Extensions_Allowed (On);
 with Ada.Command_Line;
 with Ada.Environment_Variables;
 with Ada.Exceptions;
-with Ada.Numerics.Long_Elementary_Functions;
 with Ada.Real_Time;
 with Ada.Strings.Fixed;
 with Ada.Text_IO;
@@ -62,7 +61,7 @@ procedure Benchy_Planner_Time is
    use type Ada.Real_Time.Time;
    use type Interfaces.Unsigned_64;
 
-   function To_Bits is new Ada.Unchecked_Conversion (Long_Float, Interfaces.Unsigned_64);
+   function To_Bits is new Ada.Unchecked_Conversion (Dimensionless, Interfaces.Unsigned_64);
 
    type Motor_Name is (X_Motor, Y_Motor, Z_Motor, E_Motor);
    type Motor_Position_Map is array (Axis_Name, Motor_Name) of Curvature;
@@ -135,21 +134,21 @@ procedure Benchy_Planner_Time is
       E_Axis => [E_Motor => 1.0 / mm, others => 0.0 / mm]];
 
    function Has_Value (Line : String; Letter : Character) return Boolean;
-   function Value_Of (Line : String; Letter : Character) return Long_Float;
+   function Value_Of (Line : String; Letter : Character) return Dimensionless;
 
    function Has_Value (Line : String; Letter : Character) return Boolean is
    begin
       return Ada.Strings.Fixed.Index (Line, String'(1 => Letter)) /= 0;
    end Has_Value;
 
-   function Value_Of (Line : String; Letter : Character) return Long_Float is
+   function Value_Of (Line : String; Letter : Character) return Dimensionless is
       First : constant Natural := Ada.Strings.Fixed.Index (Line, String'(1 => Letter)) + 1;
       Last  : Natural := First;
    begin
       while Last <= Line'Last and then Line (Last) /= ' ' and then Line (Last) /= ';' loop
          Last := Last + 1;
       end loop;
-      return Long_Float'Value (Line (First .. Last - 1));
+      return Dimensionless'Value (Line (First .. Last - 1));
    end Value_Of;
 
    File           : Ada.Text_IO.File_Type;
@@ -285,37 +284,35 @@ begin
             begin
                G1_Count := G1_Count + 1;
                if Has_Value (Command, 'X') then
-                  Current_Pos (X_Axis) := Dimensionless (Value_Of (Command, 'X')) * mm;
+                  Current_Pos (X_Axis) := Value_Of (Command, 'X') * mm;
                end if;
                if Has_Value (Command, 'Y') then
-                  Current_Pos (Y_Axis) := Dimensionless (Value_Of (Command, 'Y')) * mm;
+                  Current_Pos (Y_Axis) := Value_Of (Command, 'Y') * mm;
                end if;
                if Has_Value (Command, 'Z') then
-                  Current_Pos (Z_Axis) := Dimensionless (Value_Of (Command, 'Z')) * mm;
+                  Current_Pos (Z_Axis) := Value_Of (Command, 'Z') * mm;
                end if;
                if Has_Value (Command, 'E') and then Varied_Width then
                   declare
                      --  Emulate variable-width perimeters: every move extrudes up to Width_Range (5% by default)
                      --  more or less than commanded, so nearly every junction changes density.
-                     Value  : constant Length := Dimensionless (Value_Of (Command, 'E')) * mm;
+                     Value  : constant Length := Value_Of (Command, 'E') * mm;
                      Next_E : constant Length := (if Relative_E then Commanded_E + Value else Value);
                      Factor : constant Dimensionless :=
-                       1.0
-                       + Width_Range
-                         * Dimensionless (Ada.Numerics.Long_Elementary_Functions.Sin (0.7 * Long_Float (G1_Count)));
+                       1.0 + Width_Range * Dimensioned_Float_Math.Sin (0.7 * Dimensionless (G1_Count));
                   begin
                      Current_Pos (E_Axis) := Current_Pos (E_Axis) + (Next_E - Commanded_E) * Factor;
                      Commanded_E := Next_E;
                   end;
                elsif Has_Value (Command, 'E') then
                   if Relative_E then
-                     Current_Pos (E_Axis) := Current_Pos (E_Axis) + Dimensionless (Value_Of (Command, 'E')) * mm;
+                     Current_Pos (E_Axis) := Current_Pos (E_Axis) + Value_Of (Command, 'E') * mm;
                   else
-                     Current_Pos (E_Axis) := Dimensionless (Value_Of (Command, 'E')) * mm;
+                     Current_Pos (E_Axis) := Value_Of (Command, 'E') * mm;
                   end if;
                end if;
                if Has_Value (Command, 'F') then
-                  Feedrate := Dimensionless (Value_Of (Command, 'F') / 60.0) * mm / s;
+                  Feedrate := Value_Of (Command, 'F') / 60.0 * mm / s;
                end if;
                if Selected_Case = XYZ_Only then
                   Current_Pos (E_Axis) := 0.0 * mm;
@@ -360,8 +357,7 @@ begin
                for Corner in Planner.Finishing_Corners_Index'First .. Planner.Corner_Count (Block) loop
                   Planner.Prepare_Segment (Block, Corner);
                   Total := Total + Planner.Segment_Time (Block, Corner);
-                  Checksum :=
-                    (Checksum xor To_Bits (Long_Float (Planner.Segment_Time (Block, Corner) / s))) * 1_099_511_628_211;
+                  Checksum := (Checksum xor To_Bits (Planner.Segment_Time (Block, Corner) / s)) * 1_099_511_628_211;
                   Segment_Count := Segment_Count + 1;
                   if Selected_Case = Rounding_Stress then
                      declare
@@ -417,7 +413,7 @@ begin
    Ada.Text_IO.Put_Line ("position_changing_moves=" & Moving_Count'Image);
    Ada.Text_IO.Put_Line ("planned_blocks=" & Block_Count'Image);
    Ada.Text_IO.Put_Line ("planned_segments=" & Segment_Count'Image);
-   Ada.Text_IO.Put_Line ("total_planned_seconds=" & Long_Float'Image (Long_Float (Total / s)));
+   Ada.Text_IO.Put_Line ("total_planned_seconds=" & Dimensionless'Image (Total / s));
    Ada.Text_IO.Put_Line ("segment_time_checksum=" & Checksum'Image);
    if Write_Segments then
       Ada.Text_IO.Close (Segment_Output);

@@ -1376,9 +1376,9 @@ package body Prunt.Default_Modules.Motion.Test is
       Instance : constant My_Modules.Module_Instance_Shared_Pointers.Ref :=
         Create_Instance (Settings, Status.Get_Emitter ("Motion"));
 
-      procedure Assert_Settings (Enabled : Boolean; Diameter : Dimensionless);
+      procedure Assert_Settings (Enabled : Boolean; Diameter : Length);
 
-      procedure Assert_Settings (Enabled : Boolean; Diameter : Dimensionless) is
+      procedure Assert_Settings (Enabled : Boolean; Diameter : Length) is
       begin
          Dispatch_Command (Instance, Planner, "M200 T0");
          T.Assert
@@ -1389,26 +1389,26 @@ package body Prunt.Default_Modules.Motion.Test is
             Flow : constant Prunt.JSON.JSON_Value := Prunt.JSON.Read (Status.JSON_Data).Get ("Motion").Get ("Flow");
          begin
             T.Assert (Boolean'(Flow.Get ("Volumetric enabled").Get) = Enabled);
-            T.Assert (Long_Float'(Flow.Get ("Filament diameter").Get) = Long_Float (Diameter));
+            T.Assert (Dimensionless'(Flow.Get ("Filament diameter").Get) * mm = Diameter);
          end;
          T.Assert (Data.Count = 0, "setting or reporting M200 never moves the extruder");
       end Assert_Settings;
    begin
       T.Register;
       Dispatch_Command (Instance, Planner, "M200");
-      Assert_Settings (False, 1.75);
+      Assert_Settings (False, 1.75 * mm);
       Dispatch_Command (Instance, Planner, "M200 D2 T0");
-      Assert_Settings (True, 2.0);
+      Assert_Settings (True, 2.0 * mm);
       Dispatch_Command (Instance, Planner, "M200 S0 D3");
-      Assert_Settings (False, 3.0);
+      Assert_Settings (False, 3.0 * mm);
       Dispatch_Command (Instance, Planner, "M200 S1");
-      Assert_Settings (True, 3.0);
+      Assert_Settings (True, 3.0 * mm);
       Dispatch_Command (Instance, Planner, "M200 D0 S1");
-      Assert_Settings (False, 3.0);
+      Assert_Settings (False, 3.0 * mm);
       Dispatch_Command (Instance, Planner, "M200 S");
-      Assert_Settings (True, 3.0);
+      Assert_Settings (True, 3.0 * mm);
       Dispatch_Command (Instance, Planner, "M200 D");
-      Assert_Settings (False, 3.0);
+      Assert_Settings (False, 3.0 * mm);
       for Line of Command_Lines'["M200 D-2 S1", "M200 D2 T1", "M200 S-1", "M200 X1"] loop
          declare
             Rejected : Boolean := False;
@@ -1420,7 +1420,7 @@ package body Prunt.Default_Modules.Motion.Test is
                   Rejected := True;
             end;
             T.Assert (Rejected, "invalid M200 arguments are rejected");
-            Assert_Settings (False, 3.0);
+            Assert_Settings (False, 3.0 * mm);
          end;
       end loop;
    end Test_Volumetric_Settings;
@@ -1459,7 +1459,8 @@ package body Prunt.Default_Modules.Motion.Test is
       begin
          T.Assert (Flow.Get ("Volumetric enabled").Get);
          T.Assert
-           (Long_Float'(Flow.Get ("Filament diameter").Get) = 4.0, "status catches up to the executed settings");
+           (Dimensionless'(Flow.Get ("Filament diameter").Get) * mm = 4.0 * mm,
+            "status catches up to the executed settings");
       end;
       Dispatch_Command (Instance, Planner, "G1 E20");
       Dispatch_Command (Instance, Planner, "M200 S0 D3");

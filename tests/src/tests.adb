@@ -548,8 +548,8 @@ procedure Tests is
 
    package Moving_Averages_Float is new Prunt.Moving_Averages (Float);
    package Moving_Averages_Float_Test is new Moving_Averages_Float.Test;
-   package Moving_Averages_Long_Float is new Prunt.Moving_Averages (Long_Float);
-   package Moving_Averages_Long_Float_Test is new Moving_Averages_Long_Float.Test;
+   package Moving_Averages_Length is new Prunt.Moving_Averages (Prunt.Length);
+   package Moving_Averages_Length_Test is new Moving_Averages_Length.Test;
 
    package Generic_Lock is new Prunt.Generic_Lock;
    package Generic_Lock_Test is new Generic_Lock.Test;
@@ -604,7 +604,7 @@ begin
    Trendy_Test.Register (Prunt.Wizards.Test.All_Tests);
    Trendy_Test.Register (Prunt.StallGuard_Analysis.Test.All_Tests);
    Trendy_Test.Register (Moving_Averages_Float_Test.All_Tests);
-   Trendy_Test.Register (Moving_Averages_Long_Float_Test.All_Tests);
+   Trendy_Test.Register (Moving_Averages_Length_Test.All_Tests);
    Trendy_Test.Register (Prunt.Bounded_Indefinite_Queues_Test.All_Tests);
    Trendy_Test.Register (Prunt.Bounded_Indefinite_Vectors_Test.All_Tests);
    Trendy_Test.Register (Prunt.Command_Line_Arguments.Test.All_Tests);
