@@ -18,6 +18,7 @@
 --------------------------------------------------
 
 with Ada.Assertions;
+with Ada.Exceptions;
 with Ada.Finalization;
 with Ada.Task_Identification;
 with Prunt.Motion_Planner.Planner;
@@ -1914,6 +1915,401 @@ package body Prunt.Motion_Planner.Block_Ring_Test is
       end;
    end Test_Restart_Start_Position;
 
+   procedure Test_Estimation_Waits_For_Blend_Decisions (T : in out Trendy_Test.Operation'Class) is
+   begin
+      T.Register;
+      declare
+         use type Ada.Task_Identification.Task_Id;
+
+         function Allow_Entry (Data : Integer) return Boolean
+         is (Data /= 2);
+
+         type Task_IDs is array (1 .. 2) of Ada.Task_Identification.Task_Id;
+
+         protected Task_Hooks is
+            procedure Record_Task;
+            function Count return Natural;
+            function Distinct_From (Other : Ada.Task_Identification.Task_Id) return Boolean;
+         private
+            Calls : Natural := 0;
+            IDs   : Task_IDs;
+         end Task_Hooks;
+
+         protected body Task_Hooks is
+            procedure Record_Task is
+            begin
+               Calls := @ + 1;
+               if Calls <= IDs'Last then
+                  IDs (Calls) := Ada.Task_Identification.Current_Task;
+               end if;
+            end Record_Task;
+
+            function Count return Natural
+            is (Calls);
+
+            function Distinct_From (Other : Ada.Task_Identification.Task_Id) return Boolean
+            is (Calls = 2 and then IDs (1) /= IDs (2) and then IDs (1) /= Other and then IDs (2) /= Other);
+         end Task_Hooks;
+
+         procedure Record_Planner_Task is
+         begin
+            Task_Hooks.Record_Task;
+         end Record_Planner_Task;
+
+         type Motor_Name is (Motor);
+         type Motor_Map is array (Axis_Name, Motor_Name) of Curvature;
+         type Motor_Limits is array (Motor_Name) of Dimensionless;
+         package Planner is new
+           Motion_Planner.Planner
+             (Motor_Name,
+              Motor_Map,
+              Motor_Limits,
+              [others => 1.0],
+              Integer,
+              0,
+              Integer,
+              0.005 * s,
+              1.0 * s,
+              0.001 * s,
+              Max_Corners                    => 4,
+              Max_Corners_Extra_Data_Count   => 2,
+              Max_Corners_Extra_Data_Storage => 128,
+              Input_Queue_Length             => 16,
+              Allow_Blended_Entry            => Allow_Entry,
+              Estimation_Mode                => True,
+              Prepare_Planner_Task           => Record_Planner_Task);
+         Params    : constant Kinematic_Parameters :=
+           (Bounds                   =>
+              (Kind                                  => Rectangular_Workspace,
+               Lower_X | Lower_Y | Lower_Z | Lower_E => -100.0 * mm,
+               Upper_X | Upper_Y | Upper_Z | Upper_E => 100.0 * mm),
+            Tangential_Velocity_Max  => 100.0 * mm / s,
+            Axial_Velocity_Maxes     => [others => 100.0 * mm / s],
+            Axial_Acceleration_Maxes => [others => 1_000.0 * mm / s**2],
+            Axial_Jerk_Maxes         => [others => 10_000.0 * mm / s**3],
+            Axial_Snap_Maxes         => [others => 100_000.0 * mm / s**4],
+            Axial_Crackle_Maxes      => [others => 1_000_000.0 * mm / s**5],
+            others                   => <>);
+         Block     : Planner.Block_Handle;
+         Timed_Out : Boolean;
+
+         type Producer_Action is (Blending_Successor, Declined_Successor, Reset_Planner);
+
+         task Producer is
+            entry Start (Action : Producer_Action; X : Length);
+            entry Done;
+         end Producer;
+
+         task body Producer is
+            Action : Producer_Action;
+            X      : Length;
+         begin
+            loop
+               select
+                  accept Start (Action : Producer_Action; X : Length) do
+                     Producer.Action := Action;
+                     Producer.X := X;
+                  end Start;
+               or
+                  terminate;
+               end select;
+               --  Let the consumer reach its tail decision first, so that only a wait there can take the blend.
+               delay 0.05;
+               case Action is
+                  when Blending_Successor =>
+                     Planner.Enqueue_Move ([X_Axis => X, others => 0.0 * mm], 10.0 * mm / s);
+                     Planner.Enqueue_Flush (1);
+
+                  when Declined_Successor =>
+                     Planner.Enqueue_Move ([X_Axis => X, others => 0.0 * mm], 10.0 * mm / s);
+                     Planner.Enqueue_Flush (2);
+
+                  when Reset_Planner =>
+                     Planner.Reset;
+               end case;
+               accept Done;
+            end loop;
+         end Producer;
+
+         procedure Take is
+         begin
+            Planner.Dequeue (Block, Timed_Out);
+            T.Assert (not Timed_Out and then not Planner.Is_Empty (Block), "The next block can be borrowed");
+         end Take;
+
+         procedure Prepare_All_Segments is
+         begin
+            select
+               delay 5.0;
+               T.Fail ("The tail decision must not wait forever");
+            then abort
+               for Corner in Planner.Finishing_Corners_Index'First .. Planner.Corner_Count (Block) loop
+                  Planner.Prepare_Segment (Block, Corner);
+               end loop;
+            end select;
+         end Prepare_All_Segments;
+
+         procedure Wait_For_Task_Hooks is
+         begin
+            select
+               delay 5.0;
+               T.Fail ("Runner and the retired-block cleaner must both call the task hook");
+            then abort
+               while Task_Hooks.Count < 2 loop
+                  delay 0.001;
+               end loop;
+            end select;
+         end Wait_For_Task_Hooks;
+      begin
+         Wait_For_Task_Hooks;
+         T.Assert
+           (Task_Hooks.Distinct_From (Ada.Task_Identification.Current_Task),
+            "The task hook runs once on each planner task's own thread");
+
+         Planner.Runner.Setup (Params, [others => [Motor => 0.0 / mm]]);
+
+         Planner.Enqueue_Move ([X_Axis => 10.0 * mm, others => 0.0 * mm], 10.0 * mm / s);
+         Planner.Enqueue_Flush (0);
+         Take;
+         Producer.Start (Blending_Successor, 20.0 * mm);
+         Prepare_All_Segments;
+         T.Assert (Planner.Has_Next_Block (Block), "The tail waits for a successor planned later and takes its blend");
+         Producer.Done;
+         Planner.Advance_Block (Block);
+         Prepare_All_Segments;
+         T.Assert (not Planner.Has_Next_Block (Block), "A stopped end is decided without waiting");
+         Planner.Release (Block);
+
+         Planner.Enqueue_Move ([X_Axis => 30.0 * mm, others => 0.0 * mm], 10.0 * mm / s);
+         Planner.Enqueue_Flush (0);
+         Take;
+         Producer.Start (Declined_Successor, 40.0 * mm);
+         Prepare_All_Segments;
+         T.Assert (not Planner.Has_Next_Block (Block), "A declined blend ends the wait without a successor");
+         Producer.Done;
+         Planner.Release (Block);
+         Take;
+         T.Assert
+           (Planner.Block_Start_Pos (Block) = Position'[X_Axis => 30.0 * mm, others => 0.0 * mm],
+            "The declined successor starts at the stopped end");
+         Planner.Release (Block);
+
+         Planner.Enqueue_Move ([X_Axis => 50.0 * mm, others => 0.0 * mm], 10.0 * mm / s);
+         Planner.Enqueue_Flush (0);
+         Take;
+         Producer.Start (Reset_Planner, 0.0 * mm);
+         Prepare_All_Segments;
+         T.Assert (not Planner.Has_Next_Block (Block), "Reset ends the wait without a successor");
+         Producer.Done;
+         Planner.Release (Block);
+
+         Planner.Runner.Setup (Params, [others => [Motor => 0.0 / mm]]);
+         Planner.Enqueue_Move ([X_Axis => 10.0 * mm, others => 0.0 * mm], 10.0 * mm / s);
+         Planner.Enqueue_Flush (0);
+         Take;
+         Planner.Reset;
+         Planner.Runner.Setup (Params, [others => [Motor => 0.0 / mm]]);
+         Prepare_All_Segments;
+         T.Assert
+           (not Planner.Has_Next_Block (Block), "A block borrowed before Reset does not wait once planning restarts");
+         Planner.Release (Block);
+
+         --  Nothing can blend into a dwell, so the tail is decided before any successor is queued.
+         Planner.Enqueue_Move ([X_Axis => 20.0 * mm, others => 0.0 * mm], 10.0 * mm / s, Dwell_After => 0.1 * s);
+         Planner.Enqueue_Flush (0);
+         Take;
+         Prepare_All_Segments;
+         T.Assert (not Planner.Has_Next_Block (Block), "A block that ends with a dwell does not wait for a successor");
+         Planner.Release (Block);
+
+         Planner.Reset;
+         abort Planner.Runner;
+      exception
+         when others =>
+            abort Producer;
+            begin
+               Planner.Release (Block);
+            exception
+               when others =>
+                  null;
+            end;
+            select
+               delay 2.0;
+            then abort
+               Planner.Reset;
+            end select;
+            abort Planner.Runner;
+            raise;
+      end;
+   end Test_Estimation_Waits_For_Blend_Decisions;
+
+   procedure Test_Planning_Failure_Handling (T : in out Trendy_Test.Operation'Class) is
+      function Allow_Entry (Data : Integer) return Boolean is
+      begin
+         if Data = 3 then
+            raise Constraint_Error with "Injected planning failure";
+         end if;
+         return True;
+      end Allow_Entry;
+
+      type Motor_Name is (Motor);
+      type Motor_Map is array (Axis_Name, Motor_Name) of Curvature;
+      type Motor_Limits is array (Motor_Name) of Dimensionless;
+
+      Params : constant Kinematic_Parameters :=
+        (Bounds                   =>
+           (Kind                                  => Rectangular_Workspace,
+            Lower_X | Lower_Y | Lower_Z | Lower_E => -100.0 * mm,
+            Upper_X | Upper_Y | Upper_Z | Upper_E => 100.0 * mm),
+         Tangential_Velocity_Max  => 100.0 * mm / s,
+         Axial_Velocity_Maxes     => [others => 100.0 * mm / s],
+         Axial_Acceleration_Maxes => [others => 1_000.0 * mm / s**2],
+         Axial_Jerk_Maxes         => [others => 10_000.0 * mm / s**3],
+         Axial_Snap_Maxes         => [others => 100_000.0 * mm / s**4],
+         Axial_Crackle_Maxes      => [others => 1_000_000.0 * mm / s**5],
+         others                   => <>);
+   begin
+      T.Register;
+
+      declare
+         package Planner is new
+           Motion_Planner.Planner
+             (Motor_Name,
+              Motor_Map,
+              Motor_Limits,
+              [others => 1.0],
+              Integer,
+              0,
+              Integer,
+              0.005 * s,
+              1.0 * s,
+              0.001 * s,
+              Max_Corners                    => 4,
+              Max_Corners_Extra_Data_Count   => 2,
+              Max_Corners_Extra_Data_Storage => 128,
+              Input_Queue_Length             => 16,
+              Allow_Blended_Entry            => Allow_Entry,
+              Estimation_Mode                => True);
+         Block     : Planner.Block_Handle;
+         Timed_Out : Boolean;
+         Raised    : Natural := 0;
+      begin
+         Planner.Runner.Setup (Params, [others => [Motor => 0.0 / mm]]);
+         Planner.Enqueue_Move ([X_Axis => 10.0 * mm, others => 0.0 * mm], 10.0 * mm / s);
+         Planner.Enqueue_Flush (0);
+         Planner.Enqueue_Move ([X_Axis => 20.0 * mm, others => 0.0 * mm], 10.0 * mm / s);
+         Planner.Enqueue_Flush (3);
+
+         Planner.Dequeue (Block, Timed_Out);
+         T.Assert (not Timed_Out, "The block planned before the failure can be borrowed");
+         select
+            delay 5.0;
+            T.Fail ("A failed successor must end the tail wait");
+         then abort
+            Planner.Prepare_Segment (Block, 2);
+         end select;
+         T.Assert (not Planner.Has_Next_Block (Block), "The block before a failed successor stops at its end");
+         --  Runner failed while it had this slot pinned for the blend, so release depends on the failure unpinning it.
+         Planner.Release (Block);
+
+         for Attempt in 1 .. 2 loop
+            begin
+               Planner.Dequeue (Block, Timed_Out);
+               T.Fail ("Dequeue must report the planning failure");
+            exception
+               when E : Planner.Planning_Failed_Error =>
+                  T.Assert
+                    (Ada.Exceptions.Exception_Message (E) = "CONSTRAINT_ERROR: Injected planning failure",
+                     "The failure names the original exception and its message");
+                  Raised := @ + 1;
+            end;
+         end loop;
+         T.Assert (Raised = 2, "Every dequeue reports the failure until Reset");
+
+         Planner.Reset;
+         Planner.Runner.Setup (Params, [others => [Motor => 0.0 / mm]]);
+         Planner.Enqueue_Move ([X_Axis => 5.0 * mm, others => 0.0 * mm], 10.0 * mm / s);
+         Planner.Enqueue_Flush (1);
+         Planner.Dequeue (Block, Timed_Out);
+         T.Assert
+           (not Timed_Out and then not Planner.Is_Empty (Block),
+            "Runner survives the failure and plans again after Reset");
+         T.Assert
+           (Planner.Block_Start_Pos (Block) = Position'[others => 0.0 * mm],
+            "Planning restarts from the new Setup position");
+         Planner.Release (Block);
+
+         Planner.Reset;
+         abort Planner.Runner;
+      exception
+         when others =>
+            begin
+               Planner.Release (Block);
+            exception
+               when others =>
+                  null;
+            end;
+            select
+               delay 2.0;
+            then abort
+               Planner.Reset;
+            end select;
+            abort Planner.Runner;
+            raise;
+      end;
+
+      declare
+         package Planner is new
+           Motion_Planner.Planner
+             (Motor_Name,
+              Motor_Map,
+              Motor_Limits,
+              [others => 1.0],
+              Integer,
+              0,
+              Integer,
+              0.005 * s,
+              1.0 * s,
+              0.001 * s,
+              Max_Corners                    => 4,
+              Max_Corners_Extra_Data_Count   => 2,
+              Max_Corners_Extra_Data_Storage => 128,
+              Input_Queue_Length             => 16,
+              Allow_Blended_Entry            => Allow_Entry);
+         Block      : Planner.Block_Handle;
+         Timed_Out  : Boolean;
+         Terminated : Boolean := False;
+      begin
+         Planner.Runner.Setup (Params, [others => [Motor => 0.0 / mm]]);
+         Planner.Enqueue_Move ([X_Axis => 10.0 * mm, others => 0.0 * mm], 10.0 * mm / s);
+         Planner.Enqueue_Flush (0);
+         Planner.Enqueue_Move ([X_Axis => 20.0 * mm, others => 0.0 * mm], 10.0 * mm / s);
+         Planner.Enqueue_Flush (3);
+         select
+            delay 5.0;
+            T.Fail ("Runner must terminate on a planning failure outside Estimation_Mode");
+         then abort
+            while not Planner.Runner'Terminated loop
+               delay 0.001;
+            end loop;
+         end select;
+         begin
+            loop
+               Planner.Dequeue (Block, Timed_Out);
+               Planner.Release (Block);
+            end loop;
+         exception
+            when Tasking_Error =>
+               Terminated := True;
+         end;
+         T.Assert (Terminated, "Outside Estimation_Mode a planning failure still terminates Runner");
+      exception
+         when others =>
+            abort Planner.Runner;
+            raise;
+      end;
+   end Test_Planning_Failure_Handling;
+
    function All_Tests return Trendy_Test.Test_Group
    is ([Test_Restart_Start_Position'Access,
         Test_Inter_Block_Streaming'Access,
@@ -1926,6 +2322,8 @@ package body Prunt.Motion_Planner.Block_Ring_Test is
         Test_Block_Ring_Lifetime'Access,
         Test_Block_Ring_Reset_During_Dequeue'Access,
         Test_Block_Ring_Termination'Access,
-        Test_Discarded_Input_Releases_Blocked_Enqueue'Access]);
+        Test_Discarded_Input_Releases_Blocked_Enqueue'Access,
+        Test_Estimation_Waits_For_Blend_Decisions'Access,
+        Test_Planning_Failure_Handling'Access]);
 
 end Prunt.Motion_Planner.Block_Ring_Test;

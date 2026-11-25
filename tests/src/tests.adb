@@ -62,6 +62,7 @@ with Prunt.Dummy_Allocator.Test;
 with Prunt.Exception_Occurrence_Holders.Test;
 with Prunt.Gcode_Arguments.Test;
 with Prunt.Gcode_Queues.Test;
+with Prunt.Idle_Scheduling.Test;
 with Prunt.Generic_Lock.Test;
 with Prunt.Indefinite_Ordered_Maps_With_Insertion_Order_Test;
 with Prunt.Integration_Config_Overlays.Test;
@@ -491,6 +492,7 @@ begin
    Trendy_Test.Register (Prunt.Exception_Occurrence_Holders.Test.All_Tests);
    Trendy_Test.Register (Prunt.Gcode_Arguments.Test.All_Tests);
    Trendy_Test.Register (Prunt.Gcode_Queues.Test.All_Tests);
+   Trendy_Test.Register (Prunt.Idle_Scheduling.Test.All_Tests);
    Trendy_Test.Register (Prunt.Indefinite_Ordered_Maps_With_Insertion_Order_Test.All_Tests);
    Trendy_Test.Register (Prunt.Integration_Config_Overlays.Test.All_Tests);
    Trendy_Test.Register (Prunt.JSON.Test.All_Tests);

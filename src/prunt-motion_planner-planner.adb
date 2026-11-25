@@ -55,6 +55,7 @@ package body Prunt.Motion_Planner.Planner is
       procedure Setup is
       begin
          Running := True;
+         Planning_Failed := False;
       end Setup;
 
       procedure Request_Reset is
@@ -169,12 +170,16 @@ package body Prunt.Motion_Planner.Planner is
       end Publish;
 
       entry Dequeue (Block : in out Block_Handle)
-        when Runner_Terminated or else (Running and then Ready_Count > 0 and then not Discontinuous)
+        when Runner_Terminated
+        or else (Running and then (Planning_Failed or else (Ready_Count > 0 and then not Discontinuous)))
       is
          Index : constant Block_Index := Ready_Slots (Next_Read);
       begin
          if Runner_Terminated then
             raise Tasking_Error with "Motion planner runner has terminated.";
+         elsif Ready_Count = 0 or else Discontinuous then
+            --  Only a planning failure opens the barrier without a block to take.
+            raise Planning_Failed_Error with Failure_Message (1 .. Failure_Length);
          end if;
          pragma Assert (Blocks (Index).State = Ready);
          Block.Data := Blocks (Index).Block'Access;
@@ -266,6 +271,38 @@ package body Prunt.Motion_Planner.Planner is
       begin
          Cleanup_Exceptions.Transfer (From => Deferred_Error, To => Error);
       end Take_Cleanup_Error;
+      pragma Warnings (On, "potentially unsynchronized barrier");
+
+      procedure Report_Planning_Failure (Occurrence : Ada.Exceptions.Exception_Occurrence) is
+         Message  : constant String :=
+           Ada.Exceptions.Exception_Name (Occurrence) & ": " & Ada.Exceptions.Exception_Message (Occurrence);
+         Expected : aliased Tail_State;
+         Unused   : Boolean;
+      begin
+         Failure_Length := Natural'Min (Message'Length, Failure_Message'Length);
+         Failure_Message (1 .. Failure_Length) := Message (Message'First .. Message'First + Failure_Length - 1);
+         Planning_Failed := True;
+         for Index in Block_Index loop
+            --  Runner has left the block it was planning, so nothing reads a pinned slot any more. A blend it was
+            --  preparing will not be offered; closing it lets the consumer stop at the end of the block.
+            Blocks (Index).Planner_Reading := False;
+            Expected := Preparing;
+            Unused := Tail_Atomics.Atomic_Compare_And_Exchange (Blocks (Index).Choice, Expected, Closed);
+         end loop;
+      end Report_Planning_Failure;
+
+      pragma Warnings (Off, "potentially unsynchronized barrier");
+      --  As for Wait_For_Retirement. Runner changes Choice from Open or Preparing only inside this object.
+      entry Wait_For_Blend_Decision (for Index in Block_Index)
+        when Runner_Terminated
+        or else not Running
+        or else Planning_Failed
+        or else Slot_Epochs (Index) /= Epoch
+        or else Blocks (Index).Choice not in Open | Preparing
+      is
+      begin
+         null;
+      end Wait_For_Blend_Decision;
       pragma Warnings (On, "potentially unsynchronized barrier");
    end Block_Ring;
 
@@ -517,19 +554,33 @@ package body Prunt.Motion_Planner.Planner is
       Error.Reraise;
    end Release;
 
-   procedure Prepare_Segment (Block : in out Block_Handle; Finishing_Corner : Finishing_Corners_Index) is
+   procedure Decide_Tail (Block : in out Block_Handle);
+   --  Close the tail choice of Block, accepting the successor's blend if it has already been offered.
+
+   procedure Decide_Tail (Block : in out Block_Handle) is
       Choice : Tail_State;
    begin
       pragma Abort_Defer;
+      Choice := Tail_Atomics.Atomic_Exchange (Blocks (Block.Index).Choice, Closed);
+      Block.Use_Tail := Choice = Offered;
+      Block.Tail_Decided := True;
+      if Block.Use_Tail then
+         Blocks (Block.Index).Choice := Accepted;
+      end if;
+   end Decide_Tail;
+
+   procedure Prepare_Segment (Block : in out Block_Handle; Finishing_Corner : Finishing_Corners_Index) is
+   begin
       if not Block.Tail_Decided
         and then Finishing_Corner > Block.Data.N_Corners - Corners_Index'Min (Blend_Radius, Block.Data.N_Corners - 1)
       then
-         Choice := Tail_Atomics.Atomic_Exchange (Blocks (Block.Index).Choice, Closed);
-         Block.Use_Tail := Choice = Offered;
-         Block.Tail_Decided := True;
-         if Block.Use_Tail then
-            Blocks (Block.Index).Choice := Accepted;
+         if Estimation_Mode and then Blendable_Left_End (Block.Data.all) then
+            --  Runner settles the choice when it publishes the next block. Waiting for that takes every blend that
+            --  execution would take if planning kept up with it. A block that no successor can blend into, such as
+            --  one that ends with a dwell, may have no successor until its timing is known, so it does not wait.
+            Block_Ring.Wait_For_Blend_Decision (Block.Index);
          end if;
+         Decide_Tail (Block);
       end if;
    end Prepare_Segment;
 
@@ -4676,19 +4727,22 @@ package body Prunt.Motion_Planner.Planner is
       Copy_Window (Source, First, Last, Target, Start);
    end Copy_Motion_Window;
 
-   function Blendable_Boundary (Left, Right : Execution_Block) return Boolean
+   function Blendable_Left_End (Left : Execution_Block) return Boolean
    is (Left.Blendable_End
        and then Left.Kind = Motion_Block_Kind
-       and then Right.Kind = Motion_Block_Kind
        and then Left.N_Corners >= 2
-       and then Right.N_Corners >= 2
        and then not Left.Associated_Overflow_Block
        and then not Left.Is_Homing_Move
+       and then Left.Corner_Dwell_Times (Left.N_Corners) = 0.0 * s
+       and then Is_Timing_Junction (Left, Left.N_Corners - Corners_Index'Min (Blend_Radius, Left.N_Corners - 1)));
+
+   function Blendable_Boundary (Left, Right : Execution_Block) return Boolean
+   is (Blendable_Left_End (Left)
+       and then Right.Kind = Motion_Block_Kind
+       and then Right.N_Corners >= 2
        and then not Right.Is_Homing_Move
        and then Left.Params = Right.Params
        and then Left.Corners (Left.N_Corners) = Right.Corners (1)
-       and then Left.Corner_Dwell_Times (Left.N_Corners) = 0.0 * s
-       and then Is_Timing_Junction (Left, Left.N_Corners - Corners_Index'Min (Blend_Radius, Left.N_Corners - 1))
        and then Is_Timing_Junction (Right, Corners_Index'Min (Blend_Radius, Right.N_Corners - 1) + 1));
 
    procedure Reclaim_Retired is
@@ -4739,6 +4793,7 @@ package body Prunt.Motion_Planner.Planner is
       Pending : Block_Set;
       Stop    : Boolean;
    begin
+      Prepare_Planner_Task;
       loop
          Block_Ring.Wait_For_Retirement (Pending, Stop);
          exit when Stop;
@@ -4821,6 +4876,7 @@ package body Prunt.Motion_Planner.Planner is
       Current_Motor_Map : Motor_Position_Map := [others => [others => 0.0 / mm]];
       Next_Block_Start  : Position := Initial_Position;
    begin
+      Prepare_Planner_Task;
       loop
          accept Setup
            (In_Params         : Kinematic_Parameters;
@@ -4839,121 +4895,137 @@ package body Prunt.Motion_Planner.Planner is
             Block_Ring.Setup;
          end Setup;
 
-         Planning_Loop : loop
-            --  Retired_Cleaner, Release and reset all return slots through Block_Ring, which opens this barrier. Hand
-            --  slots retired since the last block to the cleaner now, so a full ring need not wait for its next poll.
-            Block_Ring.Request_Collection;
-            Block_Ring.Acquire (Index, Reset_Called);
-            exit Planning_Loop when Reset_Called;
-
-            declare
-               Block : Execution_Block renames Blocks (Index).Block;
-            begin
-               My_Preprocessor.Run (Block'Access, Blocks (Index).Extra_Data, Next_Block_Start, Reset_Called);
-
+         begin
+            Planning_Loop : loop
+               --  Retired_Cleaner, Release and reset all return slots through Block_Ring, which opens this barrier.
+               --  Hand slots retired since the last block to the cleaner now, so a full ring need not wait for its
+               --  next poll.
+               Block_Ring.Request_Collection;
+               Block_Ring.Acquire (Index, Reset_Called);
                exit Planning_Loop when Reset_Called;
 
-               if Block.Kind /= Extra_Data_Overflow_Block_Kind then
-                  if Block.Is_Homing_Move and then Block.N_Corners /= 2 then
-                     raise Constraint_Error with "Homing move must have exactly 2 corners.";
+               declare
+                  Block : Execution_Block renames Blocks (Index).Block;
+               begin
+                  My_Preprocessor.Run (Block'Access, Blocks (Index).Extra_Data, Next_Block_Start, Reset_Called);
+
+                  exit Planning_Loop when Reset_Called;
+
+                  if Block.Kind /= Extra_Data_Overflow_Block_Kind then
+                     if Block.Is_Homing_Move and then Block.N_Corners /= 2 then
+                        raise Constraint_Error with "Homing move must have exactly 2 corners.";
+                     end if;
+
+                     My_Extrusion_Density_Normalizer.Run (Block, Workspace);
+                     My_Corner_Blender.Run (Block, Current_Motor_Map, Workspace);
+                     My_Early_Kinematic_Limiter.Run (Block, Current_Motor_Map);
+
+                     declare
+                        Have_Previous_Violation : Boolean := False;
+                        Previous_Violation      : Time := 0.0 * s;
+                        Adjustment_Count        : Natural := 0;
+                     begin
+                        loop
+                           Plan_Kinematics (Block, Current_Motor_Map, Workspace);
+
+                           exit when
+                             (not Block.Is_Homing_Move)
+                             or else
+                               (Block.Feedrate_Profiles (2).Coast >= Home_Move_Required_Coast_Time
+                                and then Homing_Unavoidable_Tail_Time (Block'Access) <= Home_Move_Maximum_Tail_Time);
+
+                           declare
+                              Violation         : constant Time := Homing_Profile_Violation (Block'Access);
+                              Previous_Feedrate : constant Velocity := Block.Limited_Segment_Feedrates (2);
+                              New_Feedrate      : constant Velocity := Previous_Feedrate * 0.9;
+                           begin
+                              if Have_Previous_Violation and then Violation > Previous_Violation then
+                                 raise Constraint_Error
+                                   with
+                                     "Reducing the homing feedrate made the coast or retained-tail violation worse.";
+                              end if;
+
+                              if Adjustment_Count = Maximum_Homing_Feedrate_Adjustments then
+                                 raise Constraint_Error
+                                   with "Homing feedrate adjustment exceeded its iteration limit.";
+                              end if;
+
+                              if New_Feedrate <= 0.0 * mm / s or else New_Feedrate >= Previous_Feedrate then
+                                 raise Constraint_Error
+                                   with "Homing feedrate adjustment made no representable progress.";
+                              end if;
+
+                              Have_Previous_Violation := True;
+                              Previous_Violation := Violation;
+                              Adjustment_Count := @ + 1;
+                              Block.Limited_Segment_Feedrates (2) := New_Feedrate;
+                           end;
+                        end loop;
+                     end;
+
+                     if Block.Is_Homing_Move then
+                        declare
+                           Finishing_Corner  : constant Finishing_Corners_Index := Finishing_Corners_Index'First;
+                           Window            : constant Profile_Window :=
+                             Selected_Profile_Window (Block'Access, Finishing_Corner);
+                           Prefix_Time       : constant Time :=
+                             Constant_Speed_Time
+                               (Window.Start_Distance, Block.Corner_Velocity_Limits (Finishing_Corner - 1));
+                           --  Time spent in the constant-speed prefix before the generated acceleration profile.
+                           Coast_Start_Time  : constant Time :=
+                             Prefix_Time + Total_Time (Block.Feedrate_Profiles (Finishing_Corner).Accel);
+                           --  First time at which the generated profile has reached its constant-velocity coast.
+                           End_Time          : constant Time := Segment_Time (Block'Access, Finishing_Corner);
+                           --  Time at the end of the complete homing segment, including any suffix and dwell.
+                           Minimum_Time      : constant Time :=
+                             Time'Max
+                               (Coast_Start_Time + Home_Move_Minimum_Coast_Time,
+                                End_Time - Home_Move_Maximum_Tail_Time);
+                           --  Leave the configured coast margin after acceleration, while placing the loop command
+                           --  late enough that every retained command fits within the hardware tail-time limit.
+                           Loop_Pos          : constant Position :=
+                             Segment_Pos_At_Time (Block'Access, Finishing_Corner, Minimum_Time);
+                           --  Planned tool position at the earliest permitted loop-command time. The step generator
+                           --  uses the first regular interpolation sample at or after this point, so the published
+                           --  tail is conservatively longer than the emitted tail by less than one interpolation
+                           --  period.
+                           Tail_Offset       : constant Position_Offset := Block.Corners (Block.N_Corners) - Loop_Pos;
+                           --  Conservative planned displacement from a detector hit through the complete retained
+                           --  tail.
+                           Resolved_Position : Position;
+                        begin
+                           Block.Loop_Move_Minimum_Time := Minimum_Time;
+                           My_Preprocessor.Publish_Homing_Tail_Offset (Tail_Offset);
+                           My_Preprocessor.Wait_For_Resolved_Homing_Position (Resolved_Position, Reset_Called);
+                           exit Planning_Loop when Reset_Called;
+                           Block.Next_Block_Pos := Resolved_Position;
+                        end;
+                     end if;
                   end if;
 
-                  My_Extrusion_Density_Normalizer.Run (Block, Workspace);
-                  My_Corner_Blender.Run (Block, Current_Motor_Map, Workspace);
-                  My_Early_Kinematic_Limiter.Run (Block, Current_Motor_Map);
+                  Next_Block_Start := Block.Next_Block_Pos;
 
                   declare
-                     Have_Previous_Violation : Boolean := False;
-                     Previous_Violation      : Time := 0.0 * s;
-                     Adjustment_Count        : Natural := 0;
+                     Previous  : Block_Index;
+                     Available : Boolean;
                   begin
-                     loop
-                        Plan_Kinematics (Block, Current_Motor_Map, Workspace);
-
-                        exit when
-                          (not Block.Is_Homing_Move)
-                          or else
-                            (Block.Feedrate_Profiles (2).Coast >= Home_Move_Required_Coast_Time
-                             and then Homing_Unavoidable_Tail_Time (Block'Access) <= Home_Move_Maximum_Tail_Time);
-
-                        declare
-                           Violation         : constant Time := Homing_Profile_Violation (Block'Access);
-                           Previous_Feedrate : constant Velocity := Block.Limited_Segment_Feedrates (2);
-                           New_Feedrate      : constant Velocity := Previous_Feedrate * 0.9;
-                        begin
-                           if Have_Previous_Violation and then Violation > Previous_Violation then
-                              raise Constraint_Error
-                                with "Reducing the homing feedrate made the coast or retained-tail violation worse.";
-                           end if;
-
-                           if Adjustment_Count = Maximum_Homing_Feedrate_Adjustments then
-                              raise Constraint_Error with "Homing feedrate adjustment exceeded its iteration limit.";
-                           end if;
-
-                           if New_Feedrate <= 0.0 * mm / s or else New_Feedrate >= Previous_Feedrate then
-                              raise Constraint_Error with "Homing feedrate adjustment made no representable progress.";
-                           end if;
-
-                           Have_Previous_Violation := True;
-                           Previous_Violation := Violation;
-                           Adjustment_Count := @ + 1;
-                           Block.Limited_Segment_Feedrates (2) := New_Feedrate;
-                        end;
-                     end loop;
+                     Block_Ring.Begin_Blend (Previous, Available);
+                     if Available then
+                        Prepare_Blend (Previous, Index, Current_Motor_Map, Workspace);
+                     else
+                        Block_Ring.Publish (Index);
+                     end if;
                   end;
-
-                  if Block.Is_Homing_Move then
-                     declare
-                        Finishing_Corner  : constant Finishing_Corners_Index := Finishing_Corners_Index'First;
-                        Window            : constant Profile_Window :=
-                          Selected_Profile_Window (Block'Access, Finishing_Corner);
-                        Prefix_Time       : constant Time :=
-                          Constant_Speed_Time
-                            (Window.Start_Distance, Block.Corner_Velocity_Limits (Finishing_Corner - 1));
-                        --  Time spent in the constant-speed prefix before the generated acceleration profile.
-                        Coast_Start_Time  : constant Time :=
-                          Prefix_Time + Total_Time (Block.Feedrate_Profiles (Finishing_Corner).Accel);
-                        --  First time at which the generated profile has reached its constant-velocity coast.
-                        End_Time          : constant Time := Segment_Time (Block'Access, Finishing_Corner);
-                        --  Time at the end of the complete homing segment, including any suffix and dwell.
-                        Minimum_Time      : constant Time :=
-                          Time'Max
-                            (Coast_Start_Time + Home_Move_Minimum_Coast_Time, End_Time - Home_Move_Maximum_Tail_Time);
-                        --  Leave the configured coast margin after acceleration, while placing the loop command late
-                        --  enough that every retained command fits within the hardware tail-time limit.
-                        Loop_Pos          : constant Position :=
-                          Segment_Pos_At_Time (Block'Access, Finishing_Corner, Minimum_Time);
-                        --  Planned tool position at the earliest permitted loop-command time. The step generator uses
-                        --  the first regular interpolation sample at or after this point, so the published tail is
-                        --  conservatively longer than the emitted tail by less than one interpolation period.
-                        Tail_Offset       : constant Position_Offset := Block.Corners (Block.N_Corners) - Loop_Pos;
-                        --  Conservative planned displacement from a detector hit through the complete retained tail.
-                        Resolved_Position : Position;
-                     begin
-                        Block.Loop_Move_Minimum_Time := Minimum_Time;
-                        My_Preprocessor.Publish_Homing_Tail_Offset (Tail_Offset);
-                        My_Preprocessor.Wait_For_Resolved_Homing_Position (Resolved_Position, Reset_Called);
-                        exit Planning_Loop when Reset_Called;
-                        Block.Next_Block_Pos := Resolved_Position;
-                     end;
-                  end if;
-               end if;
-
-               Next_Block_Start := Block.Next_Block_Pos;
-
-               declare
-                  Previous  : Block_Index;
-                  Available : Boolean;
-               begin
-                  Block_Ring.Begin_Blend (Previous, Available);
-                  if Available then
-                     Prepare_Blend (Previous, Index, Current_Motor_Map, Workspace);
-                  else
-                     Block_Ring.Publish (Index);
-                  end if;
                end;
-            end;
-         end loop Planning_Loop;
+            end loop Planning_Loop;
+         exception
+            when E : others =>
+               if not Estimation_Mode then
+                  raise;
+               end if;
+               --  An estimate reports the failure instead of stopping the machine, and planning resumes after Reset.
+               Block_Ring.Report_Planning_Failure (E);
+         end;
 
          begin
             accept Reset_Do_Not_Call_From_Other_Packages do

@@ -200,6 +200,22 @@ generic
 
    Input_Queue_Wait_Threshold : Ada.Containers.Count_Type := 1;
    --  Number of free input queue entries required by Wait_For_Input_Space. Must not exceed Input_Queue_Length.
+
+   Estimation_Mode : Boolean := False;
+   --  Set for a planner whose blocks are timed rather than executed, such as a print-time estimator. Leave it False
+   --  for a real-time consumer. It changes two things:
+   --
+   --  - Prepare_Segment waits at the tail of a block that may blend into its successor until the planner has decided
+   --    whether it does. Every blend the planner can make is then taken however far ahead the consumer runs, as on a
+   --    machine whose planning keeps up with execution.
+   --
+   --  - A failure while planning a block no longer terminates Runner. Dequeue raises Planning_Failed_Error once every
+   --    block planned before the failure has been taken, and Runner waits for Reset. A producer may be left waiting
+   --    for queue space or for a homing move to be planned; Discard_Input releases it.
+
+   with procedure Prepare_Planner_Task is null;
+   --  Called by Runner and by the task that finalizes retired blocks, on their own threads, as they start. An
+   --  estimating planner can use it to lower their scheduling priority.
 package Prunt.Motion_Planner.Planner is
 
    pragma Unsuppress (Overflow_Check);
@@ -397,12 +413,15 @@ package Prunt.Motion_Planner.Planner is
    --  Call Prepare_Segment before evaluating each segment; it chooses a prepared tail at its first affected segment.
    --  If no block becomes ready within one second, Timed_Out is True and Block remains empty. After Release discards
    --  an unconsumed successor planned since the last Reset, no block is returned until the next Reset, because queued
-   --  blocks would continue from motion that never ran.
+   --  blocks would continue from motion that never ran. In Estimation_Mode, raises Planning_Failed_Error once
+   --  planning has failed and no block planned before the failure remains to be taken.
 
    procedure Prepare_Segment (Block : in out Block_Handle; Finishing_Corner : Finishing_Corners_Index)
    with Pre => not Is_Empty (Block);
-   --  Atomically commit to a prepared blend or the original stopping tail before evaluating the affected region.
-   --  Never waits or calls a protected object. Once chosen, the trajectory cannot change underneath the consumer.
+   --  Atomically commit to a prepared blend or the original stopping tail before evaluating the affected region. Once
+   --  chosen, the trajectory cannot change underneath the consumer. Unless Estimation_Mode is set, this never waits or
+   --  calls a protected object. In Estimation_Mode, at the tail of a block that may blend, it waits until the planner
+   --  has decided about the successor, planning fails, or Reset is called.
 
    function Has_Next_Block (Block : Block_Handle) return Boolean
    with Pre => not Is_Empty (Block);
@@ -421,6 +440,10 @@ package Prunt.Motion_Planner.Planner is
    --  cleanup exception.
 
    Out_Of_Bounds_Error : exception;
+
+   Planning_Failed_Error : exception;
+   --  Raised by Dequeue in Estimation_Mode after planning a block failed. The message names the original exception
+   --  and gives its message. A planner that is not in Estimation_Mode terminates Runner instead.
 
    task Runner
      with CPU => Runner_CPU, Storage_Size => 32 * 1024 * 1024 is
@@ -1574,7 +1597,19 @@ private
       procedure Defer_Cleanup_Error (Occurrence : Ada.Exceptions.Exception_Occurrence);
       entry Take_Cleanup_Error (Error : in out Cleanup_Exceptions.Holder);
       --  Waits for Retired_Cleaner's slots in progress, then hands their first failure to the next Release.
+      procedure Report_Planning_Failure (Occurrence : Ada.Exceptions.Exception_Occurrence);
+      --  Estimation_Mode only. Runner has stopped planning after Occurrence: unpin every slot it was reading, close
+      --  any blend it was preparing, and make Dequeue raise Planning_Failed_Error once the blocks before the failure
+      --  have been taken. Setup clears the failure.
+      entry Wait_For_Blend_Decision (Block_Index);
+      --  Estimation_Mode only. Opens once the slot's tail choice is no longer Open or Preparing, which Runner settles
+      --  when it publishes the next block, or once no decision can come: after a failure, Reset or termination, or
+      --  when the slot belongs to an earlier epoch.
    private
+      Planning_Failed       : Boolean := False;
+      Failure_Message       : String (1 .. 512) := [others => ' '];
+      Failure_Length        : Natural := 0;
+      --  The failure that Report_Planning_Failure recorded, for Dequeue to raise.
       Deferred_Error        : Cleanup_Exceptions.Holder;
       Deferred_Cleanup      : Block_Set := [others => False];
       Collection_Requested  : Boolean := False;
@@ -1615,6 +1650,9 @@ private
 
    function Is_Timing_Junction (Block : Execution_Block; Corner : Corners_Index) return Boolean;
    --  Whether Corner ends a timing run, so the full motion state there is a plateau that a window can be cut at.
+
+   function Blendable_Left_End (Left : Execution_Block) return Boolean;
+   --  The conditions of Blendable_Boundary on Left alone: whether any successor could be blended into Left's end.
 
    function Blendable_Boundary (Left, Right : Execution_Block) return Boolean;
    --  Structural conditions for Blend_Blocks, excluding the Allow_Blended_Entry policy. Prepare_Blend checks both
