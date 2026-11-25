@@ -28,6 +28,9 @@ package body Prunt is
 
    use Dimensioned_Float_Math;
 
+   function "**" (Left, Right : Dimensioned_Float'Base) return Dimensioned_Float'Base
+   is (Dimensioned_Float_Math."**" (Left, Right));
+
    function "*" (Left : Position; Right : Position_Scale) return Position is
    begin
       return [for I in Axis_Name => Left (I) * Right (I)];

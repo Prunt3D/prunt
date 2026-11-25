@@ -23,6 +23,7 @@ with Ada.Assertions;
 with Ada.Numerics;
 with Ada.Numerics.Generic_Elementary_Functions;
 with Ada.Unchecked_Conversion;
+with Prunt.Float_Environment;
 with Prunt.Motion_Planner.Planner.Corner_Blender;
 with Prunt.Motion_Planner.Planner.Early_Kinematic_Limiter;
 with Prunt.Motion_Planner.Planner.Extrusion_Density_Normalizer;
@@ -4895,6 +4896,9 @@ package body Prunt.Motion_Planner.Planner is
             In_Motor_Map      : Motor_Position_Map;
             In_Start_Position : Position := Initial_Position)
          do
+            --  The accept body runs on this task's thread, whose floating-point environment the proved code
+            --  planning here depends on.
+            Float_Environment.Check;
             if not Tail_Atomics.Is_Lock_Free (Blocks (Block_Index'First).Choice) then
                raise Program_Error with "Inter-block publication requires lock-free atomic exchange.";
             end if;

@@ -57,9 +57,12 @@ package Prunt is
    package Dimensioned_Float_Math is new Ada.Numerics.Generic_Elementary_Functions (Dimensioned_Float);
 
    function "**" (Left, Right : Dimensioned_Float'Base) return Dimensioned_Float'Base
-   renames Dimensioned_Float_Math."**";
-   --  Return Left raised to the real power Right. dimension_check gives the result the dimensions of Left multiplied
-   --  by the value of Right.
+   with Annotate => (Dimension_Check, Power);
+   pragma Machine_Attribute ("**", "noipa");
+   --  Return Left raised to the real power Right, as Dimensioned_Float_Math."**" does. dimension_check gives the
+   --  result the dimensions of Left multiplied by the value of Right. GCC can neither evaluate a call of it at
+   --  compile time nor vectorize it, so equal arguments give equal results wherever it is called. See
+   --  docs/floating_point.md.
 
    subtype Length is Dimensioned_Float
    with Annotate => (Dimension_Check, Dimension, "Millimeter", 1), Annotate => (Prunt_Config, Unit, "mm");

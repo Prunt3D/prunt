@@ -52,6 +52,9 @@ project Prunt_Simulator is
         & ("-fdata-sections",
            "-ffunction-sections",
            "-fno-omit-frame-pointer",
+           "-ffp-contract=off", --  As in prunt.gpr. Prunt's generics are instantiated here, and its proved code is
+                                --  inlined here, and GCC fuses a product and a sum by the switches of the unit
+                                --  in which they end up. See docs/floating_point.md.
            "-gnatW8",    --  UTF-8 encoding
            "-gnatX",     --  GNAT core extensions
            "-gnateE",    --  Extra exception info in messages

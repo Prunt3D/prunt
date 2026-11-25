@@ -18,6 +18,7 @@
 --------------------------------------------------
 
 with Ada.Finalization;
+with Prunt.Float_Environment;
 with Prunt.Step_Generator.Block_Executor;
 
 package body Prunt.Step_Generator is
@@ -590,6 +591,9 @@ package body Prunt.Step_Generator is
          accept Setup
            (Transform : Kinematic_Transform; Start_Position : Position; Reset_Command_Index : Boolean := False)
          do
+            --  The accept body runs on this task's thread, which evaluates the proved profiles and blends of each
+            --  block it executes.
+            Float_Environment.Check;
             Active_Transform := Transform;
             --  A pause before the first block pauses here. Cancellation restarts wherever the machine stopped.
             Commands.Last_Queued_Position := Start_Position;

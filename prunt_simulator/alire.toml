@@ -35,6 +35,11 @@ command = ["gnatmake", "-gnat2022", "-gnatW8", "-gnata", "-g", "prebuild.adb", "
 type = "pre-build"
 command = ["./prebuild"]
 
+[[actions]]
+# Check that the program keeps the floating-point semantics which Prunt's proofs assume. See docs/floating_point.md.
+type = "post-build"
+command = ["../check_binary_float_semantics.sh", "bin/prunt_simulator"]
+
 [[depends-on]]
 prunt = "*"
 

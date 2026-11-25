@@ -18,3 +18,8 @@ rm -f alire/alire.lock tests/alire/alire.lock prunt_simulator/alire/alire.lock
 ```
 
 GCC builds from Alire should be avoided for any boards using a serial port due to this bug: https://github.com/alire-project/GNAT-FSF-builds/issues/102
+
+A program which links Prunt must compile every one of its own units with `-ffp-contract=off`, as `prunt.gpr` does, and
+should run `check_binary_float_semantics.sh` on its release builds. Prunt's generics are instantiated in the program's
+units and its proved code is inlined into them, so without the switch GCC fuses multiply-adds in proved code on any
+target which has them, AArch64 among them. See [docs/floating_point.md](docs/floating_point.md).

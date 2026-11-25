@@ -22,6 +22,7 @@
 pragma Ada_2022;
 
 with Ada.Calendar;          use Ada.Calendar;
+with Ada.Characters.Handling;
 with Ada.Containers.Indefinite_Vectors;
 with Ada.Directories;       use Ada.Directories;
 with Ada.Environment_Variables;
@@ -918,6 +919,114 @@ procedure Prebuild is
       Finish_Stamp (Stamp);
    end Run_Dimension_Check;
 
+   procedure Check_Proved_Elementary_Calls is
+      --  GNATprove takes two calls of an elementary function with equal arguments to give equal results, which GCC
+      --  breaks for an instance of Ada.Numerics.Generic_Elementary_Functions by evaluating a call at compile time or
+      --  vectorizing a loop of them. The proved units (those which prove.sh proves) therefore call only the square
+      --  root of such an instance, which is correctly rounded wherever it is computed, and every other elementary
+      --  function through Opaque_Math. See docs/floating_point.md. This rejects a line of a proved unit which names
+      --  an instance other than to call its square root, or which names a package of elementary functions other than
+      --  where the two Elementary units instantiate them. It reads text, so it catches the usual ways of reaching a
+      --  function, such as a call, a use clause or a renaming, not every way the language allows.
+
+      use Ada.Characters.Handling;
+
+      Instantiating_Units : constant array (1 .. 2) of String_Access :=
+        [new String'("prunt-motion_planner-stereographic_kernel-elementary.ads"),
+         new String'("prunt-motion_planner-trajectory-elementary.ads")];
+
+      function Is_Proved (Name : String) return Boolean
+      is (Name'Length > 4
+          and then Name (Name'Last - 3 .. Name'Last) in ".adb" | ".ads"
+          and then
+            (Name in "prunt-motion_planner-reals.ads" | "prunt-motion_planner-reals.adb"
+             or else Index (Name, "prunt-motion_planner-trajectory") = Name'First
+             or else Index (Name, "prunt-motion_planner-stereographic_") = Name'First
+             or else Index (Name, "prunt-lapack") = Name'First));
+
+      All_Files  : String_Vectors.Vector;
+      Violations : Natural := 0;
+   begin
+      Collect_Files (Join_Path ([Working_Dir, "src"]), All_Files);
+      for F of All_Files loop
+         if Is_Proved (Simple_Name (F)) then
+            declare
+               Instantiates : constant Boolean :=
+                 (for some U of Instantiating_Units => Simple_Name (F) = U.all);
+               File         : File_Type;
+               Line_Number  : Natural := 0;
+            begin
+               Open (File, In_File, F);
+               while not End_Of_File (File) loop
+                  declare
+                     Raw     : constant String := Get_Line (File);
+                     Comment : constant Natural := Index (Raw, "--");
+                     Text    : constant String :=
+                       To_Lower (if Comment = 0 then Raw else Raw (Raw'First .. Comment - 1));
+
+                     procedure Reject (Message : String);
+                     --  Report this line.
+
+                     procedure Reject (Message : String) is
+                     begin
+                        Put_Line
+                          (Standard_Error,
+                           F & ":" & Line_Number'Image (2 .. Line_Number'Image'Last) & ": " & Message);
+                        Violations := Violations + 1;
+                     end Reject;
+
+                     procedure Check_Instance (Name : String);
+                     --  Reject each mention of the instance Name which is not a call of its square root.
+
+                     procedure Check_Instance (Name : String) is
+                        From : Natural := Text'First;
+                        At_Name : Natural;
+                     begin
+                        loop
+                           At_Name := Index (Text (From .. Text'Last), Name);
+                           exit when At_Name = 0;
+                           declare
+                              After : constant Natural := At_Name + Name'Length;
+                           begin
+                              if not (Index (Text (After .. Text'Last), ".sqrt") = After
+                                      or else (Instantiates and then Index (Text, "package " & Name & " is new") /= 0))
+                              then
+                                 Reject
+                                   ("a proved unit may call only Sqrt of an elementary functions instance, and the "
+                                    & "rest through Opaque_Math");
+                              end if;
+                              From := After;
+                           end;
+                        end loop;
+                     end Check_Instance;
+
+                     Package_Name : constant Natural := Index (Text, "elementary_functions");
+                  begin
+                     Line_Number := Line_Number + 1;
+                     Check_Instance ("dimensionless_math");
+                     Check_Instance ("dimensioned_float_math");
+                     if Package_Name /= 0
+                       and then not Instantiates
+                       and then not (Package_Name > Text'First + 6
+                                     and then Text (Package_Name - 7 .. Package_Name - 1) = "opaque_")
+                     then
+                        Reject ("only the Elementary units of a proved subsystem may name elementary functions");
+                     end if;
+                     if Index (Text, "ada.numerics.aux") /= 0 then
+                        Reject ("a proved unit may not call the library's elementary functions directly");
+                     end if;
+                  end;
+               end loop;
+               Close (File);
+            end;
+         end if;
+      end loop;
+      if Violations > 0 then
+         raise Program_Error
+           with Violations'Image & " proved-unit line(s) reach elementary functions other than through Opaque_Math";
+      end if;
+   end Check_Proved_Elementary_Calls;
+
 begin
    if Ada.Environment_Variables.Value ("PRUNT_SKIP_PRE_BUILD", "false") = "true" then
       Put_Line ("Skipping prebuild due to PRUNT_SKIP_PRE_BUILD=true");
@@ -931,6 +1040,7 @@ begin
    Build_Libadalang_Tool
      ("config_codegen", ["config_codegen", "package_subprogram_audit"], "PRUNT_CONFIG_CODEGEN_CACHE");
    Run_Config_Codegen;
+   Check_Proved_Elementary_Calls;
    Build_Libadalang_Tool ("dimension_check", ["dimension_check"], "PRUNT_DIMENSION_CHECK_CACHE");
    Run_Dimension_Check;
 end Prebuild;
