@@ -268,6 +268,15 @@ export function applyDomTranslations(root: ParentNode = document) {
     });
 }
 
+// Sets the text of a data-i18n element whose key changes at run time, such as a state indicator. The new key and
+// fallback replace the ones from the markup, so that applyDomTranslations keeps the current text on a locale change
+// instead of restoring the text the element started with.
+export function setTranslatedText(element: HTMLElement, key: string, fallback: string) {
+    element.dataset.i18n = key;
+    element.dataset.i18nTextFallback = fallback;
+    element.textContent = t(key, fallback);
+}
+
 async function applyLocale(): Promise<void> {
     const defaultLocale = localeManifest.defaultLocale || DEFAULT_LOCALE;
     activeLocale = pickSupportedLocale(getRequestedLocales(), defaultLocale);

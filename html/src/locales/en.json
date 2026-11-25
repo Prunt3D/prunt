@@ -171,6 +171,7 @@
   "ui.config.categoryErrors": "{category}: contains errors",
   "ui.config.showHelp": "Show help",
   "ui.config.hideHelp": "Hide help",
+  "ui.config.wholeNumber": "Enter a whole number.",
   "ui.config.ratioNumerator": "{label}: numerator",
   "ui.config.ratioDenominator": "{label}: denominator",
   "ui.config.devMode": "Dev Mode",

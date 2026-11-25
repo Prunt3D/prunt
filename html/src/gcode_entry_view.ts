@@ -57,6 +57,11 @@ type HistoryEntry = {
 const MAX_COMMAND_CANDIDATES = 8;
 const MAX_UNMATCHED_COMMAND_IDS = 512;
 
+// A command identifier at the start of the input and the text after it. A letter with a number, such as the G1 in
+// G1X10, is an identifier even when arguments follow it without a space, and a letter on its own is the start of one.
+// A letter followed by another letter starts a name search such as `input` or `Düse`, so it does not match.
+const COMMAND_IDENTIFIER_PATTERN = /^([A-Za-z](?:\d+|(?!\p{L})))(.*)$/u;
+
 let indexedCommands: IndexedGcodeCommand[] = [];
 let schemaReady = false;
 let schemaLoadFailed = false;
@@ -258,15 +263,14 @@ function formatCommandIdentifier(command: GcodeCommand): string {
 
 function analyzeInput(value: string): EntryState {
     const trimmedStart = value.trimStart();
-    const endsWithWhitespace = value.length > 0 && /\s$/.test(value);
-    const commandMatch = trimmedStart.match(/^([A-Za-z]\d*)(.*)$/);
+    const commandMatch = trimmedStart.match(COMMAND_IDENTIFIER_PATTERN);
     const commandFragment = (commandMatch?.[1] || trimmedStart.split(/\s+/, 1)[0] || '').toUpperCase();
     const rawArgumentSource = commandMatch?.[2] || '';
-    const commandResolved = rawArgumentSource.length > 0 && (/^\s/.test(rawArgumentSource) || /^[A-Za-z]/.test(rawArgumentSource));
+    const commandResolved = /^[\s;A-Za-z]/.test(rawArgumentSource);
     const exactCommandMatches = indexedCommands.filter(command => command.identifier === commandFragment);
     const commandMatches = findCommandMatches(commandFragment);
-    const argumentSource = commandResolved ? rawArgumentSource.trimStart() : '';
-    const argumentTokens = tokenizeArgumentSource(argumentSource);
+    const argumentSource = commandResolved ? rawArgumentSource : '';
+    const { tokens: argumentTokens, trailingToken } = tokenizeArgumentSource(argumentSource);
     const usedArguments = new Set<string>();
 
     for (const token of argumentTokens) {
@@ -277,11 +281,8 @@ function analyzeInput(value: string): EntryState {
     }
 
     let currentArgumentFragment = '';
-    if (exactCommandMatches.length > 0 && commandResolved && argumentTokens.length > 0 && !endsWithWhitespace) {
-        const currentToken = argumentTokens[argumentTokens.length - 1];
-        if (/^[A-Za-z]+$/.test(currentToken)) {
-            currentArgumentFragment = currentToken.toUpperCase();
-        }
+    if (exactCommandMatches.length > 0 && /^[A-Za-z]+$/.test(trailingToken)) {
+        currentArgumentFragment = trailingToken.toUpperCase();
     }
 
     return {
@@ -294,11 +295,41 @@ function analyzeInput(value: string): EntryState {
     };
 }
 
-function tokenizeArgumentSource(argumentSource: string): string[] {
+type ArgumentTokens = {
+    tokens: string[];
+    // The last token when the source ends inside it, otherwise ''.
+    trailingToken: string;
+    // The first unquoted `;` and the rest of the source, which the server ignores.
+    comment: string;
+    // The delimiter of a string still open at the end of the source, otherwise ''.
+    openQuote: string;
+};
+
+// Mirrors Prunt.Gcode_Arguments.Parse_Arguments closely enough for autocomplete: a quoted string is part of the
+// token it starts in, so its letters, whitespace and semicolons never start a new argument or a comment.
+function tokenizeArgumentSource(argumentSource: string): ArgumentTokens {
     const tokens: string[] = [];
     let currentToken = '';
+    let openQuote = '';
+    let comment = '';
 
-    for (const character of argumentSource.trimStart()) {
+    const source = argumentSource.trimStart();
+    for (let index = 0; index < source.length; index++) {
+        const character = source[index];
+
+        if (openQuote) {
+            currentToken += character;
+            if (character === openQuote) {
+                openQuote = '';
+            }
+            continue;
+        }
+
+        if (character === ';') {
+            comment = source.slice(index);
+            break;
+        }
+
         if (/\s/.test(character)) {
             if (currentToken) {
                 tokens.push(currentToken);
@@ -309,18 +340,21 @@ function tokenizeArgumentSource(argumentSource: string): string[] {
 
         if (/^[A-Za-z]$/.test(character) && currentToken.length > 0) {
             tokens.push(currentToken);
-            currentToken = character;
-            continue;
+            currentToken = '';
         }
 
+        if (character === '"' || character === "'") {
+            openQuote = character;
+        }
         currentToken += character;
     }
 
+    const trailingToken = comment ? '' : currentToken;
     if (currentToken) {
         tokens.push(currentToken);
     }
 
-    return tokens;
+    return { tokens, trailingToken, comment, openQuote };
 }
 
 function findCommandMatches(fragment: string): IndexedGcodeCommand[] {
@@ -597,8 +631,10 @@ function createCommandCandidateButton(input: HTMLInputElement, indexedCommand: I
         event.preventDefault();
     });
     button.addEventListener('click', () => {
-        input.value = applyCommandCandidate(input.value, indexedCommand.identifier);
+        const applied = applyCommandCandidate(input.value, indexedCommand.identifier);
+        input.value = applied.value;
         input.focus();
+        input.setSelectionRange(applied.caret, applied.caret);
         popupShouldBeVisible = true;
         renderPopup(input, document.getElementById('gcode-entry-popup') as HTMLElement);
     });
@@ -650,8 +686,10 @@ function createArgumentCandidateButton(
         event.preventDefault();
     });
     button.addEventListener('click', () => {
-        input.value = applyArgumentCandidate(input.value, argumentName.toUpperCase(), definition);
+        const applied = applyArgumentCandidate(input.value, argumentName.toUpperCase(), definition);
+        input.value = applied.value;
         input.focus();
+        input.setSelectionRange(applied.caret, applied.caret);
         popupShouldBeVisible = true;
         renderPopup(input, document.getElementById('gcode-entry-popup') as HTMLElement);
     });
@@ -659,38 +697,59 @@ function createArgumentCandidateButton(
     return button;
 }
 
-function applyCommandCandidate(existingValue: string, identifier: string): string {
-    const trimmed = existingValue.trim();
-    if (!trimmed) {
-        return `${identifier} `;
-    }
+// Returns the new input text and the caret position, which is before any comment so arguments can be typed next.
+function applyCommandCandidate(existingValue: string, identifier: string): { value: string; caret: number } {
+    // Only leading whitespace is dropped, as trailing whitespace may be inside a string that is still being typed.
+    const trimmed = existingValue.trimStart();
 
-    const tokens = trimmed.split(/\s+/);
-    tokens[0] = identifier;
-    return `${tokens.join(' ')} `;
+    // Only the command is replaced, so compact arguments such as the X10 in G1X10, quoted strings and comments after
+    // it are kept verbatim. A first word without a command number may be a name search such as `home`, and a command
+    // number followed by anything but an argument or a comment, such as the dot in G1., is not a command the server
+    // reads, so all of that word up to any comment is replaced.
+    const command = trimmed.match(/^[A-Za-z]\d+(?=[\s;A-Za-z]|$)/)?.[0] ?? trimmed.match(/^[^\s;]*/)?.[0] ?? '';
+    const rest = trimmed.slice(command.length).trimStart();
+    const { comment, openQuote } = tokenizeArgumentSource(rest);
+    // A string that is still open is kept exactly as typed, with no separator added inside it.
+    if (openQuote) {
+        const value = `${identifier} ${rest}`;
+        return { value, caret: value.length };
+    }
+    const args = rest.slice(0, rest.length - comment.length).trimEnd();
+    const head = args ? `${identifier} ${args} ` : `${identifier} `;
+    return { value: `${head}${comment.trimEnd()}`, caret: head.length };
 }
 
-function applyArgumentCandidate(existingValue: string, argumentName: string, definition: GcodeArgumentDefinition): string {
+// Returns the new input text and the caret position, which is before any comment so a value can be typed next.
+function applyArgumentCandidate(
+    existingValue: string,
+    argumentName: string,
+    definition: GcodeArgumentDefinition
+): { value: string; caret: number } {
     const trimmedStart = existingValue.trimStart();
-    const commandMatch = trimmedStart.match(/^([A-Za-z]\d*)(.*)$/);
+    const commandMatch = trimmedStart.match(COMMAND_IDENTIFIER_PATTERN);
     const allowsValue = definition.Allowed_Kinds.some(kind => kind !== 'Non_Existent');
+    const suffix = allowsValue ? '' : ' ';
 
     if (!commandMatch) {
-        return allowsValue ? argumentName : `${argumentName} `;
+        const value = `${argumentName}${suffix}`;
+        return { value, caret: value.length };
     }
 
     const commandToken = commandMatch[1].toUpperCase();
-    const argumentSource = commandMatch[2].trimStart();
-    const tokens = tokenizeArgumentSource(argumentSource);
-    const endsWithWhitespace = existingValue.length > 0 && /\s$/.test(existingValue);
+    const { tokens, trailingToken, comment, openQuote } = tokenizeArgumentSource(commandMatch[2]);
 
-    const currentToken = !endsWithWhitespace && tokens.length > 0 ? tokens[tokens.length - 1] : '';
-    if (tokens.length > 0 && /^[A-Za-z]+$/.test(currentToken)) {
+    if (/^[A-Za-z]+$/.test(trailingToken)) {
         tokens[tokens.length - 1] = argumentName;
     } else {
+        if (openQuote) {
+            tokens[tokens.length - 1] += openQuote;
+        }
         tokens.push(argumentName);
     }
 
-    const suffix = allowsValue ? '' : ' ';
-    return `${commandToken} ${tokens.join(' ')}${suffix}`;
+    const value = `${commandToken} ${tokens.join(' ')}${suffix}`;
+    return {
+        value: comment ? `${value}${suffix ? '' : ' '}${comment}` : value,
+        caret: value.length
+    };
 }

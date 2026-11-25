@@ -181,7 +181,12 @@ private
       File_Name_Malformed_Kind,
       Wrong_Directory_Kind,
       Wrong_Request_Target_Kind,
+      Multipart_Body_Kind,
       Unhandled_Exception_Kind);
+
+   Incomplete_Uploads_Directory : constant String := "uploads/.incomplete";
+   --  Uploads are written here until their whole body has arrived. Files inside it can not be named by any request,
+   --  and the uploads listing only shows regular files, so an incomplete upload can never be listed, fetched or run.
 
    type Directory_Content_Step is (Starting, First_Entry, Continuing_Entries, Finished);
 
@@ -212,6 +217,10 @@ private
       File                      : File_Type;
       --  File PUT requests:
       Put_Fail_Reason           : Put_Fail_Reason_Kind := No_Failure_Kind;
+      Upload_Temporary_Path     : Ada.Strings.Unbounded.Unbounded_String;
+      --  The file in Incomplete_Uploads_Directory that File is writing the request body to, or empty when no upload
+      --  is in progress. It replaces Upload_Destination_Path only once the whole body has been received.
+      Upload_Destination_Path   : Ada.Strings.Unbounded.Unbounded_String;
       --  GET /uploads requests:
       Uploads_Directory_Content : aliased Directory_Content;
    end record;
@@ -328,9 +337,27 @@ private
      (Client : in out Prunt_Client; Code : Positive; Reason : String; Message : Virtual_String; Get : Boolean := True);
    --  Stream a non-cacheable JSON response from a Virtual_String, omitting its body when Get is False.
 
+   function Prepare_Uploads_Directory return Boolean;
+   --  Create the uploads directory and Incomplete_Uploads_Directory if they do not exist and delete the incomplete
+   --  uploads left in the latter by an earlier run, which are the regular files named by a decimal number. Returns
+   --  False after recording a fatal error if this fails. The Server task calls this before it starts its socket
+   --  server, so no upload can be in progress yet.
+
+   procedure Discard_Incomplete_Upload (Client : in out Prunt_Client);
+   --  Close Client.Content.File if it is open and delete the incomplete upload it was writing, if any, leaving the
+   --  upload's destination as it was. Never raises; a file that can not be deleted is logged and left for the next
+   --  Prepare_Uploads_Directory.
+
    overriding
    procedure Body_Received (Client : in out Prunt_Client; Stream : in out Root_Stream_Type'Class);
-   --  Close any upload file after its request body has been received, recording close failures on Client.
+   --  Close the upload file after its whole request body has been received and atomically replace the upload's
+   --  destination with it. On failure the destination is left as it was and the failure is recorded on Client.
+
+   overriding
+   procedure Body_Error
+     (Client : in out Prunt_Client; Stream : in out Root_Stream_Type'Class; Error : Exception_Occurrence);
+   --  Discard the incomplete upload whose file could not be written and record the exception so that the PUT receives
+   --  an error response once the rest of its body has been read.
 
    procedure Release_Extra_Content (Client : in out Prunt_Client);
    --  Pass any content Client still holds from Get_Extra_HTTP_Content to Release_Extra_HTTP_Content, first clearing

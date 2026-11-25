@@ -35,13 +35,20 @@ function isPrefix(prefix: string[], full: string[]): boolean {
     return true;
 }
 
+// Only one element is highlighted at a time, so a single timer is enough. It is cancelled on every new highlight so
+// that an older timer cannot cut a repeated highlight of the same element short.
+let targetHighlightTimer: number | undefined;
+
 function activateTargetHighlight(target: HTMLElement) {
+    window.clearTimeout(targetHighlightTimer);
+
     document.querySelectorAll('.link-target-highlight').forEach(element => {
         element.classList.remove('link-target-highlight');
     });
 
     target.classList.add('link-target-highlight');
-    window.setTimeout(() => {
+    targetHighlightTimer = window.setTimeout(() => {
+        targetHighlightTimer = undefined;
         target.classList.remove('link-target-highlight');
     }, 2000);
 }

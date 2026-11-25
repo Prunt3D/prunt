@@ -164,8 +164,14 @@ export async function listUploads(): Promise<string[]> {
     return await res.json();
 }
 
+// The file name must be a single encoded path component. Left raw, '#' and '?' cut the path short and '%' gets
+// decoded by the server, so the request could name, and overwrite, a different file.
+export function uploadUrl(filename: string): string {
+    return `${API_BASE}/uploads/${encodeURIComponent(filename)}`;
+}
+
 export async function uploadFile(file: File) {
-    const res = await fetch(`${API_BASE}/uploads/${file.name}`, {
+    const res = await fetch(uploadUrl(file.name), {
         method: "PUT",
         body: file
     });

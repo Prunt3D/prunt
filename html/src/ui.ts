@@ -7,7 +7,7 @@ import { initGcodeEntryView } from './gcode_entry_view.js';
 import { initGcodeExplorerView } from './gcode_explorer_view.js';
 import { initSmartPlug } from './smart_plugs.js';
 import { initLogView } from './log_view.js';
-import { initLocalization, onLocaleChange, t } from './localization.js';
+import { initLocalization, onLocaleChange, setTranslatedText, t } from './localization.js';
 import { activateView, setNavigationOpen } from './navigation.js';
 
 export async function initUI() {
@@ -29,21 +29,8 @@ export async function initUI() {
     setupTheme();
 
     // Connect WebSocket
-    wsClient.on('connected', () => {
-        const statusEl = document.getElementById('connection-status');
-        if (statusEl) {
-            statusEl.className = 'status-indicator connected';
-            statusEl.innerText = t('ui.connection.connected', 'Connected');
-        }
-    });
-
-    wsClient.on('disconnected', () => {
-        const statusEl = document.getElementById('connection-status');
-        if (statusEl) {
-            statusEl.className = 'status-indicator disconnected';
-            statusEl.innerText = t('ui.connection.disconnected', 'Disconnected');
-        }
-    });
+    wsClient.on('connected', () => setConnectionStatus(true));
+    wsClient.on('disconnected', () => setConnectionStatus(false));
 
     wsClient.on('restarted', () => {
         // Reload page if server restarted
@@ -55,6 +42,19 @@ export async function initUI() {
     });
 
     wsClient.connect();
+}
+
+// The indicator's translation key follows the connection state, so a locale change (including one whose bundle is
+// still loading when the state changes) shows the current state rather than the Disconnected text from the markup.
+function setConnectionStatus(connected: boolean) {
+    const statusEl = document.getElementById('connection-status');
+    if (!statusEl) return;
+    statusEl.className = `status-indicator ${connected ? 'connected' : 'disconnected'}`;
+    if (connected) {
+        setTranslatedText(statusEl, 'ui.connection.connected', 'Connected');
+    } else {
+        setTranslatedText(statusEl, 'ui.connection.disconnected', 'Disconnected');
+    }
 }
 
 function setupUpdatePrompt() {
@@ -200,11 +200,31 @@ function setupGlobalControls() {
     });
 }
 
+const THEME_STORAGE_KEY = 'prunt-theme';
+
+// Browsers can deny site storage, and then any access to localStorage throws. The theme then falls back to auto
+// and a choice lasts for this page only, rather than the error aborting initUI before the WebSocket connects.
+function getStoredThemePreference(): string {
+    try {
+        return localStorage.getItem(THEME_STORAGE_KEY) || 'auto';
+    } catch {
+        return 'auto';
+    }
+}
+
+function setStoredThemePreference(theme: string) {
+    try {
+        localStorage.setItem(THEME_STORAGE_KEY, theme);
+    } catch {
+        // Ignore storage failures.
+    }
+}
+
 function setupTheme() {
     const themeSelect = document.getElementById('theme-select') as HTMLSelectElement | null;
     if (!themeSelect) return;
 
-    const savedTheme = localStorage.getItem('prunt-theme') || 'auto';
+    const savedTheme = getStoredThemePreference();
     themeSelect.value = savedTheme;
 
     const applyTheme = (theme: string) => {
@@ -220,12 +240,14 @@ function setupTheme() {
 
     themeSelect.addEventListener('change', () => {
         const theme = themeSelect.value;
-        localStorage.setItem('prunt-theme', theme);
+        setStoredThemePreference(theme);
         applyTheme(theme);
     });
 
+    // Follow the selection shown on this page, which is the theme applied here, so a system change still applies
+    // when storage is unavailable.
     window.matchMedia('(prefers-color-scheme: light)').addEventListener('change', () => {
-        if (localStorage.getItem('prunt-theme') === 'auto' || !localStorage.getItem('prunt-theme')) {
+        if (themeSelect.value === 'auto') {
             applyTheme('auto');
         }
     });

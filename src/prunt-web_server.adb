@@ -17,11 +17,13 @@
 --  SOFTWARE.
 --------------------------------------------------
 
+with Ada.Characters.Handling;
 with Ada.Directories; use Ada.Directories;
 with Ada.Exceptions.Is_Null_Occurrence;
 with Ada.Real_Time;   use Ada.Real_Time;
 with Ada.Strings;
 with Ada.Strings.Fixed;
+with GNAT.OS_Lib;
 with Prunt.JSON;
 with Prunt.Web_Server_Resources;
 with System;
@@ -30,6 +32,12 @@ with VSS.Strings.Conversions;
 package body Prunt.Web_Server is
 
    pragma Extensions_Allowed (On);
+
+   type Upload_Number is mod 2**32;
+
+   Last_Upload_Number : Upload_Number := 0;
+   --  Names the files in Incomplete_Uploads_Directory. Only the socket server's worker task, which makes every HTTP
+   --  callback, uses this.
 
    procedure Wait_For_User_To_Allow_Update is
    begin
@@ -332,17 +340,117 @@ package body Prunt.Web_Server is
       Client.Content.Put_Fail_Reason := Unhandled_Exception_Kind;
    end Body_Error;
 
+   function Prepare_Uploads_Directory return Boolean is
+      Search : Search_Type;
+      Item   : Directory_Entry_Type;
+   begin
+      if not Exists ("uploads") then
+         Create_Directory ("uploads");
+      elsif Kind ("uploads") /= Directory then
+         raise Constraint_Error
+           with """uploads"" is not a directory. Delete or rename the file named uploads and restart Prunt.";
+      end if;
+
+      if not Exists (Incomplete_Uploads_Directory) then
+         Create_Directory (Incomplete_Uploads_Directory);
+      elsif Kind (Incomplete_Uploads_Directory) /= Directory then
+         raise Constraint_Error
+           with
+             """"
+             & Incomplete_Uploads_Directory
+             & """ is not a directory. Delete or rename the file named "
+             & Incomplete_Uploads_Directory
+             & " and restart Prunt.";
+      else
+         Start_Search
+           (Search    => Search,
+            Directory => Incomplete_Uploads_Directory,
+            Pattern   => "*",
+            Filter    => [Ordinary_File => True, others => False]);
+         while More_Entries (Search) loop
+            Get_Next_Entry (Search, Item);
+            declare
+               Name : constant String := Simple_Name (Item);
+            begin
+               --  Only names that Do_Body gives incomplete uploads, in case the directory holds other files, such as
+               --  when it was not made by Prunt.
+               if Name'Length > 0 and then (for all C of Name => C in '0' .. '9') then
+                  Delete_File (Full_Name (Item));
+               end if;
+            end;
+         end loop;
+      end if;
+
+      return True;
+   exception
+      when E : others =>
+         Exception_Occurrence_Holder.Set_Fatal (Ada.Task_Termination.Unhandled_Exception, Server'Identity, E);
+         return False;
+   end Prepare_Uploads_Directory;
+
+   procedure Discard_Incomplete_Upload (Client : in out Prunt_Client) is
+      Temporary_Path : constant String := Ada.Strings.Unbounded.To_String (Client.Content.Upload_Temporary_Path);
+   begin
+      Client.Content.Upload_Temporary_Path := Ada.Strings.Unbounded.Null_Unbounded_String;
+      Client.Content.Upload_Destination_Path := Ada.Strings.Unbounded.Null_Unbounded_String;
+
+      begin
+         if Is_Open (Client.Content.File) then
+            Close (Client.Content.File);
+         end if;
+      exception
+         when others =>
+            null;
+            --  Failing to write out buffered data does not matter when the file is being discarded.
+      end;
+
+      if Temporary_Path /= "" and then Exists (Temporary_Path) then
+         Delete_File (Temporary_Path);
+      end if;
+   exception
+      when E : others =>
+         My_Logger.Log
+           (Conversions.To_Virtual_String
+              ("Failed to delete incomplete upload " & Temporary_Path & ": " & Exception_Information (E)));
+   end Discard_Incomplete_Upload;
+
    overriding
    procedure Body_Received (Client : in out Prunt_Client; Stream : in out Root_Stream_Type'Class) is
+      Temporary_Path   : constant String := Ada.Strings.Unbounded.To_String (Client.Content.Upload_Temporary_Path);
+      Destination_Path : constant String := Ada.Strings.Unbounded.To_String (Client.Content.Upload_Destination_Path);
+      Replaced         : Boolean;
    begin
       if Is_Open (Client.Content.File) then
          Close (Client.Content.File);
       end if;
+
+      if Temporary_Path /= "" then
+         --  rename(2) atomically replaces any existing destination, so a reader sees either the whole old upload or
+         --  the whole new one.
+         GNAT.OS_Lib.Rename_File (Temporary_Path, Destination_Path, Replaced);
+         if not Replaced then
+            raise Ada.Directories.Use_Error
+              with "Can not replace " & Destination_Path & ": " & GNAT.OS_Lib.Errno_Message;
+         end if;
+
+         Client.Content.Upload_Temporary_Path := Ada.Strings.Unbounded.Null_Unbounded_String;
+         Client.Content.Upload_Destination_Path := Ada.Strings.Unbounded.Null_Unbounded_String;
+      end if;
    exception
       when E : others =>
+         Discard_Incomplete_Upload (Client);
          Save_Occurrence (Client, E);
          Client.Content.Put_Fail_Reason := Unhandled_Exception_Kind;
    end Body_Received;
+
+   overriding
+   procedure Body_Error
+     (Client : in out Prunt_Client; Stream : in out Root_Stream_Type'Class; Error : Exception_Occurrence) is
+   begin
+      Discard_Incomplete_Upload (Client);
+      Save_Occurrence (Client, Error);
+      Client.Content.Put_Fail_Reason := Unhandled_Exception_Kind;
+   end Body_Error;
 
    procedure Release_Extra_Content (Client : in out Prunt_Client) is
       Content : constant access constant Stream_Element_Array := Client.Content.Extra_Content;
@@ -846,6 +954,14 @@ package body Prunt.Web_Server is
          when Wrong_Request_Target_Kind =>
             Reply_Text (Client, 400, "Bad Request", "Request target must be a file.", True);
 
+         when Multipart_Body_Kind       =>
+            Reply_Text
+              (Client,
+               415,
+               "Unsupported Media Type",
+               "An upload must be sent as the file itself, not as a multipart form.",
+               True);
+
          when Unhandled_Exception_Kind  =>
             declare
                Error : Exception_Occurrence;
@@ -872,11 +988,17 @@ package body Prunt.Web_Server is
          begin
             Client.Content.Put_Fail_Reason := No_Failure_Kind;
             if Status.Kind = File then
-               if Starts_With (Status.File, "uploads/") then
-                  if Kind ("uploads") /= Directory then
-                     Client.Content.Put_Fail_Reason := Uploads_Not_Dir_Kind;
-                  end if;
-
+               if not Starts_With (Status.File, "uploads/") then
+                  Client.Content.Put_Fail_Reason := Wrong_Directory_Kind;
+               elsif Starts_With
+                       (Ada.Characters.Handling.To_Lower (Get_Header (Client, Content_Type_Header)), "multipart")
+               then
+                  --  The HTTP server calls Do_Body and Body_Received for each part of a multipart body, so an upload
+                  --  would be replaced by its first part before the rest of the request had been received.
+                  Client.Content.Put_Fail_Reason := Multipart_Body_Kind;
+               elsif Kind ("uploads") /= Directory then
+                  Client.Content.Put_Fail_Reason := Uploads_Not_Dir_Kind;
+               else
                   declare
                      File_Name : constant String :=
                        Status.File (Status.File'First + String'("uploads/")'Length .. Status.File'Last);
@@ -885,29 +1007,40 @@ package body Prunt.Web_Server is
                      if Exists (File_Path) and then Kind (File_Path) /= Ordinary_File then
                         Client.Content.Put_Fail_Reason := File_Not_Regular_Kind;
                      else
-                        if Is_Open (Client.Content.File) then
-                           Close (Client.Content.File);
-                        end if;
-                        if Exists (File_Path) then
-                           Open (Client.Content.File, Out_File, File_Path);
-                           Delete (Client.Content.File);
+                        Discard_Incomplete_Upload (Client);
+
+                        --  The body goes to a separate file so that an existing upload of the same name stays intact
+                        --  and nothing incomplete can be listed or run. Body_Received moves it into place.
+                        if not Exists (Incomplete_Uploads_Directory) then
+                           Create_Directory (Incomplete_Uploads_Directory);
                         end if;
 
-                        Create (Client.Content.File, Out_File, File_Path);
+                        Last_Upload_Number := @ + 1;
+                        Client.Content.Upload_Destination_Path :=
+                          Ada.Strings.Unbounded.To_Unbounded_String (File_Path);
+                        Client.Content.Upload_Temporary_Path :=
+                          Ada.Strings.Unbounded.To_Unbounded_String
+                            (Compose
+                               (Containing_Directory => Incomplete_Uploads_Directory,
+                                Name                 => Trim (Last_Upload_Number'Image)));
+                        Create
+                          (Client.Content.File,
+                           Out_File,
+                           Ada.Strings.Unbounded.To_String (Client.Content.Upload_Temporary_Path));
 
                         Receive_Body (Client, Stream (Client.Content.File));
                      end if;
                   end;
-               else
-                  Client.Content.Put_Fail_Reason := Wrong_Directory_Kind;
                end if;
             else
                Client.Content.Put_Fail_Reason := Wrong_Request_Target_Kind;
             end if;
          exception
             when Ada.Directories.Name_Error =>
+               Discard_Incomplete_Upload (Client);
                Client.Content.Put_Fail_Reason := File_Name_Malformed_Kind;
             when E : others =>
+               Discard_Incomplete_Upload (Client);
                Client.Content.Put_Fail_Reason := Unhandled_Exception_Kind;
                Save_Occurrence (Client, E);
          end;
@@ -977,12 +1110,9 @@ package body Prunt.Web_Server is
    overriding
    procedure Finalize (Client : in out Prunt_Client) is
    begin
-      --  A connection that closes mid-body never reaches Body_Sent.
+      --  A connection that closes mid-body never reaches Body_Sent or Body_Received.
       Release_Extra_Content (Client);
-
-      if Is_Open (Client.Content.File) then
-         Close (Client.Content.File);
-      end if;
+      Discard_Incomplete_Upload (Client);
 
       Client.Content.Big_String_Content.Content := "";
       Client.Content.Post_Content.Content := Post_Bodies.Null_Bounded_String;
@@ -1144,6 +1274,10 @@ package body Prunt.Web_Server is
    end WebSocket_Receivers;
 
    task body Server is
+      Uploads_Prepared : constant Boolean := Prepare_Uploads_Directory
+      with Unreferenced;
+      --  Declared before Sockets_Server so that its worker task can not start an upload that this would delete.
+
       Factory :
         aliased Prunt_HTTP_Factory
                   (Request_Length => Buffer_Size,
@@ -1239,18 +1373,6 @@ package body Prunt.Web_Server is
       --  Trace_On (Factory, Received => GNAT.Sockets.Server.Trace_Decoded, Sent => GNAT.Sockets.Server.Trace_Decoded);
       --  Trace_On (Factory, Received => GNAT.Sockets.Server.Trace_None, Sent => GNAT.Sockets.Server.Trace_None);
       --  TODO: Make the above only log errors instead of producing lots of noise.
-
-      begin
-         if not Exists ("uploads") then
-            Create_Directory ("uploads");
-         elsif Kind ("uploads") /= Directory then
-            raise Constraint_Error
-              with """uploads"" is not a directory. Delete or rename the file named uploads and restart Prunt.";
-         end if;
-      exception
-         when E : others =>
-            Exception_Occurrence_Holder.Set_Fatal (Ada.Task_Termination.Unhandled_Exception, Server'Identity, E);
-      end;
 
       Log_Handle.Set_Receiver (Logger_Receiver'Unrestricted_Access);
 

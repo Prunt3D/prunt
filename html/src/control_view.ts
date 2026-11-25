@@ -1,4 +1,4 @@
-import { listUploads, uploadFile, runFile, restartServer } from './api.js';
+import { listUploads, uploadFile, uploadUrl, runFile, restartServer } from './api.js';
 import { onLocaleChange, t } from './localization.js';
 import { ServerException, wsClient } from './ws.js';
 
@@ -81,7 +81,7 @@ async function refreshFileList() {
             actions.appendChild(btnRun);
 
             const download = document.createElement('a');
-            download.href = `/uploads/${encodeURIComponent(filename)}`;
+            download.href = uploadUrl(filename);
             download.className = 'btn btn-sm btn-secondary';
             download.target = '_blank';
             download.rel = 'noopener noreferrer';

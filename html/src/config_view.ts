@@ -567,6 +567,14 @@ function createNumberInput(path: string[], value: number, schema: any): HTMLElem
     input.className = schema.Kind === 'Integer' ? 'config-input-int' : 'config-input-float';
     input.setAttribute('aria-label', translateConfigLabel(path, path[path.length - 1]));
     wrap.appendChild(input);
+    if (schema.Kind === 'Integer') {
+        // The browser's step check lets a fraction too small for single precision through, such as 650.00000001, and
+        // the server refuses a whole save for a setting that is not an integer.
+        const checkInteger = () => input.setCustomValidity(input.value === '' || Number.isInteger(input.valueAsNumber)
+            ? '' : t('ui.config.wholeNumber', 'Enter a whole number.'));
+        input.addEventListener('input', checkInteger);
+        checkInteger();
+    }
 
     if (schema.Unit) {
         const unit = document.createElement('span');
@@ -928,7 +936,9 @@ function scrapeFormValues(): any | null {
 
     bools.forEach(el => applyValue(el.dataset.path!, el.checked));
     strings.forEach(el => applyValue(el.dataset.path!, el.value));
-    ints.forEach(el => applyValue(el.dataset.path!, parseInt(el.value, 10)));
+    // Number inputs accept exponents such as 1e2, which parseInt would read as 1. Non-integers like 2.5 are kept as
+    // typed so the form shows them as invalid instead of saving a truncated value.
+    ints.forEach(el => applyValue(el.dataset.path!, el.valueAsNumber));
     floats.forEach(el => applyValue(el.dataset.path!, parseFloat(el.value)));
     discretes.forEach(el => applyValue(el.dataset.path!, el.value));
     variants.forEach(el => applyValue(el.dataset.path!, el.value));
