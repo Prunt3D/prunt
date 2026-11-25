@@ -18,8 +18,11 @@
 --------------------------------------------------
 
 with Ada.Numerics;
+with Prunt.Motion_Planner.Stereographic_Kernel.Square_Roots;
+use Prunt.Motion_Planner.Stereographic_Kernel.Square_Roots;
 with Prunt.Motion_Planner.Stereographic_Curves.Geometry;
-with Trendy_Test; use Trendy_Test;
+with Trendy_Test;
+use Trendy_Test;
 
 package body Prunt.Motion_Planner.Stereographic_Curves.Test is
 
@@ -90,8 +93,13 @@ package body Prunt.Motion_Planner.Stereographic_Curves.Test is
       Name                         : String;
       T                            : in out Trendy_Test.Operation'Class);
 
-   --  Require the V7 retained Bernstein certificate to succeed directly, then compare its public derivative bounds
-   --  with dense samples of the executed curve. This prevents the pole/Taylor fallback from hiding a broken new path.
+   --  Reconstruct the Bernstein certificate, which construction normally skips, and require its derivative bounds to
+   --  succeed directly. Both those and the public pole-based bounds are compared with dense samples of the executed
+   --  curve, so neither path can hide a failure of the other.
+   function Certified_From_Samples (Curve : Stereographic_Curve) return Boolean;
+   --  Whether construction certified Curve's tangent from samples alone. It then keeps a Bernstein certificate
+   --  exactly when the whole-curve pole bounds needed the Bernstein fallback.
+
    procedure Assert_Bernstein_Derivative_Bounds
      (Curve          : Stereographic_Curve;
       Start_U, End_U : Dimensionless;
@@ -488,23 +496,40 @@ package body Prunt.Motion_Planner.Stereographic_Curves.Test is
       end loop;
    end Assert_Executed_Derivative_Bounds;
 
+   function Certified_From_Samples (Curve : Stereographic_Curve) return Boolean is
+      Sharp : Boolean;
+      Whole : constant Axis_Majorants := Pole_Taylor_Tangent_Range_Majorants (Curve, 0.0, 1.0, Sharp);
+      pragma Unreferenced (Whole);
+   begin
+      return Curve.Retained_Tangent_Certificate.Valid = not Sharp;
+   end Certified_From_Samples;
+
    procedure Assert_Bernstein_Derivative_Bounds
      (Curve          : Stereographic_Curve;
       Start_U, End_U : Dimensionless;
       Name           : String;
       T              : in out Trendy_Test.Operation'Class)
    is
+      Certified   : Stereographic_Curve := Curve;
+      Retained    : constant Boolean := Retain_Bernstein_Tangent_Certificate (Certified);
       Success     : Boolean;
-      Majorants   : constant Axis_Majorants := Bernstein_Tangent_Range_Majorants (Curve, Start_U, End_U, Success);
+      Majorants   : constant Axis_Majorants := Bernstein_Tangent_Range_Majorants (Certified, Start_U, End_U, Success);
       Bounds      : constant Unit_Speed_Axial_Derivative_Bounds := Bounds_On_Parameter_Range (Curve, Start_U, End_U);
       Total       : constant Length := Arc_Length (Curve);
-      Certificate : Retained_Tangent_Bernstein_Certificate renames Curve.Retained_Tangent_Certificate;
+      Certificate : Retained_Tangent_Bernstein_Certificate renames Certified.Retained_Tangent_Certificate;
+      Bernstein   : Unit_Speed_Axial_Derivative_Bounds;
    begin
       T.Assert
-        (Certificate.Valid
+        (Certified_From_Samples (Curve), Name & " was certified from samples, without the Bernstein reconstruction");
+      T.Assert
+        (Retained
+         and then Certificate.Valid
          and then Certificate.Minimum_Denominator > 0.0
          and then Is_Finite (Certificate.Minimum_Denominator),
-         Name & " retains a valid positive-denominator Bernstein certificate");
+         Name & " reconstructs a valid positive-denominator Bernstein certificate");
+      if not Retained then
+         return;
+      end if;
       for Index in 0 .. Certificate.Degree loop
          T.Assert (Certificate.Denominator (Index).Valid, Name & " has valid denominator controls");
          for Axis in Axis_Name loop
@@ -523,8 +548,15 @@ package body Prunt.Motion_Planner.Stereographic_Curves.Test is
                and then Is_Finite (Majorants (Axis) (Order)),
                Name & " returns finite nonnegative Bernstein majorants");
          end loop;
+         --  Majorants are factorial-scaled derivatives in normalized distance.
+         Bernstein.Velocity (Axis) := Majorants (Axis) (0);
+         Bernstein.Acceleration (Axis) := Majorants (Axis) (1) / Total;
+         Bernstein.Jerk (Axis) := 2.0 * Majorants (Axis) (2) / Total**2;
+         Bernstein.Snap (Axis) := 6.0 * Majorants (Axis) (3) / Total**3;
+         Bernstein.Crackle (Axis) := 24.0 * Majorants (Axis) (4) / Total**4;
       end loop;
-      Assert_Executed_Derivative_Bounds (Curve, Bounds, Start_U * Total, End_U * Total, Name, T);
+      Assert_Executed_Derivative_Bounds (Curve, Bernstein, Start_U * Total, End_U * Total, Name & " (Bernstein)", T);
+      Assert_Executed_Derivative_Bounds (Curve, Bounds, Start_U * Total, End_U * Total, Name & " (pole)", T);
    end Assert_Bernstein_Derivative_Bounds;
 
    procedure Assert_Certificate_Covers_Dense_Samples
@@ -582,6 +614,53 @@ package body Prunt.Motion_Planner.Stereographic_Curves.Test is
         (Point_Distance.Upper = Length'Last or else Sampled_Distance <= Point_Distance.Upper + Approximation_Allowance,
          Name & " point-distance upper bound is compatible with dense samples");
    end Assert_Geometry_Intervals_Cover_Dense_Samples;
+
+   procedure Test_Bernstein_Cancellation (T : in out Trendy_Test.Operation'Class) is
+      type Exponent_Array is array (Positive range <>) of Integer;
+      Exponents : constant Exponent_Array := [-540, -500, -64, 0, 64, 450];
+      use type Interfaces.Integer_128;
+      use type Interfaces.Unsigned_128;
+   begin
+      T.Register;
+      --  Alternating exact controls represent (1-2U)**42. Multiplication by constant controls elevates it to
+      --  degree 84. Sum the signed binomial products exactly in 128-bit integers before the final division;
+      --  this oracle retains cancellation which a floating-point reference convolution could lose.
+      for Exponent of Exponents loop
+         declare
+            Scale   : constant Dimensionless := Dimensionless'Scaling (1.0, Exponent);
+            Left    : constant Interval_Polynomial :=
+              [for I in 0 .. 42 => Interval_Exact (if I mod 2 = 0 then Scale else -Scale)];
+            Right   : constant Interval_Polynomial (0 .. 42) := [others => Interval_Exact (Scale)];
+            Product : constant Interval_Polynomial := Multiply_Bernstein (Left, Right);
+         begin
+            for K in Product'Range loop
+               declare
+                  Numerator : Interfaces.Integer_128 := 0;
+                  Divisor   : constant Long_Long_Float := Long_Long_Float (Exact_Binomial (84, K));
+               begin
+                  for I in Natural'Max (0, K - 42) .. Natural'Min (42, K) loop
+                     declare
+                        Term : constant Interfaces.Integer_128 :=
+                          Interfaces.Integer_128 (Exact_Binomial (42, I) * Exact_Binomial (42, K - I));
+                     begin
+                        Numerator := Numerator + (if I mod 2 = 0 then Term else -Term);
+                     end;
+                  end loop;
+                  declare
+                     Expected : constant Long_Long_Float :=
+                       (Long_Long_Float (Numerator) / Divisor) * Long_Long_Float (Scale) * Long_Long_Float (Scale);
+                  begin
+                     T.Assert
+                       (Product (K).Valid
+                        and then Long_Long_Float (Product (K).Lower) <= Expected
+                        and then Long_Long_Float (Product (K).Upper) >= Expected,
+                        "High-degree cancellation is enclosed" & Exponent'Image & K'Image);
+                  end;
+               end;
+            end loop;
+         end;
+      end loop;
+   end Test_Bernstein_Cancellation;
 
    procedure Test_Bernstein_Product_Enclosures (T : in out Trendy_Test.Operation'Class) is
       Cases : constant Interval_Polynomial :=
@@ -793,8 +872,9 @@ package body Prunt.Motion_Planner.Stereographic_Curves.Test is
          end loop;
       end loop;
 
-      --  The result is representable even when input scaling or the scaled convolution overflows. Both cases must
-      --  retain the original weighted-product path instead of rejecting a finite certificate.
+      --  The result is representable even when input scaling or the scaled convolution overflows. The proved interval
+      --  product of Stereographic_Kernel.Intervals refuses an operand above 2**511 instead of multiplying it, and
+      --  every route to these products needs one, so they may be invalid, but must never be wrong.
       for Case_Index in 1 .. 2 loop
          declare
             Left_Value  : constant Dimensionless := (if Case_Index = 1 then 1.0E300 else 1.0E160);
@@ -806,7 +886,9 @@ package body Prunt.Motion_Planner.Stereographic_Curves.Test is
             Expected    : constant Long_Long_Float := Long_Long_Float (Left_Value) * Long_Long_Float (Right_Value);
          begin
             for K in Product'Range loop
-               Assert_Contains (Product (K), Expected, "Overflow fallback product" & Case_Index'Image & K'Image);
+               if Product (K).Valid then
+                  Assert_Contains (Product (K), Expected, "Overflow fallback product" & Case_Index'Image & K'Image);
+               end if;
             end loop;
          end;
       end loop;
@@ -835,8 +917,9 @@ package body Prunt.Motion_Planner.Stereographic_Curves.Test is
 
       --  Sweep the floating-point exponent range, including subnormals and the transition from absolute to relative
       --  roundoff padding. The exact product controls are -V/2, -V/2 and 3V/2, evaluated in extended precision so even
-      --  a half-minimum-subnormal result remains visible to the oracle. Large cases remain inside the fast path's
-      --  preflight limit and exercise its finite-rounding guarantee near the upper end of the model.
+      --  a half-minimum-subnormal result remains visible to the oracle. Up to 2**500, the limit of the convolution's
+      --  scaled controls, every product must be valid. Beyond it the product may fail closed, but a valid one must
+      --  still contain the exact value, up to the upper end of the model.
       for Exponent in Dimensionless'Model_Emin - Dimensionless'Machine_Mantissa .. Dimensionless'Machine_Emax - 6 loop
          declare
             Value   : constant Dimensionless := Dimensionless'Scaling (1.0, Exponent);
@@ -851,9 +934,15 @@ package body Prunt.Motion_Planner.Stereographic_Curves.Test is
                and then Down (-Value) < -Value
                and then Up (-Value) > -Value,
                "Rounding moves both signs outward" & Exponent'Image);
-            Assert_Contains (Product (0), -Half, "Exponent sweep start" & Exponent'Image);
-            Assert_Contains (Product (1), -Half, "Exponent sweep cancellation" & Exponent'Image);
-            Assert_Contains (Product (2), 3.0 * Half, "Exponent sweep finish" & Exponent'Image);
+            if Exponent <= 500 or else Product (0).Valid then
+               Assert_Contains (Product (0), -Half, "Exponent sweep start" & Exponent'Image);
+            end if;
+            if Exponent <= 500 or else Product (1).Valid then
+               Assert_Contains (Product (1), -Half, "Exponent sweep cancellation" & Exponent'Image);
+            end if;
+            if Exponent <= 500 or else Product (2).Valid then
+               Assert_Contains (Product (2), 3.0 * Half, "Exponent sweep finish" & Exponent'Image);
+            end if;
          end;
       end loop;
 
@@ -894,8 +983,9 @@ package body Prunt.Motion_Planner.Stereographic_Curves.Test is
       end;
    end Test_Bernstein_Products;
 
-   --  Exercise every pairing of negative, nonpositive, sign-spanning, nonnegative, and positive intervals. V7 selects
-   --  extremal products by sign, so this compares each optimized branch with the full four-corner definition.
+   --  Exercise every pairing of negative, nonpositive, sign-spanning, nonnegative, and positive intervals. The
+   --  production multiplier selects extremal products by sign, so this compares each optimized branch with the full
+   --  four-corner definition.
    procedure Test_Interval_Multiplication_Sign_Cases (T : in out Trendy_Test.Operation'Class) is
       type Interval_Case_Array is array (Positive range <>) of Interval;
 
@@ -979,15 +1069,15 @@ package body Prunt.Motion_Planner.Stereographic_Curves.Test is
       Base_Square          : Dimensionless := A * A + B * B;
       Unstable_Change      : Dimensionless;
       Displacement         : Dimensionless_Axis_Vector;
-      Huge_Displacement    : Dimensionless_Axis_Vector;
       Huge_B               : constant Dimensionless := 2.0 * Dimensionless_Math.Sqrt (Dimensionless'Last);
       pragma Volatile (Base_Square);
       pragma Volatile (Unstable_Change);
    begin
       T.Register;
 
-      --  Choose B from the active floating-point model so B^2 is lost when added to A^2. The previous primitive
-      --  consequently formed an increment of exactly -1 and called Log(0), on both binary64 and extended hosts.
+      --  Choose B from the active floating-point model so B^2 is lost when added to A^2. The relative change then
+      --  forms an increment of exactly -1, so a primitive which took its log1p would call Log(0), on both binary64 and
+      --  extended hosts.
       Unstable_Change := (U * U - 2.0 * A * U) / Base_Square;
       T.Assert (Unstable_Change = -1.0, "Complex-pole regression recreates the cancelled log1p argument");
 
@@ -996,40 +1086,46 @@ package body Prunt.Motion_Planner.Stereographic_Curves.Test is
       Cache.Pole_Slots (1).Residue_Component (X_Axis) := 1.0;
       Cache.Pole_Slots (2).Pole_Component := B;
       T.Assert
-        (Rational_Antiderivative_Is_Well_Formed (Cache) and then Rational_Antiderivative_Primitives_Are_Safe (Cache),
+        (Rational_Antiderivative_Is_Well_Formed (Cache),
          "Cancellation-prone complex pole is structurally valid and safe to evaluate");
 
       Displacement := Evaluate_Rational_Displacement (Cache, U);
-      T.Assert
-        (Is_Finite (Displacement (X_Axis)), "Scaled complex-pole primitive remains finite at its closest point");
+      T.Assert (Is_Finite (Displacement (X_Axis)), "Complex-pole primitive remains finite at its closest point");
       T.Assert
         (abs (Displacement (X_Axis) - Expected) <= Tolerance,
-         "Scaled complex-pole primitive matches the analytical logarithm");
+         "Complex-pole primitive matches the analytical logarithm");
       T.Assert
         ((for all Axis in Axis_Name => (if Axis = X_Axis then True else Displacement (Axis) = 0.0)),
          "Zero complex residues leave every other axis unchanged");
 
+      --  The evaluator's cache is tested against magnitude limits when a curve is constructed, so that no evaluation
+      --  can overflow. A pole or a residue beyond them, or a pole on the unit interval, is not well formed.
       Huge_Pole_Cache.Pair_Count := 1;
       Huge_Pole_Cache.Pole_Slots (1).Pole_Component := 0.0;
       Huge_Pole_Cache.Pole_Slots (2).Pole_Component := Huge_B;
       Huge_Pole_Cache.Pole_Slots (2).Residue_Component (X_Axis) := 1.0;
       T.Assert
-        (Rational_Antiderivative_Is_Well_Formed (Huge_Pole_Cache)
-         and then Rational_Antiderivative_Primitives_Are_Safe (Huge_Pole_Cache),
-         "A complex pole whose unscaled square overflows remains safely evaluable");
-      Huge_Displacement := Evaluate_Rational_Displacement (Huge_Pole_Cache, 1.0);
+        (not Rational_Antiderivative_Is_Well_Formed (Huge_Pole_Cache),
+         "A complex pole beyond the magnitude limit is rejected during construction");
+      Huge_Pole_Cache.Pole_Slots (2).Pole_Component := 2.0**100;
       T.Assert
-        ((for all Axis in Axis_Name => Is_Finite (Huge_Displacement (Axis))),
-         "Scaled complex angle evaluation remains finite for a huge imaginary pole");
+        (Rational_Antiderivative_Is_Well_Formed (Huge_Pole_Cache)
+         and then
+           (for all Axis in Axis_Name => Is_Finite (Evaluate_Rational_Displacement (Huge_Pole_Cache, 1.0) (Axis))),
+         "A complex pole at the magnitude limit remains safely evaluable");
+      Huge_Pole_Cache.Pole_Slots (1).Pole_Component := 0.5;
+      Huge_Pole_Cache.Pole_Slots (2).Pole_Component := 2.0**(-101);
+      T.Assert
+        (not Rational_Antiderivative_Is_Well_Formed (Huge_Pole_Cache),
+         "A complex pole closer to the unit interval than the clearance is rejected during construction");
 
       Unsafe_Residue_Cache.Pair_Count := 1;
       Unsafe_Residue_Cache.Pole_Slots (1).Pole_Component := 0.5;
       Unsafe_Residue_Cache.Pole_Slots (1).Residue_Component (X_Axis) := Dimensionless'Last;
       Unsafe_Residue_Cache.Pole_Slots (2).Pole_Component := 0.25;
       T.Assert
-        (Rational_Antiderivative_Is_Well_Formed (Unsafe_Residue_Cache)
-         and then not Rational_Antiderivative_Primitives_Are_Safe (Unsafe_Residue_Cache),
-         "A structurally valid finite residue whose primitive product can overflow is rejected during construction");
+        (not Rational_Antiderivative_Is_Well_Formed (Unsafe_Residue_Cache),
+         "A finite residue whose primitive product could overflow is rejected during construction");
    end Test_Complex_Pole_Primitive_Cancellation;
 
    procedure Test_Default_And_Zero_State (T : in out Trendy_Test.Operation'Class) is
@@ -1593,11 +1689,17 @@ package body Prunt.Motion_Planner.Stereographic_Curves.Test is
          T.Assert
            (not Axis_Is_Structurally_Constant (Curve, E_Axis) and then Bounds.Velocity (E_Axis) > 0.0,
             "The adjacent E correction is retained in the executed derivative bounds");
-         T.Assert
-           ((for all Index in 0 .. Curve.Retained_Tangent_Certificate.Degree =>
-               Curve.Retained_Tangent_Certificate.Axis_Numerators (E_Axis) (Index).Lower = 0.0
-               and then Curve.Retained_Tangent_Certificate.Axis_Numerators (E_Axis) (Index).Upper = 0.0),
-            "The retained rational E tangent is zero before endpoint correction");
+         declare
+            Certified : Stereographic_Curve := Curve;
+         begin
+            T.Assert
+              (Retain_Bernstein_Tangent_Certificate (Certified)
+               and then
+                 (for all Index in 0 .. Certified.Retained_Tangent_Certificate.Degree =>
+                    Certified.Retained_Tangent_Certificate.Axis_Numerators (E_Axis) (Index).Lower = 0.0
+                    and then Certified.Retained_Tangent_Certificate.Axis_Numerators (E_Axis) (Index).Upper = 0.0),
+               "The retained rational E tangent is zero before endpoint correction");
+         end;
          Assert_Bernstein_Derivative_Bounds (Curve, 0.20, 0.80, "Endpoint-correction-only Bernstein range", T);
          T.Assert
            (Axis_Is_Structurally_Constant (Curve, Z_Axis)
@@ -1898,10 +2000,9 @@ package body Prunt.Motion_Planner.Stereographic_Curves.Test is
          Curve.Whole_Curve_Majorants (X_Axis) (4) := Half_Last;
          Large_Finite_Bounds := Bounds_On_Parameter_Range (Curve, 0.0, 1.0);
 
-         --  Compute 4! M / L^4 in the same overflow-safe sequence a
-         --  mathematical caller can use when L > 1. The former
-         --  multiply-before-divide implementation saturated 24*M first and
-         --  then divided that sentinel into a finite underbound.
+         --  Compute 4! M / L^4 in the same overflow-safe sequence a mathematical caller can use when L > 1.
+         --  Multiplying before dividing would saturate 24*M first and then divide that sentinel into a finite
+         --  underbound.
          for Factor in 1 .. 4 loop
             Expected := Expected / Length_Raw;
             Expected := Expected * Dimensionless (Factor);
@@ -1998,8 +2099,7 @@ package body Prunt.Motion_Planner.Stereographic_Curves.Test is
          declare
             Fallback_Curve : Stereographic_Curve := Curve;
          begin
-            --  Disable both retained certificates so this range query must exercise the older pole/Taylor fallback.
-            Fallback_Curve.Retained_Tangent_Certificate.Valid := False;
+            --  Without the stored whole-curve majorants this range query must recompute them from the poles.
             Fallback_Curve.Has_Whole_Curve_Majorants := False;
             declare
                Start_U         : constant Dimensionless := 0.19;
@@ -2008,12 +2108,7 @@ package body Prunt.Motion_Planner.Stereographic_Curves.Test is
                  Bounds_On_Parameter_Range (Fallback_Curve, Start_U, End_U);
             begin
                Assert_Executed_Derivative_Bounds
-                 (Fallback_Curve,
-                  Fallback_Bounds,
-                  Start_U * Total,
-                  End_U * Total,
-                  "Invalid-certificate pole/Taylor fallback",
-                  T);
+                 (Fallback_Curve, Fallback_Bounds, Start_U * Total, End_U * Total, "Recomputed pole/Taylor range", T);
             end;
          end;
       end;
@@ -2127,7 +2222,7 @@ package body Prunt.Motion_Planner.Stereographic_Curves.Test is
                  Successful_Curve.Warp_Factor,
                  (others => <>));
             Bad_Seed      : constant Closure_Seed :=
-              (Valid => True, Lambda => Request.Maximum_Arc_Length / Chord_Length, C0 => [others => 1.0E100]);
+              (Valid => True, Lambda => Request.Maximum_Arc_Length / Chord_Length, C0 => [others => 1.0E30]);
             From_Bad_Seed : constant Candidate_Result :=
               Build_Candidate
                 (Request,
@@ -2236,6 +2331,464 @@ package body Prunt.Motion_Planner.Stereographic_Curves.Test is
       Assert_Extreme_Corner (175.0, 20.0, "175 degree 20:1 corner");
       Assert_Extreme_Corner (175.0, 0.05, "175 degree 1:20 corner");
    end Test_Supported_Asymmetric_Corners;
+
+   function Line_Corner_Request
+     (Angle_Degrees, Outgoing_Over_Incoming, Heading_Degrees : Dimensionless) return Blend_Request;
+   --  A planar line corner turning by Angle_Degrees whose incoming leg points along Heading_Degrees from +X.
+   --  The incoming trim is one millimetre.
+
+   function Line_Corner_Request
+     (Angle_Degrees, Outgoing_Over_Incoming, Heading_Degrees : Dimensionless) return Blend_Request
+   is
+      Radians        : constant Dimensionless := Dimensionless (Ada.Numerics.Pi) / 180.0;
+      Heading        : constant Dimensionless := Heading_Degrees * Radians;
+      Turn           : constant Dimensionless := (Heading_Degrees + Angle_Degrees) * Radians;
+      Start_Tangent  : constant Position_Scale :=
+        [X_Axis => Dimensionless_Math.Cos (Heading), Y_Axis => Dimensionless_Math.Sin (Heading), others => 0.0];
+      Finish_Tangent : constant Position_Scale :=
+        [X_Axis => Dimensionless_Math.Cos (Turn), Y_Axis => Dimensionless_Math.Sin (Turn), others => 0.0];
+   begin
+      return
+        Make_Request
+          (Start                  =>
+             Make_Point (-Start_Tangent (X_Axis) * mm, -Start_Tangent (Y_Axis) * mm, 0.0 * mm, 0.0 * mm),
+           Finish                 =>
+             Make_Point
+               (Outgoing_Over_Incoming * Finish_Tangent (X_Axis) * mm,
+                Outgoing_Over_Incoming * Finish_Tangent (Y_Axis) * mm,
+                0.0 * mm,
+                0.0 * mm),
+           Start_Tangent          => Start_Tangent,
+           Finish_Tangent         => Finish_Tangent,
+           Maximum_Position_Error => 1.0E-4 * mm,
+           Maximum_Arc_Length     => (1.0 + Outgoing_Over_Incoming) * mm);
+   end Line_Corner_Request;
+
+   procedure Test_Sampled_Tangent_Certificate (T : in out Trendy_Test.Operation'Class) is
+      function Start_Denominator (Curve : Stereographic_Curve) return Dimensionless;
+
+      function Observed_Tangent_Error
+        (Curve : Stereographic_Curve; Cache : Rational_Antiderivative) return Dimensionless;
+      --  The largest sampled Euclidean distance between the ideal tangent and Cache's rational tangent.
+
+      procedure Assert_Sound (Curve : Stereographic_Curve; Cache : Rational_Antiderivative; Name : String);
+      --  Whenever the sampled proof certifies Cache, its bound must cover every observed difference.
+
+      procedure Assert_Curve (Request : Blend_Request; Name : String);
+
+      function Start_Denominator (Curve : Stereographic_Curve) return Dimensionless is
+         Result : Dimensionless := 1.0;
+      begin
+         for Component in Chart_Component_Index loop
+            Result := Result + Curve.Coefficients (0, Component)**2;
+         end loop;
+         return Result;
+      end Start_Denominator;
+
+      function Observed_Tangent_Error
+        (Curve : Stereographic_Curve; Cache : Rational_Antiderivative) return Dimensionless
+      is
+         Result : Dimensionless := 0.0;
+      begin
+         for Sample in 0 .. 4_096 loop
+            declare
+               U : constant Dimensionless := Dimensionless (Sample) / 4_096.0;
+            begin
+               Result :=
+                 Dimensionless'Max
+                   (Result,
+                    Vector_Distance
+                      (Tangent_At (Curve.Frame, Curve.Coefficients, Curve.Warp_Factor, U), Cached_Tangent (Cache, U)));
+            end;
+         end loop;
+         return Result;
+      end Observed_Tangent_Error;
+
+      procedure Assert_Sound (Curve : Stereographic_Curve; Cache : Rational_Antiderivative; Name : String) is
+         Evidence    : Stereographic_Kernel.Certified_Evaluator.Certificate;
+         Certificate : constant Tangent_Certificate_Result :=
+           Sampled_Realtime_Tangent_Error (Curve, Cache, Start_Denominator (Curve), Evidence);
+         Observed    : constant Dimensionless := Observed_Tangent_Error (Curve, Cache);
+      begin
+         if Certificate.Status = Tangent_Was_Certified then
+            T.Assert
+              (Certificate.Error_Bound + 1.0E-13 >= Observed,
+               Name
+               & " sampled bound covers the observed tangent error: bound "
+               & Certificate.Error_Bound'Image
+               & ", observed "
+               & Observed'Image);
+            T.Assert
+              (Certificate.Error_Bound <= 64.0 * Observed + 1.0E-9,
+               Name
+               & " sampled bound is not needlessly loose: bound "
+               & Certificate.Error_Bound'Image
+               & ", observed "
+               & Observed'Image);
+         end if;
+      end Assert_Sound;
+
+      procedure Assert_Curve (Request : Blend_Request; Name : String) is
+         Result : constant Blend_Result := Create_Blend (Request);
+      begin
+         T.Assert (Result.Kind = Blend_Success, Name & " constructs: " & Result.Kind'Image);
+         if Result.Kind /= Blend_Success then
+            return;
+         end if;
+         declare
+            Curve       : Stereographic_Curve renames Result.Curve;
+            Cache       : Rational_Antiderivative renames Curve.Evaluator_Data.Antiderivative_Cache;
+            Evidence    : Stereographic_Kernel.Certified_Evaluator.Certificate;
+            Certificate : constant Tangent_Certificate_Result :=
+              Sampled_Realtime_Tangent_Error (Curve, Cache, Start_Denominator (Curve), Evidence);
+            Reference   : Stereographic_Curve := Curve;
+         begin
+            T.Assert (Certified_From_Samples (Curve), Name & " construction used the sampled certificate alone");
+            T.Assert (Certificate.Status = Tangent_Was_Certified, Name & " is certified from samples");
+            if Certificate.Status /= Tangent_Was_Certified then
+               return;
+            end if;
+            T.Assert
+              (Certificate.Error_Bound <= 1.0E-9,
+               Name & " sampled tangent error is near roundoff: " & Certificate.Error_Bound'Image);
+            T.Assert
+              (Curve.Certified_Tangent_Error > 0.0 and then Curve.Certified_Tangent_Error <= 1.0E-9,
+               Name & " stores a sampled tangent error bound: " & Curve.Certified_Tangent_Error'Image);
+            T.Assert
+              (Retain_Bernstein_Tangent_Certificate (Reference),
+               Name & " is also certified by the Bernstein reconstruction");
+            Assert_Sound (Curve, Cache, Name);
+
+            if Cache.Pair_Count > 0 then
+               --  Corrupt the cache in each way a wrong evaluator could differ from the ideal tangent. The proof
+               --  must either fail or report a bound which still covers the now much larger difference.
+               declare
+                  Real_Slot      : constant Rational_Degree_Slot := Complex_Pair_Real_Slot (Cache, 1);
+                  Imaginary_Slot : constant Rational_Degree_Slot := Complex_Pair_Imaginary_Slot (Cache, 1);
+                  Wrong_Residue  : Rational_Antiderivative := Cache;
+                  Wrong_Pole     : Rational_Antiderivative := Cache;
+                  Wrong_Height   : Rational_Antiderivative := Cache;
+                  Wrong_Constant : Rational_Antiderivative := Cache;
+               begin
+                  Wrong_Residue.Pole_Slots (Real_Slot).Residue_Component (X_Axis) :=
+                    @ + 1.0E-6 * (1.0 + abs Cache.Pole_Slots (Real_Slot).Residue_Component (X_Axis));
+                  Wrong_Pole.Pole_Slots (Real_Slot).Pole_Component := @ + 1.0E-7;
+                  Wrong_Height.Pole_Slots (Imaginary_Slot).Pole_Component := @ * (1.0 + 1.0E-6);
+                  Wrong_Constant.Constant_Tangent (Y_Axis) := @ + 1.0E-5;
+                  Assert_Sound (Curve, Wrong_Residue, Name & " with a wrong residue");
+                  Assert_Sound (Curve, Wrong_Pole, Name & " with a displaced pole");
+                  Assert_Sound (Curve, Wrong_Height, Name & " with a rescaled pole");
+                  Assert_Sound (Curve, Wrong_Constant, Name & " with a wrong constant tangent");
+                  T.Assert
+                    (Observed_Tangent_Error (Curve, Wrong_Constant) >= 0.9E-5,
+                     Name & " corrupted cache really differs from the ideal tangent");
+               end;
+            end if;
+         end;
+      end Assert_Curve;
+
+      Largest_Lebesgue : Dimensionless := 0.0;
+   begin
+      T.Register;
+
+      --  The proof multiplies nodal maxima by an upper bound on the nodes' Lebesgue constant. Check that bound
+      --  against the Lebesgue function of the nodes which are actually used.
+      for Sample in 0 .. 4_000 loop
+         declare
+            X     : constant Dimensionless := Dimensionless (Sample) / 4_000.0;
+            Total : Dimensionless := 0.0;
+         begin
+            for I in Tangent_Sample_Index loop
+               declare
+                  Cardinal : Dimensionless := 1.0;
+               begin
+                  for J in Tangent_Sample_Index loop
+                     if J /= I then
+                        Cardinal :=
+                          Cardinal
+                          * (X - Tangent_Sample_Node (J))
+                          / (Tangent_Sample_Node (I) - Tangent_Sample_Node (J));
+                     end if;
+                  end loop;
+                  Total := Total + abs Cardinal;
+               end;
+            end loop;
+            Largest_Lebesgue := Dimensionless'Max (Largest_Lebesgue, Total);
+         end;
+      end loop;
+      T.Assert
+        (Largest_Lebesgue > 3.18 and then Largest_Lebesgue < 3.20,
+         "Sample nodes have the Chebyshev Lebesgue constant: " & Largest_Lebesgue'Image);
+      T.Assert
+        (Largest_Lebesgue * 1.05 <= Tangent_Sample_Lebesgue_Bound,
+         "The Lebesgue bound used by the proof has margin over the sampled maximum");
+      for I in Tangent_Sample_Index loop
+         T.Assert
+           (Tangent_Sample_Node (I) > 0.0
+            and then Tangent_Sample_Node (I) < 1.0
+            and then (I = Tangent_Sample_Index'First or else Tangent_Sample_Node (I) > Tangent_Sample_Node (I - 1)),
+            "Sample nodes are distinct interior points");
+      end loop;
+
+      Assert_Curve (Quarter_Turn_Request, "Quarter turn");
+      Assert_Curve (Circular_Quarter_Turn_Request, "Circular quarter turn");
+      Assert_Curve (Line_Corner_Request (2.0, 1.0, 0.0), "Shallow corner");
+      Assert_Curve (Line_Corner_Request (150.0, 1.0, 20.0), "Sharp corner");
+      Assert_Curve (Line_Corner_Request (75.0, 3.0, -35.0), "Asymmetric corner");
+      Assert_Curve (Line_Corner_Request (120.0, 20.0, 0.0), "Strongly warped corner");
+      Assert_Curve (Line_Corner_Request (120.0, 0.05, 0.0), "Reciprocally warped corner");
+   end Test_Sampled_Tangent_Certificate;
+
+   procedure Test_Pole_Derivative_Bounds (T : in out Trendy_Test.Operation'Class) is
+      procedure Assert_Corner (Angle_Degrees, Ratio, Heading_Degrees : Dimensionless; Edge_Ranges : Boolean := True);
+      --  Edge_Ranges is False for a strongly warped corner. Its long leg is straight to within roundoff over a
+      --  range at its end, where no method can resolve derivatives which are zero to a relative tolerance.
+
+      procedure Assert_Corner (Angle_Degrees, Ratio, Heading_Degrees : Dimensionless; Edge_Ranges : Boolean := True) is
+         Name   : constant String := "Corner" & Angle_Degrees'Image & Ratio'Image & Heading_Degrees'Image;
+         Result : constant Blend_Result := Create_Blend (Line_Corner_Request (Angle_Degrees, Ratio, Heading_Degrees));
+      begin
+         T.Assert (Result.Kind = Blend_Success, Name & " constructs: " & Result.Kind'Image);
+         if Result.Kind /= Blend_Success then
+            return;
+         end if;
+         declare
+            Curve : Stereographic_Curve renames Result.Curve;
+            Total : constant Length := Arc_Length (Curve);
+            Sharp : Boolean;
+            Whole : constant Axis_Majorants := Pole_Taylor_Tangent_Range_Majorants (Curve, 0.0, 1.0, Sharp);
+         begin
+            T.Assert (Curve.Has_Whole_Curve_Majorants, Name & " stores whole-curve majorants");
+            T.Assert (Sharp, Name & " whole-curve pole bounds need no Bernstein refinement");
+            for Axis in Axis_Name loop
+               for Order in Majorant_Order loop
+                  T.Assert
+                    (Whole (Axis) (Order) = Curve.Whole_Curve_Majorants (Axis) (Order),
+                     Name & " stores exactly the pole-based majorants");
+               end loop;
+               T.Assert
+                 (Whole (Axis) (0) <= 1.0 + 1.0E-9,
+                  Name & " tangent component bound does not exceed a unit tangent: " & Whole (Axis) (0)'Image);
+            end loop;
+            Assert_Executed_Derivative_Bounds (Curve, Derivative_Bounds (Curve), 0.0 * mm, Total, Name, T);
+            Assert_Executed_Derivative_Bounds
+              (Curve, Bounds_On_Parameter_Range (Curve, 0.31, 0.62), 0.31 * Total, 0.62 * Total, Name & " middle", T);
+            Assert_Executed_Derivative_Bounds
+              (Curve,
+               Bounds_On_Parameter_Range (Curve, 0.4375, 0.4375),
+               0.4375 * Total,
+               0.4375 * Total,
+               Name & " point",
+               T);
+            if Edge_Ranges then
+               Assert_Executed_Derivative_Bounds
+                 (Curve, Bounds_On_Parameter_Range (Curve, 0.0, 0.07), 0.0 * mm, 0.07 * Total, Name & " start", T);
+               Assert_Executed_Derivative_Bounds
+                 (Curve, Bounds_On_Parameter_Range (Curve, 0.9, 1.0), 0.9 * Total, Total, Name & " finish", T);
+            end if;
+         end;
+      end Assert_Corner;
+   begin
+      T.Register;
+
+      --  Shallow corners make the along-track component nearly constant: its derivatives are far smaller than the
+      --  sum of absolute partial-fraction terms, which is the hardest case for a pole-based remainder. Sharp and
+      --  strongly warped corners instead move poles close to the curve.
+      for Heading of Dimensionless_Axis_Vector'[0.0, 17.0, 45.0, -80.0] loop
+         Assert_Corner (0.5, 1.0, Heading);
+         Assert_Corner (3.0, 1.0, Heading);
+         Assert_Corner (30.0, 1.5, Heading);
+         Assert_Corner (90.0, 1.0, Heading);
+         Assert_Corner (90.0, 0.4, Heading);
+         Assert_Corner (150.0, 1.0, Heading);
+         Assert_Corner (172.0, 2.0, Heading);
+      end loop;
+      Assert_Corner (120.0, 20.0, 0.0, Edge_Ranges => False);
+      Assert_Corner (120.0, 0.05, 0.0, Edge_Ranges => False);
+      Assert_Corner (5.0, 8.0, 0.0, Edge_Ranges => False);
+   end Test_Pole_Derivative_Bounds;
+
+   procedure Test_Conjugate_Root_Iteration (T : in out Trendy_Test.Operation'Class) is
+      type Pair is record
+         Real_Part, Imaginary_Part : Dimensionless;
+      end record;
+      type Pair_Array is array (Positive range <>) of Pair;
+
+      function From_Pairs (Pairs : Pair_Array; Scale : Dimensionless := 1.0) return Root_Polynomial;
+      --  Scale times the product of (z - π)(z - π̄) over Pairs.
+
+      procedure Assert_Recovers (Pairs : Pair_Array; Name : String);
+
+      function From_Pairs (Pairs : Pair_Array; Scale : Dimensionless := 1.0) return Root_Polynomial is
+         Result : Root_Polynomial := [0 => Scale, others => 0.0];
+         Degree : Natural := 0;
+      begin
+         for P of Pairs loop
+            declare
+               Linear        : constant Dimensionless := -2.0 * P.Real_Part;
+               Constant_Term : constant Dimensionless := P.Real_Part**2 + P.Imaginary_Part**2;
+               Previous      : constant Root_Polynomial := Result;
+            begin
+               Result := [others => 0.0];
+               for Index in 0 .. Degree loop
+                  Result (Index) := Result (Index) + Constant_Term * Previous (Index);
+                  Result (Index + 1) := Result (Index + 1) + Linear * Previous (Index);
+                  Result (Index + 2) := Result (Index + 2) + Previous (Index);
+               end loop;
+               Degree := Degree + 2;
+            end;
+         end loop;
+         return Result;
+      end From_Pairs;
+
+      procedure Assert_Recovers (Pairs : Pair_Array; Name : String) is
+         Real_Parts, Imaginary_Parts : Conjugate_Root_Parts;
+         Found                       : constant Boolean :=
+           Iterate_Conjugate_Roots (From_Pairs (Pairs, 0.75), 2 * Pairs'Length, Real_Parts, Imaginary_Parts);
+         Used                        : array (Pairs'Range) of Boolean := [others => False];
+      begin
+         T.Assert (Found, Name & " settles");
+         if not Found then
+            return;
+         end if;
+         for K in 1 .. Pairs'Length loop
+            declare
+               Best          : Natural := 0;
+               Best_Distance : Dimensionless := Dimensionless'Last;
+            begin
+               T.Assert (Imaginary_Parts (K) > 0.0, Name & " returns upper half-plane roots");
+               for J in Pairs'Range loop
+                  declare
+                     Distance : constant Dimensionless :=
+                       abs (Real_Parts (K) - Pairs (J).Real_Part)
+                       + abs (Imaginary_Parts (K) - Pairs (J).Imaginary_Part);
+                  begin
+                     if not Used (J) and then Distance < Best_Distance then
+                        Best := J;
+                        Best_Distance := Distance;
+                     end if;
+                  end;
+               end loop;
+               T.Assert
+                 (Best /= 0 and then Best_Distance <= 1.0E-10,
+                  Name & " finds each root once:" & K'Image & Best_Distance'Image);
+               if Best /= 0 then
+                  Used (Best) := True;
+               end if;
+            end;
+         end loop;
+      end Assert_Recovers;
+
+      Real_Parts, Imaginary_Parts : Conjugate_Root_Parts;
+   begin
+      T.Register;
+
+      Assert_Recovers ([(0.3, 0.7)], "One pair");
+      Assert_Recovers ([(0.3, 0.7), (-1.2, 0.4), (2.5, 1.1), (0.9, 2.0)], "Four pairs");
+      Assert_Recovers
+        ([(0.5, 0.02), (0.5, 0.05), (-0.3, 0.6), (1.4, 0.3), (0.1, 3.0), (-2.0, 1.5), (3.0, 0.8), (0.7, 1.2)],
+         "Eight pairs, two near the axis");
+
+      --  A realistic denominator 1 + Y·Y of a degree-eight chart, with every pole a root of it.
+      declare
+         Y      : constant array (1 .. 3, 0 .. 8) of Dimensionless :=
+           [[0.1, -0.4, 0.9, 0.2, -1.3, 0.6, 0.05, -0.2, 0.3],
+            [-0.7, 0.3, 0.1, 0.8, 0.2, -0.5, 0.9, 0.4, -0.1],
+            [0.2, 0.2, -0.6, 0.0, 0.5, 0.3, -0.8, 0.1, 0.6]];
+         Square : Root_Polynomial := [0 => 1.0, others => 0.0];
+      begin
+         for C in 1 .. 3 loop
+            for Left in 0 .. 8 loop
+               for Right in 0 .. 8 loop
+                  Square (Left + Right) := Square (Left + Right) + Y (C, Left) * Y (C, Right);
+               end loop;
+            end loop;
+         end loop;
+         T.Assert
+           (Iterate_Conjugate_Roots (Square, 16, Real_Parts, Imaginary_Parts),
+            "A chart denominator settles by iteration");
+         for K in Conjugate_Root_Index loop
+            declare
+               Z_Re : constant Dimensionless := Real_Parts (K);
+               Z_Im : constant Dimensionless := Imaginary_Parts (K);
+               P_Re : Dimensionless := Square (16);
+               P_Im : Dimensionless := 0.0;
+               Size : Dimensionless := abs Square (16);
+               Next : Dimensionless;
+            begin
+               for Index in reverse 0 .. 15 loop
+                  Next := P_Re * Z_Re - P_Im * Z_Im + Square (Index);
+                  P_Im := P_Re * Z_Im + P_Im * Z_Re;
+                  P_Re := Next;
+                  Size := Size * Dimensionless_Math.Sqrt (Z_Re**2 + Z_Im**2) + abs Square (Index);
+               end loop;
+               T.Assert
+                 (abs P_Re + abs P_Im <= 1.0E-12 * Size,
+                  "Each iterated chart root is a root:" & K'Image);
+            end;
+         end loop;
+      end;
+
+      T.Assert
+        (not Iterate_Conjugate_Roots ([0 => -6.0, 1 => 11.0, 2 => -6.0, 3 => 1.0, others => 0.0], 3, Real_Parts,
+                                      Imaginary_Parts),
+         "An odd degree is left to the eigenvalue solve");
+      T.Assert
+        (not Iterate_Conjugate_Roots
+               ([0 => 24.0, 1 => -50.0, 2 => 35.0, 3 => -10.0, 4 => 1.0, others => 0.0], 4, Real_Parts,
+                Imaginary_Parts),
+         "Real roots are left to the eigenvalue solve");
+      T.Assert
+        (not Iterate_Conjugate_Roots (From_Pairs ([(0.3, 1.0E-12)]), 2, Real_Parts, Imaginary_Parts),
+         "A pair on the real axis is left to the eigenvalue solve");
+      T.Assert
+        (not Iterate_Conjugate_Roots (From_Pairs ([(0.3, 0.7)], 1.0E101), 2, Real_Parts, Imaginary_Parts),
+         "Coefficients beyond the overflow limit are left to the eigenvalue solve");
+      T.Assert
+        (not Iterate_Conjugate_Roots ([0 => 1.0, 1 => 2.0, others => 0.0], 2, Real_Parts, Imaginary_Parts),
+         "A vanishing leading coefficient is left to the eigenvalue solve");
+   end Test_Conjugate_Root_Iteration;
+
+   procedure Test_Pair_Primitive_Fast_Paths (T : in out Trendy_Test.Operation'Class) is
+      --  Compare both pair primitives with their defining formulas, evaluated directly: the logarithm of the ratio
+      --  of the squared distances, and the difference of the arguments of U - p and of -p.
+      Tolerance : constant Dimensionless := 256.0 * Dimensionless'Model_Epsilon;
+      Checked   : Natural := 0;
+   begin
+      T.Register;
+
+      for A of Dimensionless_Axis_Vector'[-3.0, -0.2, 0.5, 1.7] loop
+         for B of Dimensionless_Axis_Vector'[1.0E-3, 0.3, 2.0, 50.0] loop
+            for U of Dimensionless_Axis_Vector'[0.01, 0.37, 0.5, 1.0] loop
+               declare
+                  Fast_Log     : constant Dimensionless := Stable_Complex_Log_Ratio (A, B, U);
+                  Direct_Log   : constant Dimensionless :=
+                    Dimensionless_Math.Log (((U - A) * (U - A) + B * B) / (A * A + B * B));
+                  Fast_Angle   : constant Dimensionless := Stable_Complex_Angle_Delta (A, B, U);
+                  Direct_Angle : constant Dimensionless :=
+                    Dimensionless_Math.Arctan (-B, U - A) - Dimensionless_Math.Arctan (-B, -A);
+                  Change       : constant Dimensionless := U * (U - 2.0 * A) / (A * A + B * B);
+               begin
+                  --  Beside one the direct ratio of the sums of squares is the less accurate of the two, so only
+                  --  compare the logarithms where the ratio is away from one.
+                  if abs Change > 0.2 then
+                     Checked := Checked + 1;
+                     T.Assert
+                       (abs (Fast_Log - Direct_Log) <= Tolerance * abs Direct_Log,
+                        "Log ratio:" & A'Image & B'Image & U'Image & Fast_Log'Image & Direct_Log'Image);
+                  end if;
+                  --  The angle swept from -p to U - p is the direct difference up to a whole turn, and its magnitude
+                  --  is below half a turn because the pole is above the real axis.
+                  T.Assert
+                    (abs (Fast_Angle - Direct_Angle) <= 16.0 * Tolerance
+                     or else abs (abs (Fast_Angle - Direct_Angle) - 2.0 * Ada.Numerics.Pi) <= 16.0 * Tolerance,
+                     "Angle:" & A'Image & B'Image & U'Image & Fast_Angle'Image & Direct_Angle'Image);
+               end;
+            end loop;
+         end loop;
+      end loop;
+      T.Assert (Checked >= 24, "The log ratio comparison covers many inputs:" & Checked'Image);
+   end Test_Pair_Primitive_Fast_Paths;
 
    procedure Test_Geometry_Zero_And_Degenerate_References (T : in out Trendy_Test.Operation'Class) is
       Curve_Point                   : constant Position := Make_Point (2.0 * mm, 2.0 * mm, 0.0 * mm, 0.0 * mm);
@@ -2659,10 +3212,355 @@ package body Prunt.Motion_Planner.Stereographic_Curves.Test is
       end;
    end Test_Numeric_Check_Recovery;
 
+   procedure Test_Chart_Lambda_Terms (T : in out Trendy_Test.Operation'Class) is
+      --  The closure solve evaluates the chart as a cubic in λ. Compare it, and its λ-derivative, with Build_Chart's
+      --  chart and analytic derivative at the same λ and C₀, in the power basis with the V⁸ residue of the Hermite
+      --  part removed as Build_Chart_Lambda_Terms removes it.
+      Envelope_Power : constant array (Natural range 4 .. Fixed_Chart_Degree) of Dimensionless :=
+        [1.0, -4.0, 6.0, -4.0, 1.0];
+
+      Curved_Start  : constant Chart_Jet_Array :=
+        [[0.2, -0.1, 0.05], [0.3, 0.1, -0.2], [-0.4, 0.25, 0.1], [0.5, -0.3, 0.2]];
+      Curved_Finish : constant Chart_Jet_Array :=
+        [[-0.15, 0.2, -0.05], [0.1, -0.35, 0.15], [0.2, 0.3, -0.45], [-0.6, 0.1, 0.25]];
+      Flat_Start    : constant Chart_Jet_Array := [[0.3, -0.2, 0.0], others => [others => 0.0]];
+      Flat_Finish   : constant Chart_Jet_Array := [[-0.3, 0.2, 0.0], others => [others => 0.0]];
+
+      procedure Check
+        (Start_Jets, Finish_Jets : Chart_Jet_Array; Warp_Factor, Lambda : Dimensionless; C0 : Raw_Vector_3);
+
+      procedure Check
+        (Start_Jets, Finish_Jets : Chart_Jet_Array; Warp_Factor, Lambda : Dimensionless; C0 : Raw_Vector_3)
+      is
+         Name                                   : constant String :=
+           "Warp" & Warp_Factor'Image & ", lambda" & Lambda'Image;
+         Terms                                  : constant Chart_Lambda_Terms :=
+           Build_Chart_Lambda_Terms (Start_Jets, Finish_Jets, Warp_Factor);
+         Chart, D_Chart                         : Bernstein_Chart;
+         Expected, D_Expected, Actual, D_Actual : Power_Chart;
+      begin
+         Build_Chart (Start_Jets, Finish_Jets, Lambda, C0, Warp_Factor, Chart, D_Chart);
+         Expected := Power_Basis (Chart);
+         D_Expected := Power_Basis (D_Chart);
+         for C in Chart_Component_Index loop
+            declare
+               Correction   : constant Dimensionless := 256.0 * C0 (C) - Expected (Fixed_Chart_Degree, C);
+               D_Correction : constant Dimensionless := -D_Expected (Fixed_Chart_Degree, C);
+            begin
+               for Degree in Envelope_Power'Range loop
+                  Expected (Degree, C) := Expected (Degree, C) + Correction * Envelope_Power (Degree);
+                  D_Expected (Degree, C) := D_Expected (Degree, C) + D_Correction * Envelope_Power (Degree);
+               end loop;
+            end;
+         end loop;
+         Chart_At_Lambda (Terms, Lambda, C0, Actual, D_Actual);
+         for C in Chart_Component_Index loop
+            declare
+               Scale   : Dimensionless := 1.0;
+               D_Scale : Dimensionless := 1.0;
+               Worst   : Dimensionless := 0.0;
+               D_Worst : Dimensionless := 0.0;
+            begin
+               for Degree in Chart_Coefficient_Index loop
+                  Scale := Dimensionless'Max (Scale, abs Expected (Degree, C));
+                  D_Scale := Dimensionless'Max (D_Scale, abs D_Expected (Degree, C));
+                  Worst := Dimensionless'Max (Worst, abs (Actual (Degree, C) - Expected (Degree, C)));
+                  D_Worst := Dimensionless'Max (D_Worst, abs (D_Actual (Degree, C) - D_Expected (Degree, C)));
+               end loop;
+               T.Assert (Worst <= 1.0E-12 * Scale, Name & " chart component" & C'Image & " differs by" & Worst'Image);
+               T.Assert
+                 (D_Worst <= 1.0E-12 * D_Scale,
+                  Name & " lambda derivative component" & C'Image & " differs by" & D_Worst'Image);
+            end;
+         end loop;
+      end Check;
+      type Scalars is array (Positive range <>) of Dimensionless;
+      Warps   : constant Scalars := [1.0, 0.6, 1.7];
+      Lambdas : constant Scalars := [1.0, 1.37, 3.5];
+   begin
+      T.Register;
+      for Warp_Factor of Warps loop
+         for Lambda of Lambdas loop
+            Check (Curved_Start, Curved_Finish, Warp_Factor, Lambda, [0.03, -0.02, 0.01]);
+            Check (Curved_Start, Curved_Finish, Warp_Factor, Lambda, [others => 0.0]);
+            Check (Flat_Start, Flat_Finish, Warp_Factor, Lambda, [0.03, -0.02, 0.01]);
+         end loop;
+      end loop;
+   end Test_Chart_Lambda_Terms;
+
+   procedure Test_Closure_On_Length_Cap (T : in out Trendy_Test.Operation'Class) is
+      --  A closed curve which would be longer than Maximum_Lambda allows pins λ on its cap. The solve then has to
+      --  fail as ordinary nonconvergence, while a cap which the closed curve fits under, even with λ starting on the
+      --  cap, has to be reached.
+      procedure Check (Request : Blend_Request; Name : String);
+
+      procedure Check (Request : Blend_Request; Name : String) is
+         Preparation  : constant Blend_Preparation := Prepare_Blend (Request);
+         Frame        : Frame_Vector_Array;
+         Start_Chart  : Chart_Jet_Array;
+         Finish_Chart : Chart_Jet_Array;
+      begin
+         T.Assert (Preparation.Status = Blend_Success, Name & " prepares: " & Preparation.Status'Image);
+         if Preparation.Status /= Blend_Success
+           or else not Frame_Candidate (Preparation, 1, Frame, Start_Chart, Finish_Chart)
+         then
+            T.Fail (Name & " has a first frame");
+            return;
+         end if;
+         declare
+            Warp    : constant Dimensionless := Preparation.Selection.Factor;
+            Terms   : constant Chart_Lambda_Terms := Build_Chart_Lambda_Terms (Start_Chart, Finish_Chart, Warp);
+            Free    : constant Closure_Solution :=
+              Solve_Closure_From_Terms
+                (Terms, Frame, Preparation.Chord_Direction, 4.0, 1.0E-11, Warp, (others => <>), Panel_Count => 2);
+            Closed  : constant Dimensionless := Free.Lambda;
+         begin
+            T.Assert (Free.Success and then Closed > 1.0, Name & " closes under a generous cap");
+            if not Free.Success then
+               return;
+            end if;
+            declare
+               Short        : constant Dimensionless := 1.0 + 0.95 * (Closed - 1.0);
+               Long         : constant Dimensionless := 1.0 + 1.02 * (Closed - 1.0);
+               Too_Short    : constant Closure_Solution :=
+                 Solve_Closure_From_Terms
+                   (Terms, Frame, Preparation.Chord_Direction, Short, 1.0E-11, Warp, (others => <>), Panel_Count => 2);
+               Pinned_Short : constant Closure_Solution :=
+                 Solve_Closure_From_Terms
+                   (Terms,
+                    Frame,
+                    Preparation.Chord_Direction,
+                    Short,
+                    1.0E-11,
+                    Warp,
+                    (Success => True, Numerically_Unsafe => False, Lambda => Short, C0 => Free.C0),
+                    Panel_Count => 2);
+               Pinned_Long  : constant Closure_Solution :=
+                 Solve_Closure_From_Terms
+                   (Terms,
+                    Frame,
+                    Preparation.Chord_Direction,
+                    Long,
+                    1.0E-11,
+                    Warp,
+                    (Success => True, Numerically_Unsafe => False, Lambda => Long, C0 => Free.C0),
+                    Panel_Count => 2);
+            begin
+               T.Assert
+                 (not Too_Short.Success and then not Too_Short.Numerically_Unsafe,
+                  Name & " fails as nonconvergence under a short cap");
+               T.Assert
+                 (not Pinned_Short.Success and then not Pinned_Short.Numerically_Unsafe,
+                  Name & " fails as nonconvergence when it starts on a short cap");
+               T.Assert
+                 (Pinned_Long.Success and then abs (Pinned_Long.Lambda - Closed) <= 1.0E-9 * Closed,
+                  Name & " leaves a cap above its length:" & Pinned_Long.Lambda'Image & " for" & Closed'Image);
+            end;
+         end;
+      end Check;
+   begin
+      T.Register;
+      Check (Line_Corner_Request (90.0, 1.0, 20.0), "Flat line corner");
+      Check (Line_Corner_Request (40.0, 1.6, -35.0), "Asymmetric line corner");
+      Check (Circular_Quarter_Turn_Request, "Circular quarter turn");
+   end Test_Closure_On_Length_Cap;
+
+   procedure Test_Flat_Line_Blend_Miss_Ratio (T : in out Trendy_Test.Operation'Class) is
+      --  The blender sizes first trims from this model, so it should describe the blend that Create_Blend builds.
+      type Scalars is array (Positive range <>) of Dimensionless;
+      Angles  : constant Scalars := [10.0, 30.0, 60.0, 90.0, 120.0, 150.0, 170.0];
+      Radians : constant Dimensionless := Dimensionless (Ada.Numerics.Pi) / 180.0;
+      Last    : Dimensionless := 0.0;
+   begin
+      T.Register;
+      T.Assert (Flat_Line_Blend_Miss_Ratio (1.0) = 0.0, "A straight path is not missed");
+      T.Assert (abs (Flat_Line_Blend_Miss_Ratio (0.0) - 1.0) <= 1.0E-12, "A reversal misses by its whole trim");
+      for Angle of Angles loop
+         declare
+            Name   : constant String := "Turn of" & Angle'Image & " degrees";
+            Ratio  : constant Dimensionless :=
+              Flat_Line_Blend_Miss_Ratio (Dimensionless_Math.Cos (0.5 * Angle * Radians));
+            Result : constant Blend_Result := Create_Blend (Line_Corner_Request (Angle, 1.0, 25.0));
+         begin
+            T.Assert (Ratio > Last, Name & " misses by more than a gentler turn");
+            Last := Ratio;
+            T.Assert (Result.Kind = Blend_Success, Name & " constructs: " & Result.Kind'Image);
+            if Result.Kind = Blend_Success then
+               declare
+                  Measured : constant Length := Sample_Minimum_Distance (Result.Curve, Origin);
+               begin
+                  --  The trim is one millimetre, and the request allows 1.0E-4 mm of representation error.
+                  T.Assert
+                    (abs (Measured - Ratio * mm) <= 1.0E-4 * mm,
+                     Name & " misses by" & Measured'Image & ", predicted" & Ratio'Image);
+               end;
+            end if;
+         end;
+      end loop;
+   end Test_Flat_Line_Blend_Miss_Ratio;
+
+   procedure Test_Strict_Bernstein_Nonnegative (T : in out Trendy_Test.Operation'Class) is
+      type Controls is array (Natural range <>) of Dimensionless;
+      function Exact (Values : Controls) return Interval_Polynomial
+      is ([for I in Values'Range => Interval_Exact (Values (I))]);
+   begin
+      T.Register;
+      T.Assert (Strict_Bernstein_Nonnegative (Exact ([1.0, 0.0, 2.0]), 0), "Nonnegative controls need no bisection");
+      --  1 - 3U + 3U², whose minimum 1/4 at U = 1/2 only bisection exposes.
+      T.Assert (Strict_Bernstein_Nonnegative (Exact ([1.0, -0.5, 1.0]), 8), "Bisection certifies a positive dip");
+      T.Assert (not Strict_Bernstein_Nonnegative (Exact ([1.0, -0.5, 1.0]), 0), "Without bisection it is unproved");
+      --  1 - 8U + 8U², which is -1 at U = 1/2.
+      T.Assert (not Strict_Bernstein_Nonnegative (Exact ([1.0, -3.0, 1.0]), 8), "A negative dip is not certified");
+      T.Assert (not Strict_Bernstein_Nonnegative (Exact ([-0.1, 1.0, 1.0]), 8), "A negative start is not certified");
+      T.Assert
+        (not Strict_Bernstein_Nonnegative (Exact ([1.0, 1.0, -1.0E-300]), 8), "A negative end is not certified");
+      T.Assert (Strict_Bernstein_Nonnegative (Exact ([0.0, 0.0, 0.0]), 0), "Zero is nonnegative");
+      T.Assert (Strict_Bernstein_Nonnegative (Exact ([3.0]), 0), "A positive constant is nonnegative");
+      T.Assert
+        (not Strict_Bernstein_Nonnegative ([Interval_Exact (1.0), (Lower => 0.0, Upper => 1.0, Valid => False)], 8),
+         "An invalid control proves nothing");
+      T.Assert
+        (not Strict_Bernstein_Nonnegative ([Interval_Exact (1.0), (Lower => 1.0, Upper => 0.0, Valid => True)], 8),
+         "An inverted enclosure proves nothing");
+      T.Assert
+        (not Strict_Bernstein_Nonnegative ([Interval_Exact (1.0), Interval_Exact (Dimensionless'Last)], 8),
+         "A control beyond the safe magnitude proves nothing");
+   end Test_Strict_Bernstein_Nonnegative;
+
+   procedure Test_Elementary_Bounds (T : in out Trendy_Test.Operation'Class) is
+      --  Stereographic_Kernel.Elementary states a few facts about the mathematical library without proof, on which the
+      --  proofs of the construction code rest. Check each of them where it is tightest and over a sweep.
+      package Elementary renames Prunt.Motion_Planner.Stereographic_Kernel.Elementary;
+      Bound    : Dimensionless := Elementary.Root_Bound_Min;
+      Argument : Dimensionless := Dimensionless'Succ (0.0);
+   begin
+      T.Register;
+
+      --  The square root of a rounded square is the number which was squared, so the root of anything at most
+      --  that square is at most the number, and the root of anything at least that square is at least it.
+      while Bound <= Elementary.Root_Bound_Max loop
+         declare
+            Square : constant Dimensionless := Bound * Bound;
+         begin
+            T.Assert
+              (Dimensionless_Math.Sqrt (Square) = Bound
+               and then Dimensionless_Math.Sqrt (Dimensionless'Pred (Square)) <= Bound
+               and then Dimensionless_Math.Sqrt (Dimensionless'Succ (Square)) >= Bound,
+               "The square root inverts a rounded square at" & Bound'Image);
+         end;
+         Bound := Bound * 1.732_050_807_568_877_2;
+      end loop;
+
+      --  The logarithm of every positive number, from the smallest to the largest. Opaque_Math calls the same library
+      --  function as Dimensionless_Math.
+      while Argument < Dimensionless'Last / 3.0 loop
+         T.Assert
+           (abs Elementary.Opaque_Math.Log (Argument) <= Elementary.Log_Magnitude_Max
+            and then Elementary.Opaque_Math.Log (Argument) = Dimensionless_Math.Log (Argument),
+            "The logarithm is within its limit at" & Argument'Image);
+         Argument := Argument * 2.718_281_828_459_045;
+      end loop;
+      T.Assert
+        (abs Elementary.Opaque_Math.Log (Dimensionless'Last) <= Elementary.Log_Magnitude_Max
+         and then abs Elementary.Opaque_Math.Log (Dimensionless'Succ (0.0)) <= Elementary.Log_Magnitude_Max,
+         "The logarithm is within its limit at both ends of the positive numbers");
+
+      --  The two-argument arctangent, around the whole circle and at its branch cut.
+      for Step in 0 .. 720 loop
+         declare
+            Angle : constant Dimensionless := Dimensionless (Step) * Ada.Numerics.Pi / 360.0;
+            Y     : constant Dimensionless := Elementary.Opaque_Math.Sin (Angle);
+            X     : constant Dimensionless := Elementary.Opaque_Math.Cos (Angle);
+         begin
+            if X /= 0.0 or else Y /= 0.0 then
+               T.Assert
+                 (abs Elementary.Opaque_Math.Arctan (Y, X) <= Elementary.Arctan_Magnitude_Max,
+                  "The arctangent is within its limit at step" & Step'Image);
+            end if;
+         end;
+      end loop;
+      T.Assert
+        (abs Elementary.Opaque_Math.Arctan (0.0, -1.0) <= Elementary.Arctan_Magnitude_Max
+         and then abs Elementary.Opaque_Math.Arctan (-Dimensionless'Succ (0.0), -1.0)
+                  <= Elementary.Arctan_Magnitude_Max
+         and then abs Elementary.Opaque_Math.Arctan (Dimensionless'Last, -Dimensionless'Last)
+                  <= Elementary.Arctan_Magnitude_Max,
+         "The arctangent is within its limit on the negative real axis");
+
+      --  The sine and the cosine are within [-1, 1], around the circle in small steps and at every power of two up
+      --  to the largest, where the argument reduction is hardest.
+      for Step in -2_000 .. 2_000 loop
+         declare
+            Angle : constant Dimensionless := Dimensionless (Step) * Ada.Numerics.Pi / 1_000.0;
+         begin
+            T.Assert
+              (abs Elementary.Opaque_Math.Sin (Angle) <= 1.0 and then abs Elementary.Opaque_Math.Cos (Angle) <= 1.0,
+               "The sine and the cosine are within [-1, 1] at" & Angle'Image);
+         end;
+      end loop;
+      --  The special values which Opaque_Math's postconditions state.
+      T.Assert
+        (Elementary.Opaque_Math.Sin (0.0) = 0.0
+         and then Elementary.Opaque_Math.Cos (0.0) = 1.0
+         and then Elementary.Opaque_Math.Exp (0.0) = 1.0
+         and then Elementary.Opaque_Math.Log (1.0) = 0.0
+         and then Elementary.Opaque_Math.Arctan (0.0, Dimensionless'Succ (0.0)) = 0.0
+         and then Elementary.Opaque_Math.Arctan (0.0, Dimensionless'Last) = 0.0
+         and then Elementary.Opaque_Math."**" (Dimensionless'Last, 0.0) = 1.0
+         and then Elementary.Opaque_Math."**" (Dimensionless'Succ (0.0), 1.0) = Dimensionless'Succ (0.0)
+         and then Elementary.Opaque_Math."**" (1.0, Dimensionless'Last) = 1.0
+         and then Elementary.Opaque_Math."**" (0.0, Dimensionless'Succ (0.0)) = 0.0
+         and then Elementary.Opaque_Math."**" (Dimensionless'Last, -Dimensionless'Last) >= 0.0,
+         "Opaque_Math gives the special values which its postconditions state");
+
+      declare
+         Angle : Dimensionless := Dimensionless'Succ (0.0);
+      begin
+         loop
+            T.Assert
+              (abs Elementary.Opaque_Math.Sin (Angle) <= 1.0
+               and then abs Elementary.Opaque_Math.Cos (Angle) <= 1.0
+               and then abs Elementary.Opaque_Math.Sin (-Angle) <= 1.0
+               and then abs Elementary.Opaque_Math.Cos (-Angle) <= 1.0,
+               "The sine and the cosine are within [-1, 1] at" & Angle'Image);
+            exit when Angle > Dimensionless'Last / 2.0;
+            Angle := Angle * 2.0;
+         end loop;
+      end;
+
+      --  The exponential over both stated ranges.
+      for Step in -640 .. 640 loop
+         declare
+            X     : constant Dimensionless := Dimensionless (Step) / 10.0;
+            Value : constant Dimensionless := Elementary.Bounded_Exp (X);
+         begin
+            T.Assert
+              (Value = Dimensionless_Math.Exp (X)
+               and then Value = Elementary.Opaque_Math.Exp (X)
+               and then Value >= Elementary.Exp_Result_Min
+               and then Value <= Elementary.Exp_Result_Max,
+               "The exponential is within its limits at" & X'Image);
+            if abs X <= Elementary.Warp_Log_Max then
+               T.Assert
+                 (Elementary.Warp_Exp (X) = Value
+                  and then Value >= Elementary.Warp_Factor_Min
+                  and then Value <= Elementary.Warp_Factor_Max,
+                  "The exponential of a warp logarithm is within the warp limits at" & X'Image);
+            end if;
+         end;
+      end loop;
+   end Test_Elementary_Bounds;
+
    function All_Tests return Trendy_Test.Test_Group is
    begin
       return
-        [Test_Numeric_Check_Recovery'Access,
+        [Test_Chart_Lambda_Terms'Access,
+         Test_Elementary_Bounds'Access,
+         Test_Closure_On_Length_Cap'Access,
+         Test_Flat_Line_Blend_Miss_Ratio'Access,
+         Test_Strict_Bernstein_Nonnegative'Access,
+         Test_Numeric_Check_Recovery'Access,
+         Test_Bernstein_Cancellation'Access,
          Test_Bernstein_Product_Enclosures'Access,
          Test_Bernstein_Products'Access,
          Test_Interval_Multiplication_Sign_Cases'Access,
@@ -2680,6 +3578,10 @@ package body Prunt.Motion_Planner.Stereographic_Curves.Test is
          Test_Saturated_Physical_Bounds'Access,
          Test_Ranged_And_Projected_Bounds'Access,
          Test_Supported_Asymmetric_Corners'Access,
+         Test_Sampled_Tangent_Certificate'Access,
+         Test_Pole_Derivative_Bounds'Access,
+         Test_Conjugate_Root_Iteration'Access,
+         Test_Pair_Primitive_Fast_Paths'Access,
          Test_Geometry_Zero_And_Degenerate_References'Access,
          Test_Geometry_Straight_And_Quarter_Turn'Access,
          Test_Geometry_Asymmetric_Mobius_Warps'Access,

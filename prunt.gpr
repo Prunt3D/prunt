@@ -244,11 +244,8 @@ project Prunt is
       for Proof_Switches ("Ada") use ("--output-header", "--level=2");
 
       --  These units are proved free of run-time errors by bounding every floating-point operation. COLIBRI settles
-      --  most of those bounds, which the three provers of level 2 do not all settle. In Stereographic_Curves the
-      --  subprograms marked Skip_Proof recover from floating-point overflow by handling Constraint_Error, which no
-      --  proof can show to be absent because it is meant to happen, or call such a subprogram; they are checked for
-      --  SPARK legality and data flow only, and docs/spark_blender.md lists them. The blender's construction returns
-      --  a curve only with the certificates of the proved units.
+      --  most of those bounds, which the three provers of level 2 do not all settle. The blender's construction
+      --  returns a curve only with the certificates of the proved kernel.
       for Proof_Switches ("prunt-motion_planner-trajectory-searches-model.adb") use
         ("--prover=cvc5,z3,altergo,colibri");
       for Proof_Switches ("prunt-motion_planner-trajectory-solvers-estimates.adb") use

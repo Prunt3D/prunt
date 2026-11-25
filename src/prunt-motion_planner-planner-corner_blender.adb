@@ -286,7 +286,8 @@ package body Prunt.Motion_Planner.Planner.Corner_Blender is
          --  between two lines. Trim_Balance is the geometric mean of the two trim multipliers. This only chooses the
          --  first attempt: Validate_Transition decides what is retained.
          function Multiply_Length_Upper (Value : Length; Factor : Dimensionless) return Length;
-         function Point_Distance_Upper (Left, Right : Position) return Length;
+         function Point_Distance_Upper (Left, Right : Position) return Length
+         renames Prunt.Motion_Planner.Stereographic_Curves.Geometry.Point_To_Point_Distance_Upper;
          function Predicted_Shrink (Limit, Achieved : Length; Fallback, Safety : Dimensionless) return Dimensionless;
          function Round_Down (Value : Dimensionless) return Dimensionless
          renames Prunt.Motion_Planner.Stereographic_Curves.Geometry.Round_Scalar_Down;
@@ -474,14 +475,6 @@ package body Prunt.Motion_Planner.Planner.Corner_Blender is
             when Constraint_Error =>
                return Length'Last;
          end Multiply_Length_Upper;
-
-         function Point_Distance_Upper (Left, Right : Position) return Length is
-         begin
-            return Point_To_Point_Distance (Left, Right).Upper;
-         exception
-            when Constraint_Error =>
-               return Length'Last;
-         end Point_Distance_Upper;
 
          function Transition_Position_Error return Length is
             Result             : Length := Corner_Transition_Max_Computational_Error;
