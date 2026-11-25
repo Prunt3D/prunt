@@ -434,6 +434,21 @@ private
       --  it's better to set this to a very high value (e.g., `1E100`) and use the per-axis velocity limits below to
       --  control the speed of your machine.
 
+      Maximum_Tangential_Acceleration : Acceleration range 0.000_001 * mm / s**2 .. 1.0E100 * mm / s**2 :=
+        1.0E100 * mm / s**2;
+      --  This is the maximum rate at which the combined speed of all axes may change, measured along the path in the
+      --  same way as the maximum tangential velocity. It limits how quickly the toolhead speeds up and slows down, but
+      --  not how quickly it turns, which only the per-axis limits below control. The default of `1E100` disables it.
+
+      Maximum_Tangential_Jerk : Jerk range 0.000_001 * mm / s**3 .. 1.0E100 * mm / s**3 := 1.0E100 * mm / s**3;
+      --  This is the maximum rate of change of the tangential acceleration. The default of `1E100` disables it.
+
+      Maximum_Tangential_Snap : Snap range 0.000_001 * mm / s**4 .. 1.0E100 * mm / s**4 := 1.0E100 * mm / s**4;
+      --  This is the maximum rate of change of the tangential jerk. The default of `1E100` disables it.
+
+      Maximum_Tangential_Crackle : Crackle range 0.000_001 * mm / s**5 .. 1.0E100 * mm / s**5 := 1.0E100 * mm / s**5;
+      --  This is the maximum rate of change of the tangential snap. The default of `1E100` disables it.
+
       Axial_Velocity_Limits : User_Config_Axial_Velocity_Limits_Array := [others => 10.0 * mm / s];
       --  This sets the maximum speed for each individual axis.
 
@@ -585,6 +600,54 @@ private
    --  Set dynamic kinematic limits. May be saved using `M500`.
    --
    --  This command differs significantly from `M205` in Marlin, so `P"Prunt"` must always be present to prevent
+   --  conflicts.
+
+   function Updated_Move_Limits
+     (Current : Motion_Planner.Motion_Limits; A, J, S, C : Gcode_Optional_Float; X, Y, Z, E : Gcode_Optional_String)
+      return Motion_Planner.Motion_Limits;
+   --  The move caps that `M204` with these arguments leaves: Current with each given cap replaced, or removed where it
+   --  is zero. Raises Gcode_Bad_Inputs_Error for any invalid argument, or if none is given.
+
+   procedure Set_Move_Limits
+     (This    : Module_Instance;
+      Planner : Planner_Interface'Class;
+      P       : Virtual_String;
+      --  Must be set to `"Prunt"` to prevent conflicts with Marlin g-code.
+      A       : Gcode_Optional_Float;
+      --  Tangential acceleration cap in mm/s². Zero removes the cap.
+      J       : Gcode_Optional_Float;
+      --  Tangential jerk cap in mm/s³. Zero removes the cap.
+      S       : Gcode_Optional_Float;
+      --  Tangential snap cap in mm/s⁴. Zero removes the cap.
+      C       : Gcode_Optional_Float;
+      --  Tangential crackle cap in mm/s⁵. Zero removes the cap.
+      X       : Gcode_Optional_String;
+      --  JSON object of caps for the X axis.
+      Y       : Gcode_Optional_String;
+      --  JSON object of caps for the Y axis.
+      Z       : Gcode_Optional_String;
+      --  JSON object of caps for the Z axis.
+      E       : Gcode_Optional_String
+      --  JSON object of caps for the E axis.
+      )
+   with Annotate => (Prunt_Config, Gcode_Command, "M204");
+   --  Cap the kinematic limits of the moves that follow, without stopping. Caps only ever lower the limits set by the
+   --  configuration, `M203` or `M205`, which still apply where they are lower. A cap that is not specified keeps its
+   --  current value, and a cap of zero removes it. Caps are not saved by `M500` and are removed when g-code is
+   --  cancelled.
+   --
+   --  `A`, `J`, `S` and `C` cap the tangential acceleration, jerk, snap and crackle: how quickly the speed along the
+   --  path changes, measured like the maximum tangential velocity. They do not slow corners.
+   --
+   --  Each axis parameter must be a JSON object inside a G-code string, with any of the fields `Velocity`,
+   --  `Acceleration`, `Jerk`, `Snap` and `Crackle` in mm/s through mm/s⁵. Use single quotes around the whole JSON
+   --  payload so normal JSON double quotes can be used inside it, for example `X'{"Acceleration": 1500}'`. Axial caps
+   --  also slow the corners that use that axis.
+   --
+   --  Each move keeps to its own caps. A rounded corner keeps to the lower caps of the two moves it joins, so changing
+   --  caps between moves never stops the machine.
+   --
+   --  This command differs significantly from `M204` in Marlin, so `P"Prunt"` must always be present to prevent
    --  conflicts.
 
    protected type Module_Instance is new My_Modules.Module_Instance and Module_Instance_Interface with
