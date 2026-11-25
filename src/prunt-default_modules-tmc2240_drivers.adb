@@ -18,6 +18,8 @@
 --------------------------------------------------
 
 with Ada.Real_Time;
+with Ada.Strings.Fixed;
+with Ada.Strings.Unbounded;
 
 with Prunt.Default_Modules.TMC2240_Drivers.Config_Paths;
 
@@ -139,7 +141,15 @@ package body Prunt.Default_Modules.TMC2240_Drivers is
       case Object.Kind is
          when TMC2240_UART_Kind =>
             if not Object.UART.Is_Null then
-               Object.UART.Get.Stop;
+               begin
+                  Object.UART.Get.Stop;
+               exception
+                  when Tasking_Error =>
+                     --  An exception escaping an entry body, such as a TMC_UART_Error from an unconfirmed write,
+                     --  terminates the manager and is reported by the task termination handler. The manager no longer
+                     --  uses the UART, so the disable below must still be attempted.
+                     null;
+               end;
                while not Object.UART.Get.Element.all'Terminated loop
                   delay 0.001;
                end loop;
@@ -159,7 +169,11 @@ package body Prunt.Default_Modules.TMC2240_Drivers is
       Motor_Enabled       : Boolean;
       Report_Config_Error : access procedure (Path : Prunt.Config.Config_Path; Message : Virtual_String);
       Motor               : Motor_Name;
-      Distance_Per_Step   : Length) return TMC2240_Registers is
+      Distance_Per_Step   : Length) return TMC2240_Registers
+   is
+      Hysteresis_Error_Reported : Boolean := False;
+      --  Report_Config_Error only records the error, so the final hysteresis check needs to know whether an error
+      --  covering the register values has already been reported.
    begin
       if Motor_Hardware (Motor).TMC2240_Diag_0_Push_Pull
         and then
@@ -359,9 +373,10 @@ package body Prunt.Default_Modules.TMC2240_Drivers is
                --  the maximum is probably actually 255.
                Report_Config_Error
                  (My_Config_Paths.Root.Motors (Motor).TMC2240_Parameters.CHM.SpreadCycle.Manual.Path,
-                  "HSTRT + HEND must be less than 15 unless IRUN is reduced to 0.97 or below as otherwise the "
-                  & "hysteresis start setting will be greater than the full scale current, leading to incorrect "
-                  & "operation.");
+                  "HSTRT + HEND must be less than 15 unless IRUN and IRUN During Homing are both reduced to 0.97 "
+                  & "or below as otherwise the hysteresis start setting will be greater than the full scale current, "
+                  & "leading to incorrect operation.");
+               Hysteresis_Error_Reported := True;
             end if;
          elsif Config.CHM.Kind = SpreadCycle and then Config.CHM.SpreadCycle.Kind = Derived then
             Result.CHOPCONF.CHM := SpreadCycle_Mode;
@@ -392,13 +407,15 @@ package body Prunt.Default_Modules.TMC2240_Drivers is
                      "Automatically computed hysteresis sum is too high. Check that motor parameters are "
                      & "correct. If parameters are correct then decrease TBL, decrease IRUN, or use manual "
                      & "tuning.");
+                  Hysteresis_Error_Reported := True;
                elsif Sum_Too_High_For_Full_Scale and then Result.IHOLD_IRUN.I_Run = 31 then
                   Report_Config_Error
                     (My_Config_Paths.Root.Motors (Motor).TMC2240_Parameters.CHM.SpreadCycle.Derived.Path,
                      "Automatically computed hysteresis sum is too high. Check that motor parameters are "
                      & "correct. If parameters are correct then decrease TBL, decrease IRUN, or use manual "
-                     & "tuning. A very small reduction of IRUN to 0.97 will allow the computed parameters "
-                     & "to be used.");
+                     & "tuning. A very small reduction of IRUN and IRUN During Homing to 0.97 will allow the "
+                     & "computed parameters to be used.");
+                  Hysteresis_Error_Reported := True;
                end if;
 
                if Excessive_Heating then
@@ -422,7 +439,8 @@ package body Prunt.Default_Modules.TMC2240_Drivers is
          --  The TMC2240 datasheet says that the maximum here is 15 rather than 14, but that looks to be an
          --  off-by-one error as the default sine wave peak is 248. 248 + 16/2 = 256 but the maximum is
          --  probably actually 255.
-         if Result.CHOPCONF.CHM = TMC_Types.TMC2240.SpreadCycle_Mode
+         if not Hysteresis_Error_Reported
+           and then Result.CHOPCONF.CHM = TMC_Types.TMC2240.SpreadCycle_Mode
            and then
              (Dimensionless (Result.CHOPCONF.HEND_OFFSET) - 3.0 + Dimensionless (Result.CHOPCONF.HSTRT_TFD210) + 1.0
               > 14.0)
@@ -432,6 +450,59 @@ package body Prunt.Default_Modules.TMC2240_Drivers is
          end if;
       end return;
    end Generate_Default_Registers;
+
+   procedure Check_Supply_Voltages (Config : User_Config; Motor_Enabled : Motor_Flags) is
+      type Display_Volts is delta 0.01 digits 5;
+
+      function Image (Value : Voltage) return String
+      is (Ada.Strings.Fixed.Trim
+            (Display_Volts'Image (Display_Volts'Round (Dimensionless (Value / volt))), Ada.Strings.Both));
+
+      Mismatch_Count : Natural := 0;
+      First_Mismatch : Ada.Strings.Unbounded.Unbounded_String;
+      --  GNAT truncates exception messages to 200 characters, so only the first mismatch goes in the exception.
+   begin
+      for M in Motor_Name loop
+         if Config.Motors (M).Fixed_Kind = TMC2240_UART_Kind
+           and then Motor_Enabled (M)
+           and then Config.Motors (M).TMC2240_Parameters.CHM.Kind = SpreadCycle
+           and then Config.Motors (M).TMC2240_Parameters.CHM.SpreadCycle.Kind = Derived
+         then
+            declare
+               Expected : constant Voltage :=
+                 Config.Motors (M).TMC2240_Parameters.CHM.SpreadCycle.Derived.Input_Voltage;
+               Measured : constant Voltage :=
+                 Dimensionless (Read (ADC_VSUPPLY_AIN_Address, M).Content.ADC_VSUPPLY_AIN_Data.ADC_V_Supply) * volt;
+            begin
+               if abs (Measured - Expected) > 0.1 * Expected then
+                  declare
+                     Message : constant String :=
+                       "Motor "
+                       & M'Image
+                       & " supply voltage is "
+                       & Image (Measured)
+                       & " V, but Input_Voltage is "
+                       & Image (Expected)
+                       & " V. Derived SpreadCycle settings require these to agree within 10%.";
+                  begin
+                     My_Logger.Log (+Message);
+                     if Mismatch_Count = 0 then
+                        First_Mismatch := Ada.Strings.Unbounded.To_Unbounded_String (Message);
+                     end if;
+                     Mismatch_Count := @ + 1;
+                  end;
+               end if;
+            end;
+         end if;
+      end loop;
+
+      if Mismatch_Count > 0 then
+         raise Hardware_Config_Mismatch_Error
+           with
+             Ada.Strings.Unbounded.To_String (First_Mismatch)
+             & (if Mismatch_Count > 1 then " Other motors also differ, see the log." else "");
+      end if;
+   end Check_Supply_Voltages;
 
    function MRES_To_Dimensionless (MRES : TMC_Types.TMC2240.Microstep_Resolution_Type) return Dimensionless is
    begin
@@ -549,6 +620,71 @@ package body Prunt.Default_Modules.TMC2240_Drivers is
          return Reply;
       end;
    end Read;
+
+   function Registers_For_Homing
+     (Normal : Homing_Registers; Parameters : Homing_Driver_Parameters; IRUN_During_Homing : Dimensionless)
+      return Homing_Registers is
+   begin
+      return Result : Homing_Registers := Normal do
+         Result.GCONF.Diag0_Stall := True;
+         Result.IHOLD_IRUN.I_Run :=
+           TMC_Types.Unsigned_5 (Dimensionless'Max (0.0, Dimensionless'Floor (IRUN_During_Homing * 32.0 - 1.0)));
+
+         --  Stall detection is off below the TCOOLTHRS velocity and in the high-velocity mode above the THIGH
+         --  velocity, so remove both limits.
+         Result.TCOOLTHRS.T_Cool_Thrs := TMC_Types.Unsigned_20'Last;
+         Result.THIGH.T_High := 0;
+
+         case Parameters.Kind is
+            when No_Homing_Detector          =>
+               null;
+
+            when StallGuard2_Homing_Detector =>
+               --  StallGuard2 does not work in StealthChop2.
+               Result.GCONF.En_PWM_Mode := False;
+               Result.COOLCONF.SGT := TMC_Types.Unsigned_7 (Parameters.SG2_Threshold mod 128);
+               Result.COOLCONF.SFILT := TMC_Boolean (Parameters.Enable_Filter);
+
+            when StallGuard4_Homing_Detector =>
+               --  StallGuard4 only works in StealthChop2. The driver leaves StealthChop2 above the TPWMTHRS velocity,
+               --  so remove that limit too.
+               Result.GCONF.En_PWM_Mode := True;
+               Result.TPWMTHRS.T_PWM_Thrs := 0;
+               Result.SG4_THRS.SG4_Thrs := TMC_Types.Unsigned_8 (Parameters.SG4_Threshold);
+               Result.SG4_THRS.SG4_Filt_En := TMC_Boolean (Parameters.Enable_Filter);
+         end case;
+      end return;
+   end Registers_For_Homing;
+
+   procedure Write_Homing_Registers (Registers : Homing_Registers; Motor : Motor_Name) is
+   begin
+      Write_And_Validate
+        ((Bytes_Mode => False, Content => (Register => GCONF_Address, GCONF_Data => Registers.GCONF, others => <>)),
+         Motor);
+      Write_And_Validate
+        ((Bytes_Mode => False,
+          Content    => (Register => IHOLD_IRUN_Address, IHOLD_IRUN_Data => Registers.IHOLD_IRUN, others => <>)),
+         Motor);
+      Write_And_Validate
+        ((Bytes_Mode => False,
+          Content    => (Register => TPWMTHRS_Address, TPWMTHRS_Data => Registers.TPWMTHRS, others => <>)),
+         Motor);
+      Write_And_Validate
+        ((Bytes_Mode => False,
+          Content    => (Register => TCOOLTHRS_Address, TCOOLTHRS_Data => Registers.TCOOLTHRS, others => <>)),
+         Motor);
+      Write_And_Validate
+        ((Bytes_Mode => False, Content => (Register => THIGH_Address, THIGH_Data => Registers.THIGH, others => <>)),
+         Motor);
+      Write_And_Validate
+        ((Bytes_Mode => False,
+          Content    => (Register => COOLCONF_Address, COOLCONF_Data => Registers.COOLCONF, others => <>)),
+         Motor);
+      Write_And_Validate
+        ((Bytes_Mode => False,
+          Content    => (Register => SG4_THRS_Address, SG4_THRS_Data => Registers.SG4_THRS, others => <>)),
+         Motor);
+   end Write_Homing_Registers;
 
    overriding
    procedure Enable_Motor (This : in out UART_Motor_Handler) is
@@ -837,10 +973,11 @@ package body Prunt.Default_Modules.TMC2240_Drivers is
                   --  We have to provide the motor config before creating the default registers as we need to get back
                   --  distance per unit.
 
+                  Motor_Enabled (M) := Motor_Drivers_Module_Instance.Motor_Is_Enabled_In_Config (M);
                   Registers (M) :=
                     Generate_Default_Registers
                       (Config.Motors (M).TMC2240_Parameters,
-                       Motor_Drivers_Module_Instance.Motor_Is_Enabled_In_Config (M),
+                       Motor_Enabled (M),
                        Report_Config_Error,
                        M,
                        Motor_Drivers_Module_Instance.Distance_Per_Unit (M));
@@ -860,6 +997,10 @@ package body Prunt.Default_Modules.TMC2240_Drivers is
          for Manager of Managers loop
             Manager.Started := True;
          end loop;
+
+         --  Check every driver before writing any registers, so chopper settings derived for the wrong voltage never
+         --  drive a motor. The manager tasks are still waiting for Setup, so nothing else is using the UART.
+         Check_Supply_Voltages (Config, Motor_Enabled);
 
          for M in Motor_Name loop
             case Managers (M).Kind is
@@ -881,13 +1022,6 @@ package body Prunt.Default_Modules.TMC2240_Drivers is
 
       procedure Configure_Homing (Parameters : Homing_Driver_Parameters) is
          Motor : Motor_Name;
-
-         procedure Write_Register (Message : TMC_Types.TMC2240.UART_Data_Message);
-
-         procedure Write_Register (Message : TMC_Types.TMC2240.UART_Data_Message) is
-         begin
-            Write_And_Validate (Message, Motor);
-         end Write_Register;
       begin
          if Parameters.Kind = No_Homing_Detector then
             return;
@@ -898,63 +1032,29 @@ package body Prunt.Default_Modules.TMC2240_Drivers is
             raise Constraint_Error with "StallGuard homing requires a TMC2240 motor.";
          end if;
 
+         if Parameters.Kind = StallGuard4_Homing_Detector and then not StealthChop2_Is_Enabled_In_Config (Motor) then
+            raise Constraint_Error with "StallGuard4 homing requires StealthChop2 to be enabled for the motor.";
+         end if;
+
          if not Saved_Homing (Motor).Valid then
             Saved_Homing (Motor) :=
               (Valid     => True,
                Registers =>
                  (GCONF      => Read (GCONF_Address, Motor).Content.GCONF_Data,
                   IHOLD_IRUN => Read (IHOLD_IRUN_Address, Motor).Content.IHOLD_IRUN_Data,
+                  TPWMTHRS   => Read (TPWMTHRS_Address, Motor).Content.TPWMTHRS_Data,
                   TCOOLTHRS  => Read (TCOOLTHRS_Address, Motor).Content.TCOOLTHRS_Data,
+                  THIGH      => Read (THIGH_Address, Motor).Content.THIGH_Data,
                   COOLCONF   => Read (COOLCONF_Address, Motor).Content.COOLCONF_Data,
                   SG4_THRS   => Read (SG4_THRS_Address, Motor).Content.SG4_THRS_Data));
          end if;
 
-         declare
-            Original  : constant Saved_Homing_Registers := Saved_Homing (Motor).Registers;
-            GCONF_Reg : TMC_Types.TMC2240.GCONF := Original.GCONF;
-            IRUN_Reg  : TMC_Types.TMC2240.IHOLD_IRUN := Original.IHOLD_IRUN;
-            TCOOL_Reg : TMC_Types.TMC2240.TCOOLTHRS := Original.TCOOLTHRS;
-            COOL_Reg  : TMC_Types.TMC2240.COOLCONF := Original.COOLCONF;
-            SG4_Reg   : TMC_Types.TMC2240.SG4_THRS := Original.SG4_THRS;
-         begin
-            GCONF_Reg.Diag0_Stall := True;
-            IRUN_Reg.I_Run :=
-              TMC_Types.Unsigned_5
-                (Dimensionless'Max
-                   (0.0,
-                    Dimensionless'Floor (Config.Motors (Motor).TMC2240_Parameters.IRUN_During_Homing * 32.0 - 1.0)));
-            TCOOL_Reg.T_Cool_Thrs := TMC_Types.Unsigned_20'Last;
-
-            case Parameters.Kind is
-               when No_Homing_Detector          =>
-                  null;
-
-               when StallGuard2_Homing_Detector =>
-                  GCONF_Reg.En_PWM_Mode := False;
-                  COOL_Reg.SGT := TMC_Types.Unsigned_7 (Parameters.SG2_Threshold mod 128);
-                  COOL_Reg.SFILT := TMC_Boolean (Parameters.Enable_Filter);
-
-               when StallGuard4_Homing_Detector =>
-                  GCONF_Reg.En_PWM_Mode := True;
-                  SG4_Reg.SG4_Thrs := TMC_Types.Unsigned_8 (Parameters.SG4_Threshold);
-                  SG4_Reg.SG4_Filt_En := TMC_Boolean (Parameters.Enable_Filter);
-            end case;
-
-            Write_Register
-              ((Bytes_Mode => False, Content => (Register => GCONF_Address, GCONF_Data => GCONF_Reg, others => <>)));
-            Write_Register
-              ((Bytes_Mode => False,
-                Content    => (Register => IHOLD_IRUN_Address, IHOLD_IRUN_Data => IRUN_Reg, others => <>)));
-            Write_Register
-              ((Bytes_Mode => False,
-                Content    => (Register => TCOOLTHRS_Address, TCOOLTHRS_Data => TCOOL_Reg, others => <>)));
-            Write_Register
-              ((Bytes_Mode => False,
-                Content    => (Register => COOLCONF_Address, COOLCONF_Data => COOL_Reg, others => <>)));
-            Write_Register
-              ((Bytes_Mode => False,
-                Content    => (Register => SG4_THRS_Address, SG4_THRS_Data => SG4_Reg, others => <>)));
-         end;
+         Write_Homing_Registers
+           (Registers_For_Homing
+              (Normal             => Saved_Homing (Motor).Registers,
+               Parameters         => Parameters,
+               IRUN_During_Homing => Config.Motors (Motor).TMC2240_Parameters.IRUN_During_Homing),
+            Motor);
       end Configure_Homing;
 
       procedure Restore_After_Homing (Parameters : Homing_Driver_Parameters) is
@@ -966,36 +1066,20 @@ package body Prunt.Default_Modules.TMC2240_Drivers is
          Restore_Motor_After_Homing (Parameters.Motor);
       end Restore_After_Homing;
 
+      function StealthChop2_Is_Enabled_In_Config (Motor : Motor_Name) return Boolean is
+      begin
+         return
+           Config.Motors (Motor).Fixed_Kind = TMC2240_UART_Kind
+           and then Config.Motors (Motor).TMC2240_Parameters.StealthChop2.Kind = Enabled;
+      end StealthChop2_Is_Enabled_In_Config;
+
       procedure Restore_Motor_After_Homing (Motor : Motor_Name) is
       begin
          if not Saved_Homing (Motor).Valid then
             return;
          end if;
 
-         declare
-            Original : constant Saved_Homing_Registers := Saved_Homing (Motor).Registers;
-         begin
-            Write_And_Validate
-              ((Bytes_Mode => False,
-                Content    => (Register => GCONF_Address, GCONF_Data => Original.GCONF, others => <>)),
-               Motor);
-            Write_And_Validate
-              ((Bytes_Mode => False,
-                Content    => (Register => IHOLD_IRUN_Address, IHOLD_IRUN_Data => Original.IHOLD_IRUN, others => <>)),
-               Motor);
-            Write_And_Validate
-              ((Bytes_Mode => False,
-                Content    => (Register => TCOOLTHRS_Address, TCOOLTHRS_Data => Original.TCOOLTHRS, others => <>)),
-               Motor);
-            Write_And_Validate
-              ((Bytes_Mode => False,
-                Content    => (Register => COOLCONF_Address, COOLCONF_Data => Original.COOLCONF, others => <>)),
-               Motor);
-            Write_And_Validate
-              ((Bytes_Mode => False,
-                Content    => (Register => SG4_THRS_Address, SG4_THRS_Data => Original.SG4_THRS, others => <>)),
-               Motor);
-         end;
+         Write_Homing_Registers (Saved_Homing (Motor).Registers, Motor);
          Saved_Homing (Motor) := (Valid => False);
       end Restore_Motor_After_Homing;
 
