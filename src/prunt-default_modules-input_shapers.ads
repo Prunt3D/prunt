@@ -32,6 +32,8 @@ private with Ada.Containers.Ordered_Maps;
 generic
    with package Config_Saving_Module is new Default_Modules.Config_Saving;
    with package Kinematics_Module is new Default_Modules.Kinematics (others => <>);
+   Interpolation_Time : Time;
+   --  The step generator's interpolation interval, which sets how many samples the delay buffer of a shaper needs.
 package Prunt.Default_Modules.Input_Shapers is
 
    type Module is new My_Modules.Module with null record;
@@ -206,6 +208,13 @@ private
    --  Store the configuration in Data.
 
    type Pressure_Advance_Axis_Set is array (Axis_Name) of Boolean;
+
+   procedure Report_Config_Errors
+     (Shaping_Config                : User_Config;
+      Pressure_Advance_Allowed_Axes : Pressure_Advance_Axis_Set;
+      Report_Config_Error           : access procedure (Path : Config.Config_Path; Message : Virtual_String));
+   --  Report each shaper in Shaping_Config which cannot be used: pressure advance on an axis outside
+   --  Pressure_Advance_Allowed_Axes, or a frequency too low for the delay buffer of the shaper to be allocated.
 
    package Input_Shaping_Update_Maps is new Ada.Containers.Ordered_Maps (Axis_Name, User_Config_Input_Shaping_Method);
 

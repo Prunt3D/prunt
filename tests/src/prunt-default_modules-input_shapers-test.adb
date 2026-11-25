@@ -23,9 +23,13 @@ with Prunt.JSON;
 with Prunt.Motion_Planner;
 with Prunt.Worker_Release_Test_Support;
 
+with Prunt.Default_Modules.Input_Shapers.Config_Paths;
+
 package body Prunt.Default_Modules.Input_Shapers.Test is
 
    use type Prunt.Input_Shapers.Zero_Vibration_Deriviatives_Count;
+
+   package Test_Config_Paths is new Config_Paths;
 
    procedure Test_Runtime_Kind_Change_Persists (T : in out Trendy_Test.Operation'Class);
 
@@ -278,10 +282,135 @@ package body Prunt.Default_Modules.Input_Shapers.Test is
       end;
    end Test_Non_Object_Payloads_Are_Rejected;
 
+   procedure Test_Low_Frequencies_Are_Rejected (T : in out Trendy_Test.Operation'Class);
+
+   procedure Test_Low_Frequencies_Are_Rejected (T : in out Trendy_Test.Operation'Class) is
+      --  With the 50 us interpolation interval which tests.adb gives this module, a ZV shaper with a damping ratio of
+      --  0.1 needs more than 2**20 samples of delay below 0.009584788 Hz, and a 3HEI shaper below 0.03833915 Hz.
+
+      use type Config.Config_Path;
+
+      Device     : constant Module := (My_Modules.Module with null record);
+      Planner    : constant Shaper_Planner := (null record);
+      Absent     : constant Gcode_Optional_String := (Present => False);
+      EI_Payload : constant Virtual_String :=
+        "{""Kind"": ""Extra_Insensitive"", ""Shaper_Frequency"": 1.0E-10, ""Damping_Ratio"": 0.1,"
+        & " ""Residual_Vibration_Level"": 0.05, ""Number_Of_Humps"": 3}";
+
+      function ZV_Payload (Frequency_Image : String; Damping_Image : String := "0.1") return Virtual_String
+      is (+("{""Kind"": ""Zero_Vibration"", ""Shaper_Frequency"": "
+            & Frequency_Image
+            & ", ""Damping_Ratio"": "
+            & Damping_Image
+            & ", ""Number_Of_Derivatives"": 0}"));
+
+      Config_Errors : Natural := 0;
+
+      procedure Check_Config_Error (Path : Config.Config_Path; Message : Virtual_String);
+      --  Check an error which Report_Config_Errors reports.
+
+      procedure Check_Config_Error (Path : Config.Config_Path; Message : Virtual_String) is
+      begin
+         Config_Errors := Config_Errors + 1;
+         T.Assert
+           (Path = Test_Config_Paths.Root.Input_Shaping (X_Axis).ZV.Shaper_Frequency
+            or else Path = Test_Config_Paths.Root.Input_Shaping (Y_Axis).EI.Shaper_Frequency,
+            "the error is reported at a frequency which is too low");
+         T.Assert
+           (Ada.Strings.Fixed.Index (Conversions.To_UTF_8_String (Message), "must be at least") > 0,
+            "the error states the minimum frequency");
+      end Check_Config_Error;
+   begin
+      T.Register;
+
+      declare
+         File : constant Config.Config_File :=
+           Config.Create (Next_Test_Filename, ["Input_Shapers" => Device.Config_Schema]);
+         Data : constant Config.Config_Data := File.Get_Data ("Input_Shapers");
+
+         function Create_Instance return My_Modules.Module_Instance_Parent'Class;
+
+         function Create_Instance return My_Modules.Module_Instance_Parent'Class is
+         begin
+            return Instance : Module_Instance do
+               Instance.Initialize (Config_Data_To_User_Config (Data), Data, [others => True]);
+            end return;
+         end Create_Instance;
+
+         Instance_Ref : My_Modules.Module_Instance_Shared_Pointers.Ref;
+
+         procedure Check_M493 (Payload : Virtual_String; Expected_Error : String);
+         --  Check that M493 accepts Payload as the X shaper if Expected_Error is empty, and otherwise that it rejects
+         --  it with a message containing Expected_Error.
+
+         function M493_Error (Payload : Virtual_String) return String;
+         --  Return the message with which M493 rejects Payload as the X shaper, or "" if it accepts it.
+
+         function M493_Error (Payload : Virtual_String) return String is
+         begin
+            Configure_Input_Shaping
+              (Instance_Ref, Planner, "Prunt", (Present => True, Value => Payload), Absent, Absent, Absent);
+            return "";
+         exception
+            when Error : Gcode_Bad_Inputs_Error =>
+               return Ada.Exceptions.Exception_Message (Error);
+         end M493_Error;
+
+         procedure Check_M493 (Payload : Virtual_String; Expected_Error : String) is
+         begin
+            Configure_Input_Shaping
+              (Instance_Ref, Planner, "Prunt", (Present => True, Value => Payload), Absent, Absent, Absent);
+            T.Assert (Expected_Error = "", "M493 should reject " & Conversions.To_UTF_8_String (Payload));
+         exception
+            when Error : Gcode_Bad_Inputs_Error =>
+               T.Assert
+                 (Expected_Error /= ""
+                  and then Ada.Strings.Fixed.Index (Ada.Exceptions.Exception_Message (Error), Expected_Error) > 0,
+                  "unexpected error for "
+                  & Conversions.To_UTF_8_String (Payload)
+                  & ": "
+                  & Ada.Exceptions.Exception_Message (Error));
+         end Check_M493;
+      begin
+         Instance_Ref.Set (Create_Instance'Access);
+
+         Check_M493
+           (ZV_Payload ("1.0E-10"), "must be at least 0.009585 Hz with this damping ratio and number of derivatives");
+         Check_M493 (EI_Payload, "must be at least 0.03834 Hz with this damping ratio and number of humps");
+         Check_M493 (ZV_Payload ("0.009584"), "must be at least 0.009585 Hz");
+         Check_M493 (ZV_Payload ("0.009585"), "");
+         --  The stated minimum is rounded up, so it is accepted.
+
+         --  With this damping ratio the minimum is the binary value just above 0.01066, which scaling to four digits
+         --  rounds down onto 1066. The stated minimum must still be accepted.
+         declare
+            Damping : constant String := "0.4468101207625135";
+            Message : constant String := M493_Error (ZV_Payload ("0.01", Damping));
+            First   : constant Natural := Ada.Strings.Fixed.Index (Message, "at least ") + 9;
+            Last    : constant Integer := Ada.Strings.Fixed.Index (Message, " Hz") - 1;
+         begin
+            T.Assert (First > 9 and then Last >= First, "the error states the minimum frequency: " & Message);
+            T.Assert (Message (First .. Last) = "0.01067", "the minimum is rounded up past 0.01066: " & Message);
+            Check_M493 (ZV_Payload (Message (First .. Last), Damping), "");
+         end;
+      end;
+
+      Report_Config_Errors
+        ((Input_Shaping =>
+            [X_Axis => (Kind => ZV, ZV => (Shaper_Frequency => 1.0E-10 * hertz, others => <>)),
+             Y_Axis => (Kind => EI, EI => (Shaper_Frequency => 1.0E-10 * hertz, Number_Of_Humps => 3, others => <>)),
+             Z_Axis => (Kind => ZV, ZV => <>),
+             E_Axis => (Kind => EI, EI => <>)]),
+         [others => True],
+         Check_Config_Error'Access);
+      T.Assert (Config_Errors = 2, "the two low frequencies are reported, got" & Config_Errors'Image);
+   end Test_Low_Frequencies_Are_Rejected;
+
    function All_Tests return Trendy_Test.Test_Group
    is (Trendy_Test.Test_Group'
          [Test_Runtime_Kind_Change_Persists'Unrestricted_Access,
           Test_Runtime_Changes_With_Overrides'Unrestricted_Access,
-          Test_Non_Object_Payloads_Are_Rejected'Unrestricted_Access]);
+          Test_Non_Object_Payloads_Are_Rejected'Unrestricted_Access,
+          Test_Low_Frequencies_Are_Rejected'Unrestricted_Access]);
 
 end Prunt.Default_Modules.Input_Shapers.Test;

@@ -227,8 +227,9 @@ private
       --
       --  Across your configured `Minimum Temperature` to `Maximum Temperature` range, the curve must be strictly
       --  monotonic (resistance changing in one direction only) and stay between `1E-100 Ω` and `1E100 Ω`. If `B` and
-      --  `C` have opposite signs, the curve turns back at `ln(R) = ±(-B / (3 × C))^0.5`, and the whole range must lie
-      --  between those two turning points.
+      --  `C` have opposite signs, the curve turns back at `ln(R) = ±(-B / (3 × C))^0.5`, so one temperature can have
+      --  up to three resistances: one between the turning points and one on each side of them. Prunt then uses the
+      --  part of the curve that holds `Reference Resistance`, and the whole range must lie on that part.
 
       --  TODO: Add an interactive Resistance-vs-Temperature curve preview and a 3-point (T1/R1, T2/R2, T3/R3)
       --  Steinhart-Hart coefficient calculator widget.
@@ -241,6 +242,11 @@ private
 
       C : Dimensionless range -1.0E100 .. 1.0E100 := 0.0;
       --  Steinhart-Hart `C` coefficient (in 1/K). Set to `0` for a 2-parameter Beta-equation approximation.
+
+      Reference_Resistance : Resistance range 1.0E-100 * ohm .. 1.0E100 * ohm := 100_000.0 * ohm;
+      --  Any resistance the thermistor really has at a temperature the coefficients were fitted for, such as its
+      --  nominal resistance at `25 °C` (for example, `100000 Ω` for a 100K thermistor). It only matters if `B` and
+      --  `C` have opposite signs, where it chooses which part of the curve the sensor follows.
    end record
    with Annotate => (Prunt_Config, User_Config);
 

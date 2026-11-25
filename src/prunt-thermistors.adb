@@ -67,16 +67,24 @@ package body Prunt.Thermistors is
 
       --  B and C have opposite signs and the derivative changes sign at ±Turning_Point, inside the supported range.
       --  Dividing cannot overflow since the previous condition bounds abs B / (3 * abs C) by Maximum_Abs_Ln_R ** 2.
-      --  Only the interval between the turning points is used. The intervals outside them run the other way, so
-      --  falling back to one when the configured temperatures leave the middle one would reverse the curve.
+      --  The reference resistance alone picks the interval, so the configured temperatures can only decide whether
+      --  it is valid. The precondition keeps Reference_Ln_R within Minimum_Ln_R .. Maximum_Ln_R, so an outer
+      --  interval that holds it is not empty.
       declare
-         Turning_Point : constant Dimensionless := Math.Sqrt (abs B / (3.0 * abs C));
+         Turning_Point  : constant Dimensionless := Math.Sqrt (abs B / (3.0 * abs C));
+         Reference_Ln_R : constant Dimensionless := Math.Log (Params.SH_Reference_Resistance / ohm);
       begin
-         return
-           Branch_If_Covering
-             (Dimensionless'Max (Minimum_Ln_R, -Turning_Point),
-              Dimensionless'Min (Maximum_Ln_R, Turning_Point),
-              Increasing => B > 0.0);
+         if Reference_Ln_R < -Turning_Point then
+            return Branch_If_Covering (Minimum_Ln_R, -Turning_Point, Increasing => C > 0.0);
+         elsif Reference_Ln_R > Turning_Point then
+            return Branch_If_Covering (Turning_Point, Maximum_Ln_R, Increasing => C > 0.0);
+         else
+            return
+              Branch_If_Covering
+                (Dimensionless'Max (Minimum_Ln_R, -Turning_Point),
+                 Dimensionless'Min (Maximum_Ln_R, Turning_Point),
+                 Increasing => B > 0.0);
+         end if;
       end;
    end Covering_Steinhart_Hart_Branch;
 
@@ -89,6 +97,8 @@ package body Prunt.Thermistors is
         and then abs Params.SH_A <= Coefficient_Limit
         and then abs Params.SH_B <= Coefficient_Limit
         and then abs Params.SH_C <= Coefficient_Limit
+        and then Params.SH_Reference_Resistance >= Minimum_Supported_Resistance
+        and then Params.SH_Reference_Resistance <= Maximum_Supported_Resistance
         and then Covering_Steinhart_Hart_Branch (Params).Exists;
    end Steinhart_Hart_Model_Is_Valid;
 

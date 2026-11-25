@@ -74,4 +74,8 @@ private
    --  schedule longer intervals with this instead, which cannot elapse in practice and keeps every deadline far
    --  inside Ada.Real_Time.Time.
 
+   function Number_Image (Value : Dimensionless; Round_Up : Boolean := False) return String;
+   --  Value to four significant digits, the last of them rounded up if Round_Up, without an exponent where that is
+   --  not too long. Configuration errors use this to state limits.
+
 end Prunt.Default_Modules;

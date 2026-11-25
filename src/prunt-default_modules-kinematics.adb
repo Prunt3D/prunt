@@ -265,68 +265,6 @@ package body Prunt.Default_Modules.Kinematics is
       end;
    end Find_Slow_Limits;
 
-   function Number_Image (Value : Dimensionless; Round_Up : Boolean := False) return String;
-   --  Value to four significant digits, the last of them rounded up if Round_Up, without an exponent where that is
-   --  not too long.
-
-   function Number_Image (Value : Dimensionless; Round_Up : Boolean := False) return String is
-      Exponent : Integer;
-      --  Of the first digit: Value is at least 10**Exponent and below 10**(Exponent + 1).
-      Mantissa : Dimensionless;
-      --  The four digits, as a whole number.
-   begin
-      --  Written as a negated comparison so that NaN takes this branch as well.
-      if not (Value > 0.0 and then Value <= Dimensionless'Last) then
-         return (if Value = 0.0 then "0" else Value'Image);
-      end if;
-
-      Exponent := Integer (Dimensionless'Floor (Dimensionless_Math.Log (Value, 10.0)));
-      --  A power of ten with a whole exponent which is not negative is exact up to 10**22, so a value of four digits
-      --  or fewer gives exactly those digits and rounding up leaves it alone.
-      Mantissa := (if Exponent >= 3 then Value / 10.0**(Exponent - 3) else Value * 10.0**(3 - Exponent));
-      Mantissa := (if Round_Up then Dimensionless'Ceiling (Mantissa) else Dimensionless'Rounding (Mantissa));
-      if Mantissa >= 10_000.0 then
-         Mantissa := Mantissa / 10.0;
-         Exponent := Exponent + 1;
-      elsif Mantissa < 1_000.0 then
-         --  The logarithm was rounded up to a whole number.
-         Mantissa := 1_000.0;
-      end if;
-
-      declare
-         Image : constant String := Integer'Image (Integer (Mantissa));
-         Four  : constant String (1 .. 4) := Image (Image'Last - 3 .. Image'Last);
-         Last  : Natural := 4;
-         --  The last of the four digits which is not a trailing zero, and at least the first.
-      begin
-         while Last > 1 and then Four (Last) = '0' loop
-            Last := Last - 1;
-         end loop;
-
-         if Exponent in 0 .. 8 then
-            --  All of the digits before the point, and those after it up to Last.
-            declare
-               Whole : constant String :=
-                 (if Exponent <= 3 then Four (1 .. Exponent + 1) else Four & [1 .. Exponent - 3 => '0']);
-            begin
-               return (if Last > Exponent + 1 then Whole & "." & Four (Exponent + 2 .. Last) else Whole);
-            end;
-         elsif Exponent in -4 .. -1 then
-            return "0." & [1 .. -Exponent - 1 => '0'] & Four (1 .. Last);
-         else
-            declare
-               Exponent_Image : constant String := Integer'Image (abs Exponent);
-            begin
-               return
-                 Four (1 .. 1)
-                 & (if Last > 1 then "." & Four (2 .. Last) else "")
-                 & (if Exponent < 0 then "E-" else "E")
-                 & Exponent_Image (Exponent_Image'First + 1 .. Exponent_Image'Last);
-            end;
-         end if;
-      end;
-   end Number_Image;
-
    function Slow_Limit_Message (Problem : Slow_Limit) return String is
       Seconds : constant Dimensionless :=
         (Reach_Time / s)

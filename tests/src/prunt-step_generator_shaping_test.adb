@@ -739,6 +739,12 @@ package body Prunt.Step_Generator_Shaping_Test is
           Pressure_Advance_Smooth_Added_Part_Only => True,
           Pressure_Advance_Smooth_Levels          => 2),
          "Smoothed added part");
+      Check
+        ((Kind                         => Input_Shapers.Zero_Vibration,
+          Zero_Vibration_Frequency     => 40.0 * hertz,
+          Zero_Vibration_Damping_Ratio => 0.1,
+          Zero_Vibration_Deriviatives  => 1),
+         "ZVD");
    end Test_Cold_Stationary_E_Stays_Exact;
 
    function All_Tests return Trendy_Test.Test_Group

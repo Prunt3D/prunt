@@ -73,75 +73,83 @@ package body Prunt.Default_Modules.Thermistors is
 
          when ATC_Semitec_104GT_2           =>
             return
-              (Kind                => Prunt.Thermistors.Steinhart_Hart_Kind,
-               Minimum_Temperature => Config.Minimum_Temperature,
-               Maximum_Temperature => Config.Maximum_Temperature,
-               SH_A                => 8.0965E-4,
-               SH_B                => 2.1163E-4,
-               SH_C                => 7.0742E-8);
+              (Kind                    => Prunt.Thermistors.Steinhart_Hart_Kind,
+               Minimum_Temperature     => Config.Minimum_Temperature,
+               Maximum_Temperature     => Config.Maximum_Temperature,
+               SH_A                    => 8.0965E-4,
+               SH_B                    => 2.1163E-4,
+               SH_C                    => 7.0742E-8,
+               SH_Reference_Resistance => 100_000.0 * ohm);
 
          when ATC_Semitec_104NT_4_R025H42G  =>
             return
-              (Kind                => Prunt.Thermistors.Steinhart_Hart_Kind,
-               Minimum_Temperature => Config.Minimum_Temperature,
-               Maximum_Temperature => Config.Maximum_Temperature,
-               SH_A                => 7.9582E-4,
-               SH_B                => 2.1360E-4,
-               SH_C                => 6.4830E-8);
+              (Kind                    => Prunt.Thermistors.Steinhart_Hart_Kind,
+               Minimum_Temperature     => Config.Minimum_Temperature,
+               Maximum_Temperature     => Config.Maximum_Temperature,
+               SH_A                    => 7.9582E-4,
+               SH_B                    => 2.1360E-4,
+               SH_C                    => 6.4830E-8,
+               SH_Reference_Resistance => 100_000.0 * ohm);
 
          when EPCOS_100K_B57560G104F        =>
             return
-              (Kind                => Prunt.Thermistors.Steinhart_Hart_Kind,
-               Minimum_Temperature => Config.Minimum_Temperature,
-               Maximum_Temperature => Config.Maximum_Temperature,
-               SH_A                => 7.2213E-4,
-               SH_B                => 2.1676E-4,
-               SH_C                => 8.9293E-8);
+              (Kind                    => Prunt.Thermistors.Steinhart_Hart_Kind,
+               Minimum_Temperature     => Config.Minimum_Temperature,
+               Maximum_Temperature     => Config.Maximum_Temperature,
+               SH_A                    => 7.2213E-4,
+               SH_B                    => 2.1676E-4,
+               SH_C                    => 8.9293E-8,
+               SH_Reference_Resistance => 100_000.0 * ohm);
 
          when Generic_3950                  =>
             return
-              (Kind                => Prunt.Thermistors.Steinhart_Hart_Kind,
-               Minimum_Temperature => Config.Minimum_Temperature,
-               Maximum_Temperature => Config.Maximum_Temperature,
-               SH_A                => 7.9347E-4,
-               SH_B                => 2.0076E-4,
-               SH_C                => 1.6328E-7);
+              (Kind                    => Prunt.Thermistors.Steinhart_Hart_Kind,
+               Minimum_Temperature     => Config.Minimum_Temperature,
+               Maximum_Temperature     => Config.Maximum_Temperature,
+               SH_A                    => 7.9347E-4,
+               SH_B                    => 2.0076E-4,
+               SH_C                    => 1.6328E-7,
+               SH_Reference_Resistance => 100_000.0 * ohm);
 
          when Slice_Engineering_450         =>
             return
-              (Kind                => Prunt.Thermistors.Steinhart_Hart_Kind,
-               Minimum_Temperature => Config.Minimum_Temperature,
-               Maximum_Temperature => Config.Maximum_Temperature,
-               SH_A                => 3.0553E-4,
-               SH_B                => 2.1171E-4,
-               SH_C                => 1.1962E-7);
+              (Kind                    => Prunt.Thermistors.Steinhart_Hart_Kind,
+               Minimum_Temperature     => Config.Minimum_Temperature,
+               Maximum_Temperature     => Config.Maximum_Temperature,
+               SH_A                    => 3.0553E-4,
+               SH_B                    => 2.1171E-4,
+               SH_C                    => 1.1962E-7,
+               SH_Reference_Resistance => 500_000.0 * ohm);
 
          when TDK_NTCG104LH104JT1           =>
             return
-              (Kind                => Prunt.Thermistors.Steinhart_Hart_Kind,
-               Minimum_Temperature => Config.Minimum_Temperature,
-               Maximum_Temperature => Config.Maximum_Temperature,
-               SH_A                => 9.7639E-4,
-               SH_B                => 1.9688E-4,
-               SH_C                => 7.2671E-8);
+              (Kind                    => Prunt.Thermistors.Steinhart_Hart_Kind,
+               Minimum_Temperature     => Config.Minimum_Temperature,
+               Maximum_Temperature     => Config.Maximum_Temperature,
+               SH_A                    => 9.7639E-4,
+               SH_B                    => 1.9688E-4,
+               SH_C                    => 7.2671E-8,
+               SH_Reference_Resistance => 100_000.0 * ohm);
 
          when Honeywell_100K_135_104LAG_J01 =>
             return
-              (Kind                => Prunt.Thermistors.Steinhart_Hart_Kind,
-               Minimum_Temperature => Config.Minimum_Temperature,
-               Maximum_Temperature => Config.Maximum_Temperature,
-               SH_A                => 4.5695E-4,
-               SH_B                => 2.5163E-4,
-               SH_C                => 0.0);
+              (Kind                    => Prunt.Thermistors.Steinhart_Hart_Kind,
+               Minimum_Temperature     => Config.Minimum_Temperature,
+               Maximum_Temperature     => Config.Maximum_Temperature,
+               SH_A                    => 4.5695E-4,
+               SH_B                    => 2.5163E-4,
+               SH_C                    => 0.0,
+               SH_Reference_Resistance => 100_000.0 * ohm);
 
          when NTC_100K_MGB18_104F39050L32   =>
             return
-              (Kind                => Prunt.Thermistors.Steinhart_Hart_Kind,
-               Minimum_Temperature => Config.Minimum_Temperature,
-               Maximum_Temperature => Config.Maximum_Temperature,
-               SH_A                => 5.4598E-4,
-               SH_B                => 2.4390E-4,
-               SH_C                => 0.0);
+              (Kind                    => Prunt.Thermistors.Steinhart_Hart_Kind,
+               Minimum_Temperature     => Config.Minimum_Temperature,
+               Maximum_Temperature     => Config.Maximum_Temperature,
+               SH_A                    => 5.4598E-4,
+               SH_B                    => 2.4390E-4,
+               SH_C                    => 0.0,
+               SH_Reference_Resistance => 100_000.0 * ohm);
 
          when PT_1000_PT_385                =>
             return
@@ -163,12 +171,13 @@ package body Prunt.Default_Modules.Thermistors is
 
          when Custom_Steinhart_Hart         =>
             return
-              (Kind                => Prunt.Thermistors.Steinhart_Hart_Kind,
-               Minimum_Temperature => Config.Minimum_Temperature,
-               Maximum_Temperature => Config.Maximum_Temperature,
-               SH_A                => Config.Sensor_Model.Custom_Steinhart_Hart.A,
-               SH_B                => Config.Sensor_Model.Custom_Steinhart_Hart.B,
-               SH_C                => Config.Sensor_Model.Custom_Steinhart_Hart.C);
+              (Kind                    => Prunt.Thermistors.Steinhart_Hart_Kind,
+               Minimum_Temperature     => Config.Minimum_Temperature,
+               Maximum_Temperature     => Config.Maximum_Temperature,
+               SH_A                    => Config.Sensor_Model.Custom_Steinhart_Hart.A,
+               SH_B                    => Config.Sensor_Model.Custom_Steinhart_Hart.B,
+               SH_C                    => Config.Sensor_Model.Custom_Steinhart_Hart.C,
+               SH_Reference_Resistance => Config.Sensor_Model.Custom_Steinhart_Hart.Reference_Resistance);
 
          when Custom_Callendar_Van_Dusen    =>
             return
@@ -253,9 +262,9 @@ package body Prunt.Default_Modules.Thermistors is
                      then
                         Report_Config_Error
                           (My_Config_Paths.Root.Thermistors (T).Sensor_Model.Path,
-                           "The Steinhart-Hart model must be monotonic, between its turning points if B and C have "
-                           & "opposite signs, and produce resistance between 1.0E-100 and 1.0E100 ohm throughout the "
-                           & "configured temperature range.");
+                           "The Steinhart-Hart model must be monotonic and produce resistance between 1.0E-100 and "
+                           & "1.0E100 ohm throughout the configured temperature range, on the part of the curve that "
+                           & "holds the reference resistance if B and C have opposite signs.");
                      elsif Params.Kind = Prunt.Thermistors.Callendar_Van_Dusen_Kind
                        and then not Prunt.Thermistors.Callendar_Van_Dusen_Model_Is_Valid (Params)
                      then

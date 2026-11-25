@@ -464,7 +464,10 @@ private
            Interpolation_Time     => Interpolation_Time);
       package StallGuard_Calibration is new My_Default_Modules.StallGuard_Calibration (Homing_Module => Homing);
       package Input_Shapers is new
-        My_Default_Modules.Input_Shapers (Config_Saving_Module => Config_Saving, Kinematics_Module => Kinematics);
+        My_Default_Modules.Input_Shapers
+          (Config_Saving_Module => Config_Saving,
+           Kinematics_Module    => Kinematics,
+           Interpolation_Time   => Interpolation_Time);
       package Motion is new
         My_Default_Modules.Motion
           (Config_Saving_Module       => Config_Saving,

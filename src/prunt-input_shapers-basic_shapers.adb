@@ -26,34 +26,95 @@ package body Prunt.Input_Shapers.Basic_Shapers is
 
    package Dimensionless_Math is new Ada.Numerics.Generic_Elementary_Functions (Dimensionless);
 
-   function Create
-     (Parameters : Shaper_Parameters; Interpolation_Time : Time; Start_Position : Length) return Basic_Shaper
-   is
-      Impulses : constant Impulses_Array := Compute_Impulses (Parameters, Interpolation_Time);
+   function Minimum_Frequency (Parameters : Shaper_Parameters; Interpolation_Time : Time) return Frequency is
+      Damping_Ratio : Shaper_Damping_Ratio;
+      Last_Delay    : Dimensionless;
+      --  The delay of the last impulse which Compute_Impulses returns, in damped periods.
    begin
-      return
-        (Input_Offset         => Compute_Input_Offset (Impulses),
-         Extra_End_Time       => Impulses (Impulses'Last).Output_Delay + 1,
-         Impulse_Count        => Impulses'Length,
-         Buffer_Size          => Impulses (Impulses'Last).Output_Delay + 1,
-         Impulses             => Impulses,
-         Buffer               => [others => Start_Position],
-         Current_Buffer_Index => 0);
+      case Parameters.Kind is
+         when Zero_Vibration    =>
+            Damping_Ratio := Parameters.Zero_Vibration_Damping_Ratio;
+            Last_Delay := 0.5 * (Dimensionless (Parameters.Zero_Vibration_Deriviatives) + 1.0);
+
+         when Extra_Insensitive =>
+            Damping_Ratio := Parameters.Extra_Insensitive_Damping_Ratio;
+            Last_Delay := 0.5 * (Dimensionless (Parameters.Extra_Insensitive_Humps) + 1.0);
+
+         when others            =>
+            raise Constraint_Error with "Minimum frequency requested for a shaper without a frequency.";
+      end case;
+
+      return Last_Delay / ((1.0 - Damping_Ratio**2)**0.5 * Interpolation_Time * Dimensionless (Maximum_Delay));
+   end Minimum_Frequency;
+
+   function Is_Supported (Parameters : Shaper_Parameters; Interpolation_Time : Time) return Boolean is
+   begin
+      --  Written as comparisons that are True when supported so that a NaN frequency is not supported.
+      case Parameters.Kind is
+         when No_Shaper         =>
+            return True;
+
+         --  A damping ratio of 1.0 leaves no damped oscillation to delay the impulses by, so no buffer is long enough.
+         when Zero_Vibration    =>
+            return
+              Parameters.Zero_Vibration_Damping_Ratio < 1.0
+              and then Parameters.Zero_Vibration_Frequency >= Minimum_Frequency (Parameters, Interpolation_Time);
+
+         when Extra_Insensitive =>
+            return
+              Parameters.Extra_Insensitive_Damping_Ratio < 1.0
+              and then Parameters.Extra_Insensitive_Frequency >= Minimum_Frequency (Parameters, Interpolation_Time);
+
+         when others            =>
+            raise Constraint_Error with "Wrong Create function called for given shaper parameters.";
+      end case;
+   end Is_Supported;
+
+   function Create
+     (Parameters : Shaper_Parameters; Interpolation_Time : Time; Start_Position : Length) return Basic_Shaper is
+   begin
+      --  Checked before Compute_Impulses, whose conversions to Cycle_Count could overflow first.
+      if not Is_Supported (Parameters, Interpolation_Time) then
+         raise Constraint_Error
+           with "Shaper frequency is too low, or damping ratio too high, for its delay buffer to be allocated.";
+      end if;
+
+      declare
+         Impulses : constant Impulses_Array := Compute_Impulses (Parameters, Interpolation_Time);
+      begin
+         return
+           (Input_Offset         => Compute_Input_Offset (Impulses),
+            Extra_End_Time       => Impulses (Impulses'Last).Output_Delay + 1,
+            Impulse_Count        => Impulses'Length,
+            Buffer_Size          => Impulses (Impulses'Last).Output_Delay + 1,
+            Impulses             => Impulses,
+            Buffer               => [others => Start_Position],
+            Current_Buffer_Index => 0);
+      end;
    end Create;
 
    overriding
    function Do_Step (This : in out Basic_Shaper; Step : Length) return Length is
-      Result : Length := 0.0 * mm;
+      Result    : Length := 0.0 * mm;
+      All_Equal : Boolean := True;
    begin
       This.Current_Buffer_Index := (@ + 1) mod This.Buffer_Size;
       This.Buffer (This.Current_Buffer_Index) := Step;
 
       for I of This.Impulses loop
-         Result :=
-           Result + This.Buffer ((This.Current_Buffer_Index - I.Output_Delay) mod This.Buffer_Size) * I.Output_Ratio;
+         declare
+            Sample : constant Length :=
+              This.Buffer ((This.Current_Buffer_Index - I.Output_Delay) mod This.Buffer_Size);
+         begin
+            All_Equal := @ and then Sample = Step;
+            Result := Result + Sample * I.Output_Ratio;
+         end;
       end loop;
 
-      return Result;
+      --  The weights only sum to about 1, so the weighted sum of equal samples can round to a neighbour of the step.
+      --  Returning the step itself keeps a stationary axis exactly where it is, which the cold extrusion check relies
+      --  on for E. The steps between the impulses do not reach the output, so they need not be equal as well.
+      return (if All_Equal then Step else Result);
    end Do_Step;
 
    function Compute_Impulses (Parameters : Shaper_Parameters; Interpolation_Time : Time) return Impulses_Array is
@@ -162,7 +223,11 @@ package body Prunt.Input_Shapers.Basic_Shapers is
                   when 2 =>
                      declare
                         X          : constant Dimensionless := (V**2 * ((1.0 - V**2)**0.5 + 1.0))**(1.0 / 3.0);
-                        A1         : constant Dimensionless := (3.0 * X**2 + 2.0 * X + 3.0 * V**2) / (16.0 * X);
+                        --  X is 0 when V is 0, or so small that V**2 underflows. A1 then takes its limit as V goes
+                        --  to 0, 1/8, giving the ZV shaper with two derivatives, as the other EI shapers give the ZV
+                        --  shaper with as many derivatives as humps when V is 0.
+                        A1         : constant Dimensionless :=
+                          (if X = 0.0 then 0.125 else (3.0 * X**2 + 2.0 * X + 3.0 * V**2) / (16.0 * X));
                         A2         : constant Dimensionless := (0.5 - A1) * K;
                         A3         : constant Dimensionless := (0.5 - A1) * K**2;
                         A4         : constant Dimensionless := A1 * K**3;

@@ -68,6 +68,8 @@ with Prunt.Gcode_Queues.Test;
 with Prunt.Idle_Scheduling.Test;
 with Prunt.Generic_Lock.Test;
 with Prunt.Indefinite_Ordered_Maps_With_Insertion_Order_Test;
+with Prunt.Input_Shapers.Basic_Shapers.Test;
+with Prunt.Input_Shapers.Pressure_Advance_Shapers.Test;
 with Prunt.Integration_Config_Overlays.Test;
 with Prunt.JSON.Test;
 with Prunt.Machine_Control.Test;
@@ -286,6 +288,8 @@ procedure Tests is
    package Input_Shapers_Module is new
      Machine_Idle_Timeout_Test_Default_Modules.Input_Shapers
        (Config_Saving_Module => Machine_Idle_Timeout_Test_Config_Saving,
+        Kinematics_Module    => Excessive_Extrusion_Kinematics,
+        Interpolation_Time   => 0.000_05 * Prunt.s);
    package Input_Shapers_Test is new Input_Shapers_Module.Test;
    Power_Trace : VSS.Strings.Virtual_String;
 
@@ -619,6 +623,8 @@ begin
    Trendy_Test.Register (Prunt.Idle_Scheduling.Test.All_Tests);
    Trendy_Test.Register (Prunt.Print_Time_Estimates.Test.All_Tests);
    Trendy_Test.Register (Prunt.Indefinite_Ordered_Maps_With_Insertion_Order_Test.All_Tests);
+   Trendy_Test.Register (Prunt.Input_Shapers.Basic_Shapers.Test.All_Tests);
+   Trendy_Test.Register (Prunt.Input_Shapers.Pressure_Advance_Shapers.Test.All_Tests);
    Trendy_Test.Register (Prunt.Integration_Config_Overlays.Test.All_Tests);
    Trendy_Test.Register (Prunt.JSON.Test.All_Tests);
    Trendy_Test.Register (Prunt.Machine_Control.Test.All_Tests);

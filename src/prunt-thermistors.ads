@@ -41,7 +41,9 @@ package Prunt.Thermistors is
             null;
 
          when Steinhart_Hart_Kind =>
-            SH_A, SH_B, SH_C : Dimensionless;
+            SH_A, SH_B, SH_C        : Dimensionless;
+            SH_Reference_Resistance : Resistance;
+            --  A resistance on the part of the curve that the sensor follows. See Steinhart_Hart_Model_Is_Valid.
 
          when Callendar_Van_Dusen_Kind =>
             CVD_R0       : Resistance;
@@ -51,13 +53,16 @@ package Prunt.Thermistors is
 
    function Steinhart_Hart_Model_Is_Valid (Params : Thermistor_Parameters) return Boolean
    with Pre => Params.Kind = Steinhart_Hart_Kind;
-   --  Return whether an interval of supported resistances, on which the model is strictly monotonic, produces every
-   --  temperature in the configured interval. Temperature_To_Resistance gives resistances in that interval.
+   --  Return whether SH_Reference_Resistance is supported and the largest interval of supported resistances that holds
+   --  it and on which the model is strictly monotonic produces every temperature in the configured interval.
+   --  Temperature_To_Resistance gives resistances in that interval.
    --
    --  When B and C have opposite signs the model turns back at ln(R) = ±(-B / (3 * C)) ** 0.5, so a temperature may
-   --  have up to three resistances. The interval is then the one between the turning points, since there the B term
-   --  dominates as it does for a real thermistor. The intervals outside them run the other way, and are never used:
-   --  otherwise changing only the configured temperatures could reverse the curve.
+   --  have up to three resistances: one between the turning points and one on each side of them. The interval is then
+   --  the one of those three that holds the reference resistance, or the middle one if the reference is at a turning
+   --  point. Fits of real sensors land on the middle interval or on an outer one, so the coefficients alone cannot
+   --  choose it, and the configured temperatures must not: changing only them could otherwise move the curve to
+   --  another interval, which may run the other way.
 
    function Callendar_Van_Dusen_Model_Is_Valid (Params : Thermistor_Parameters) return Boolean
    with Pre => Params.Kind = Callendar_Van_Dusen_Kind;
@@ -101,7 +106,9 @@ private
      Pre =>
        Params.Kind = Steinhart_Hart_Kind
        and then Params.Minimum_Temperature > Absolute_Zero
-       and then Params.Maximum_Temperature > Params.Minimum_Temperature;
+       and then Params.Maximum_Temperature > Params.Minimum_Temperature
+       and then Params.SH_Reference_Resistance >= Minimum_Supported_Resistance
+       and then Params.SH_Reference_Resistance <= Maximum_Supported_Resistance;
    --  Return the interval described for Steinhart_Hart_Model_Is_Valid, with Exists set, or a result with Exists clear
    --  if there is none.
 

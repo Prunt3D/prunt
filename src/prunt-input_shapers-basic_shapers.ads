@@ -36,14 +36,37 @@ package Prunt.Input_Shapers.Basic_Shapers is
       Buffer_Size    : Cycle_Count)
    is new Shapers.Shaper with private;
 
+   Maximum_Delay : constant Cycle_Count := 2**20;
+   --  The longest impulse delay, in interpolation cycles, which Create accepts. Create allocates a delay buffer of
+   --  about this many samples, and Shapers.Create another of up to the same size to keep the axes in step, for every
+   --  axis of every block. A very low frequency would otherwise need more memory than any host has.
+
+   function Minimum_Frequency (Parameters : Shaper_Parameters; Interpolation_Time : Time) return Frequency
+   with
+     Pre =>
+       (case Parameters.Kind is
+          when Zero_Vibration => Parameters.Zero_Vibration_Damping_Ratio < 1.0,
+          when Extra_Insensitive => Parameters.Extra_Insensitive_Damping_Ratio < 1.0,
+          when others => False);
+   --  Return the lowest frequency which Create accepts with the other values of Parameters. A lower frequency would
+   --  delay the last impulse by more than Maximum_Delay cycles. With a damping ratio of 1.0 Create accepts no
+   --  frequency.
+
+   function Is_Supported (Parameters : Shaper_Parameters; Interpolation_Time : Time) return Boolean
+   with Pre => Parameters.Kind in No_Shaper | Zero_Vibration | Extra_Insensitive;
+   --  Return whether Create accepts Parameters, which it does unless their damping ratio is 1.0 or their frequency is
+   --  below Minimum_Frequency.
+
    function Create
      (Parameters : Shaper_Parameters; Interpolation_Time : Time; Start_Position : Length) return Basic_Shaper
    with Pre => Parameters.Kind in No_Shaper | Zero_Vibration | Extra_Insensitive;
-   --  Construct an impulse shaper initialized to Start_Position for the requested sampling interval.
+   --  Construct an impulse shaper initialized to Start_Position for the requested sampling interval. Raises
+   --  Constraint_Error if Parameters are not supported, so check Is_Supported before accepting them.
 
    overriding
    function Do_Step (This : in out Basic_Shaper; Step : Length) return Length;
-   --  Add Step to the delay buffer and return the weighted sum selected by This's impulse sequence.
+   --  Add Step to the delay buffer and return the weighted sum selected by This's impulse sequence, or exactly Step
+   --  when every step which the impulses reach is equal to it.
 
 private
 

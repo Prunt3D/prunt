@@ -18,6 +18,7 @@
 --------------------------------------------------
 
 with Ada.Exceptions;
+with Prunt.Input_Shapers.Basic_Shapers;
 with Prunt.JSON;
 
 with Prunt.Default_Modules.Input_Shapers.Config_Paths;
@@ -78,6 +79,28 @@ package body Prunt.Default_Modules.Input_Shapers is
                Pressure_Advance_Smooth_Levels          => Positive (Method.Pressure_Advance.Smoothing_Levels));
       end case;
    end Build_Shaper_Parameters;
+
+   function Frequency_Error (Method : User_Config_Input_Shaping_Method) return String;
+   --  Return why the frequency of Method is too low for its delay buffer to be allocated, or "" if it is not.
+
+   function Frequency_Error (Method : User_Config_Input_Shaping_Method) return String is
+      package Basic_Shapers renames Prunt.Input_Shapers.Basic_Shapers;
+
+      Parameters : constant Prunt.Input_Shapers.Shaper_Parameters := Build_Shaper_Parameters (Method);
+   begin
+      if Method.Kind not in ZV | EI or else Basic_Shapers.Is_Supported (Parameters, Interpolation_Time) then
+         return "";
+      end if;
+
+      return
+        "The shaper frequency must be at least "
+        & Number_Image (Basic_Shapers.Minimum_Frequency (Parameters, Interpolation_Time) / hertz, Round_Up => True)
+        & " Hz with this damping ratio and number of "
+        & (if Method.Kind = ZV then "derivatives" else "humps")
+        & ", as a lower frequency needs a delay buffer of more than"
+        & Basic_Shapers.Maximum_Delay'Image
+        & " samples.";
+   end Frequency_Error;
 
    function Axis_Config_Path (Axis : Axis_Name) return Config.Config_Data_Paths.Vector
    is (My_Config_Paths.Root.Input_Shaping (Axis).Path.Path);
@@ -318,6 +341,33 @@ package body Prunt.Default_Modules.Input_Shapers is
           (Version => 1, Module_Instance_Tag => Module_Instance'Tag, Top_Level_Items => Build_Schema);
    end Config_Schema;
 
+   procedure Report_Config_Errors
+     (Shaping_Config                : User_Config;
+      Pressure_Advance_Allowed_Axes : Pressure_Advance_Axis_Set;
+      Report_Config_Error           : access procedure (Path : Config.Config_Path; Message : Virtual_String)) is
+   begin
+      for Axis in Axis_Name loop
+         declare
+            Method  : User_Config_Input_Shaping_Method renames Shaping_Config.Input_Shaping (Axis);
+            Message : constant String := Frequency_Error (Method);
+         begin
+            if Method.Kind = Pressure_Advance and then not Pressure_Advance_Allowed_Axes (Axis) then
+               Report_Config_Error
+                 (My_Config_Paths.Root.Input_Shaping (Axis).Kind,
+                  "Pressure advance is not supported on an axis that shares a motor with another axis.");
+            end if;
+
+            if Message /= "" then
+               Report_Config_Error
+                 ((if Method.Kind = ZV
+                   then My_Config_Paths.Root.Input_Shaping (Axis).ZV.Shaper_Frequency
+                   else My_Config_Paths.Root.Input_Shaping (Axis).EI.Shaper_Frequency),
+                  +Message);
+            end if;
+         end;
+      end loop;
+   end Report_Config_Errors;
+
    overriding
    function Initialize
      (This                : Module;
@@ -342,15 +392,9 @@ package body Prunt.Default_Modules.Input_Shapers is
    begin
       for Axis in Axis_Name loop
          Pressure_Advance_Allowed_Axes (Axis) := Kinematics_Module_Instance.Axis_Is_Motor_Separable (Axis);
-
-         if Parsed_Config.Input_Shaping (Axis).Kind = Pressure_Advance
-           and then not Pressure_Advance_Allowed_Axes (Axis)
-         then
-            Report_Config_Error
-              (My_Config_Paths.Root.Input_Shaping (Axis).Kind,
-               "Pressure advance is not supported on an axis that shares a motor with another axis.");
-         end if;
       end loop;
+
+      Report_Config_Errors (Parsed_Config, Pressure_Advance_Allowed_Axes, Report_Config_Error);
 
       return Result : Module_Instance do
          Config_Saver.Register_For_Saving (Config_Data);
@@ -434,6 +478,13 @@ package body Prunt.Default_Modules.Input_Shapers is
                raise Gcode_Bad_Inputs_Error
                  with "Pressure advance is not supported on an axis that shares a motor with another axis.";
             end if;
+            declare
+               Message : constant String := Frequency_Error (Method);
+            begin
+               if Message /= "" then
+                  raise Gcode_Bad_Inputs_Error with Message;
+               end if;
+            end;
             Updated_Configs.Insert (Axis, Method);
             New_Shapers (Axis) := Build_Shaper_Parameters (Method);
             Updated := True;
