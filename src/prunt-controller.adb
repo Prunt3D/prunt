@@ -113,6 +113,9 @@ package body Prunt.Controller is
          return Active_Commands.Contains (Command_ID);
       end Is_Active;
 
+      function Any_Active return Boolean
+      is (not Active_Commands.Is_Empty);
+
       procedure Cancel_All (Command_IDs : out Gcode_Command_ID_Vectors.Vector) is
       begin
          Command_IDs.Clear;
@@ -486,12 +489,18 @@ package body Prunt.Controller is
       --  the live ones were built from and restored from the captured state, which plan on Estimate_Planner_Target.
       --  Consumer times every block that My_Estimating_Motion_Planner plans and records it by file line. Both tasks
       --  run at idle priority and nothing waits for their work, so starving them only delays the estimate, although
-      --  the G-code processor takes locks that they hold briefly, so under full load it may wait for one of them to
-      --  run again. One estimate runs at a time, and starting another cancels it.
+      --  the G-code processor and the step generator take locks that they hold briefly, so under full load those may
+      --  wait for one of them to run again. One estimate runs at a time, and starting another cancels it.
 
       procedure Start_For_File (File_Name : Virtual_String; Live_Instances : Module_Instance_Maps.Map);
-      --  Estimate File_Name before the G-code processor dispatches its first line. Must be called on the processor's
-      --  task, between lines, with the live module instances. Takes the queue's estimate reader. Does not wait.
+      --  Estimate File_Name before the G-code processor dispatches its first line, and track its progress. Must be
+      --  called on the processor's task, between lines, with the live module instances. Takes the queue's estimate
+      --  reader. Does not wait.
+
+      procedure Start_For_Idle_File (File_Name : Virtual_String; Live_Instances : Module_Instance_Maps.Map);
+      --  Estimate File_Name as if it started now, without running it. Must be called on the processor's task, between
+      --  lines, when Get_Next_Line has returned an Estimate_Item, with the live module instances. Takes the queue's
+      --  pending estimate reader. Does not wait.
 
       procedure Refresh_Module_Config;
       --  Take a snapshot of the stored configuration, which the live modules have just been initialized from, to
@@ -501,6 +510,10 @@ package body Prunt.Controller is
       --  Record that the G-code processor has finished dispatching Line of the file that started last, and whether no
       --  line of it follows. Must be called on the processor's task after each line of a file, including one that is
       --  rejected.
+
+      procedure Note_Block_End (File_Name : Virtual_String; Line : File_Line_Count; After_Command : Command_Index);
+      --  Record that the step generator has reached the block end of a file line, which starts once the hardware has
+      --  executed After_Command. Must be called before the block end's handlers run.
 
       procedure Stop;
       --  Cancel the estimate in progress, if any, and stop tracking its file's progress. Does not wait.
@@ -523,6 +536,10 @@ package body Prunt.Controller is
 
       function Status return Print_Time_Estimate;
       --  Return the latest estimate and its file's progress.
+
+      procedure Running_File (File_Name : out Virtual_String; Line : out File_Line_Count; Running : out Boolean);
+      --  Return the file that started last and the line whose motion or block end the machine has most recently
+      --  reached, while the hardware has not executed all of its motion.
 
    end Estimates;
 
@@ -1424,7 +1441,10 @@ package body Prunt.Controller is
          Primary_Planner_State.Reset;
          Pause_Planner_State.Reset;
          Pause_Default_State.Reset;
-         Last_Command_Executed.Reset (Startup_Position, Reset_Command_Index => True);
+         Last_Command_Executed.Reset
+           (Startup_Position,
+            Reset_Command_Index => True,
+            Corner              => My_Step_Generator.Get_Last_Executed_Primary_Corner_ID);
          Idle_Notification_State.Reset;
          My_Gcode_Queue.Cancel_All;
          Gcode_Command_Lifecycle.Reset;
@@ -1469,7 +1489,10 @@ package body Prunt.Controller is
          Pause_Planner_State.Set_Last_Position (Startup_Position);
          Pause_Default_State.Set_Last_Kinematic_Parameters (Startup_Parameters);
          Pause_Default_State.Set_Last_Position (Startup_Position);
-         Last_Command_Executed.Reset (Startup_Position, Reset_Command_Index => True);
+         Last_Command_Executed.Reset
+           (Startup_Position,
+            Reset_Command_Index => True,
+            Corner              => My_Step_Generator.Get_Last_Executed_Primary_Corner_ID);
          Reset_Position ([others => 0.0]);
       end Setup_Runtime_Pipeline;
 
@@ -1671,6 +1694,14 @@ package body Prunt.Controller is
                return;
             end if;
 
+            if Queue_Source.Kind = Gcode_Queues.Estimate_Item then
+               --  Every line queued before it has been dispatched, so the modules hold the state that a file started
+               --  now would see.
+               Estimates.Start_For_Idle_File (Queue_Source.File_Name, Active_Module_Instances);
+               Stopped := False;
+               return;
+            end if;
+
             Active_Planner :=
               (Startup_Mode => False,
                Target       => Primary_Planner_Target,
@@ -1678,13 +1709,14 @@ package body Prunt.Controller is
                  (case Queue_Source.Kind is
                     when Gcode_Queues.Command_Item =>
                       (Kind => Interactive_Source, Command_ID => Queue_Source.Command_ID),
-                    when Gcode_Queues.File_Item    =>
+                    when Gcode_Queues.File_Item | Gcode_Queues.Estimate_Item =>
                       (Kind        => File_Source,
                        File_Name   => Queue_Source.File_Name,
                        Line_Number => Queue_Source.Line_Number)));
 
-            if Queue_Source.Kind = Gcode_Queues.File_Item and then Queue_Source.Line_Number = 1 then
-               --  No line of the file has been dispatched yet, so the modules hold the state its first line sees.
+            if Queue_Source.Kind = Gcode_Queues.File_Item and then Queue_Source.Line_Number <= 1 then
+               --  No line of the file has been dispatched yet, so the modules hold the state its first line sees. A
+               --  file with no lines comes as line 0 and is tracked too, so that it is shown to finish.
                Estimates.Start_For_File (Queue_Source.File_Name, Active_Module_Instances);
             end if;
 
@@ -2482,6 +2514,33 @@ package body Prunt.Controller is
       end;
    end Submit_Gcode_Command;
 
+   procedure Submit_Print_Time_Estimate (Path : Virtual_String; Succeeded : out Boolean) is
+      Running_Name : Virtual_String;
+      Running_Line : File_Line_Count;
+      Running      : Boolean;
+   begin
+      Succeeded := False;
+      Estimates.Running_File (Running_Name, Running_Line, Running);
+      --  The queue only refuses a command until it is dispatched, while its commands may run for long after that.
+      if Shutdown_In_Progress or else Running or else Gcode_Command_Lifecycle.Any_Active then
+         return;
+      end if;
+      select
+         Gcode_Cancellation_Barrier.Start_Submission;
+      else
+         return;
+      end select;
+
+      begin
+         My_Gcode_Queue.Try_Set_Estimate (Path, Succeeded);
+         Gcode_Cancellation_Barrier.Finish_Submission;
+      exception
+         when others =>
+            Gcode_Cancellation_Barrier.Finish_Submission;
+            raise;
+      end;
+   end Submit_Print_Time_Estimate;
+
    procedure Submit_Gcode_File (Path : Virtual_String; Succeeded : out Boolean) is
    begin
       if Shutdown_In_Progress then
@@ -2591,7 +2650,10 @@ package body Prunt.Controller is
 
          --  The step generator keeps its command indices, so keep the executed index too. A position reset after
          --  this, with no move following it, is recorded against the last queued command, which has already run.
-         Last_Command_Executed.Reset (Current_Position, Reset_Command_Index => False);
+         Last_Command_Executed.Reset
+           (Current_Position,
+            Reset_Command_Index => False,
+            Corner              => My_Step_Generator.Get_Last_Executed_Primary_Corner_ID);
          Idle_Notification_State.Abandon_Activities (Last_Command_Index);
 
          --  The planners and the step generator restart where the machine stopped, so the next move, or a pause
@@ -2778,7 +2840,8 @@ package body Prunt.Controller is
       --  TODO: Vel_Ratio is for the laser module so we can modulate the output power based of the actual speed over
       --  the target speed.
    begin
-      Last_Command_Executed.Record_Queued_Position (Index, Pos);
+      Last_Command_Executed.Record_Queued_Position
+        (Index, Pos, Corner => My_Step_Generator.Get_Last_Executed_Primary_Corner_ID);
       Enqueue_Command ((Index => Index, Pos => Motor_Pos, Safe_Stop_After => Safe_Stop_After));
    end Enqueue_Command_Internal;
 
@@ -2813,7 +2876,8 @@ package body Prunt.Controller is
       --  Once that command has executed, the machine is where the next block starts, even if no move follows, so a
       --  cancellation restarts there. Record it before the handlers below, which may wait for idle and then report
       --  the position.
-      Last_Command_Executed.Record_Queued_Position (Last_Command_Index, Next_Block_Pos);
+      Last_Command_Executed.Record_Queued_Position
+        (Last_Command_Index, Next_Block_Pos, Corner => My_Step_Generator.Get_Last_Executed_Primary_Corner_ID);
 
       if not Resetting_Data.Is_Empty then
          if Resetting_Data.Element in Gcode_Block_End_Data then
@@ -2826,6 +2890,9 @@ package body Prunt.Controller is
                   if Changed then
                      Publish_Gcode_Command_Update (Data.Source.Command_ID, Running);
                   end if;
+               elsif Data.Source.Kind = File_Source then
+                  --  Show the line while its handlers run, such as a heater wait.
+                  Estimates.Note_Block_End (Data.Source.File_Name, Data.Source.Line_Number, Last_Command_Index);
                end if;
 
                if not Data.Nested_Data.Is_Empty then
@@ -2935,12 +3002,13 @@ package body Prunt.Controller is
          end return;
       end Read_Position;
 
-      procedure Reset (Pos : Position; Reset_Command_Index : Boolean) is
+      procedure Reset (Pos : Position; Reset_Command_Index : Boolean; Corner : Planner_Corner_ID) is
       begin
          if Executed_Command_Position_Ring_Capacity < 2 then
             raise Constraint_Error with "Executed_Command_Position_Ring_Capacity must be at least 2.";
          end if;
 
+         Read_Slot_Moves := @ + 1;
          Pending_Position_Write_Slot := Pending_Position_Ring_Index'First;
          Pending_Position_Read_Slot := Pending_Position_Ring_Index'First;
 
@@ -2948,9 +3016,10 @@ package body Prunt.Controller is
             Last_Command_Executed_Index := 0;
          end if;
          Write_Position (Current_Position_Data, Pos);
+         Current_Corner_Data := Atomic_Corner_ID (Corner);
       end Reset;
 
-      procedure Record_Queued_Position (Index : Command_Index; Pos : Position) is
+      procedure Record_Queued_Position (Index : Command_Index; Pos : Position; Corner : Planner_Corner_ID) is
          Write_Slot      : constant Pending_Position_Ring_Index := Pending_Position_Write_Slot;
          Next_Write_Slot : constant Pending_Position_Ring_Index := Next_Slot (Write_Slot);
          Slot            : Pending_Position_Slot renames Pending_Positions (Write_Slot);
@@ -2963,6 +3032,8 @@ package body Prunt.Controller is
                --  last looked. Report changes nothing until a later command executes, which cannot happen before this
                --  one is queued, so apply them here or the ring would never drain.
                Current_Position_Data := Pending_Positions (Previous_Slot (Write_Slot)).Pos;
+               Current_Corner_Data := Pending_Positions (Previous_Slot (Write_Slot)).Corner;
+               Read_Slot_Moves := @ + 1;
                Pending_Position_Read_Slot := Write_Slot;
             else
                --  We can delay here since the implementation should have a very full queue at this point.
@@ -2972,6 +3043,7 @@ package body Prunt.Controller is
 
          Slot.Index := Atomic_Command_Index (Index);
          Write_Position (Slot.Pos, Pos);
+         Slot.Corner := Atomic_Corner_ID (Corner);
          Pending_Position_Write_Slot := Next_Write_Slot;
       end Record_Queued_Position;
 
@@ -3014,6 +3086,8 @@ package body Prunt.Controller is
 
                if Search_Read_Slot /= Initial_Read_Slot then
                   Current_Position_Data := Pending_Positions (Previous_Slot (Search_Read_Slot)).Pos;
+                  Current_Corner_Data := Pending_Positions (Previous_Slot (Search_Read_Slot)).Corner;
+                  Read_Slot_Moves := @ + 1;
                end if;
 
                Pending_Position_Read_Slot := Search_Read_Slot;
@@ -3039,7 +3113,29 @@ package body Prunt.Controller is
              <= Command_Index (Last_Command_Executed_Index);
       end Is_Idle;
 
+      function Get_Current_Corner return Planner_Corner_ID is
+         Moves      : constant Read_Slot_Move_Count := Read_Slot_Moves;
+         Read_Slot  : constant Pending_Position_Ring_Index := Pending_Position_Read_Slot;
+         Executed   : constant Command_Index := Command_Index (Last_Command_Executed_Index);
+         Write_Slot : constant Pending_Position_Ring_Index := Pending_Position_Write_Slot;
+         Slot       : Pending_Position_Ring_Index := Read_Slot;
+         Result     : Planner_Corner_ID := Planner_Corner_ID (Current_Corner_Data);
+      begin
+         --  As in Get_Current_Position, entries recorded after Report last looked may already have executed.
+         while Slot /= Write_Slot and then Command_Index (Pending_Positions (Slot).Index) <= Executed loop
+            Result := Planner_Corner_ID (Pending_Positions (Slot).Corner);
+            Slot := Next_Slot (Slot);
+         end loop;
+
+         if Read_Slot_Moves /= Moves then
+            return Planner_Corner_ID (Current_Corner_Data);
+         end if;
+
+         return Result;
+      end Get_Current_Corner;
+
       function Get_Current_Position return Position is
+         Moves      : constant Read_Slot_Move_Count := Read_Slot_Moves;
          Read_Slot  : constant Pending_Position_Ring_Index := Pending_Position_Read_Slot;
          Executed   : constant Command_Index := Command_Index (Last_Command_Executed_Index);
          Write_Slot : constant Pending_Position_Ring_Index := Pending_Position_Write_Slot;
@@ -3049,13 +3145,13 @@ package body Prunt.Controller is
          --  Report ignores an index it has already reported, but a block end records where the next block starts
          --  against its last command, which may already have executed. That happens after a position reset with no
          --  move following it, so apply such entries here. An entry can only be overwritten after Read_Slot has moved
-         --  past it, so the entries read here are intact if Read_Slot has not moved.
+         --  past it, so the entries read here are intact if Read_Slot has not moved, as Read_Slot_Moves tells.
          while Slot /= Write_Slot and then Command_Index (Pending_Positions (Slot).Index) <= Executed loop
             Result := Read_Position (Pending_Positions (Slot).Pos);
             Slot := Next_Slot (Slot);
          end loop;
 
-         if Pending_Position_Read_Slot /= Read_Slot then
+         if Read_Slot_Moves /= Moves then
             --  Report has applied entries since this started, so the committed position is the latest.
             return Read_Position (Current_Position_Data);
          end if;
@@ -3116,13 +3212,21 @@ package body Prunt.Controller is
    end Get_Current_Position;
 
    function Get_Current_File_Name return Virtual_String is
+      Name    : Virtual_String;
+      Line    : File_Line_Count;
+      Running : Boolean;
    begin
-      return My_Gcode_Queue.Get_Current_File;
+      Estimates.Running_File (Name, Line, Running);
+      return (if Running then Name else My_Gcode_Queue.Get_Current_File);
    end Get_Current_File_Name;
 
    function Get_Current_File_Line return File_Line_Count is
+      Name    : Virtual_String;
+      Line    : File_Line_Count;
+      Running : Boolean;
    begin
-      return My_Gcode_Queue.Get_Current_Line_Number;
+      Estimates.Running_File (Name, Line, Running);
+      return (if Running then Line else 0);
    end Get_Current_File_Line;
 
    function Stepgen_Paused return Boolean is

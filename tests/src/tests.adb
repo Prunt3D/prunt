@@ -262,12 +262,20 @@ procedure Tests is
    is (VSS.Strings.Empty_Virtual_String);
    function Status_Reporter_Line return Prunt.File_Line_Count
    is (0);
+   function Status_Reporter_Print_Time_Estimate return Prunt.Print_Time_Estimates.Print_Time_Estimate
+   is ((others => <>));
    function Status_Reporter_Paused return Boolean
    is (False);
    function Status_Reporter_Axis_Is_Homed (Axis : Prunt.Axis_Name) return Boolean
    is (True);
    package Internal_Status_Reporter_Module is new
      Machine_Idle_Timeout_Test_Default_Modules.Internal_Status_Reporter
+       (Get_Position            => Status_Reporter_Position,
+        Get_File_Name           => Status_Reporter_File_Name,
+        Get_Line                => Status_Reporter_Line,
+        Get_Print_Time_Estimate => Status_Reporter_Print_Time_Estimate,
+        Stepgen_Paused          => Status_Reporter_Paused,
+        Axis_Is_Homed           => Status_Reporter_Axis_Is_Homed);
    package Internal_Status_Reporter_Test is new Internal_Status_Reporter_Module.Test;
    package Dispatch_Helpers is new Prunt.Controller_Helpers (Machine_Idle_Timeout_Test_Controller_Types);
 

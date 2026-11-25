@@ -75,6 +75,24 @@ export async function runFile(filename: string) {
     if (!res.ok) throw new Error("Failed to run file");
 }
 
+// Estimate the print time of an uploaded file as if it started now. The result appears in the "Print estimate" status
+// group. Fails with EstimateBusyError while G-code is queued or running.
+export async function estimateFile(filename: string) {
+    const res = await fetch(`${API_BASE}/estimate-file`, {
+        method: "POST",
+        body: filename
+    });
+    if (res.status === 409) throw new EstimateBusyError();
+    if (!res.ok) throw new Error("Failed to estimate file");
+}
+
+export class EstimateBusyError extends Error {
+    constructor() {
+        super("Can not estimate a file while G-code is queued or running");
+        this.name = "EstimateBusyError";
+    }
+}
+
 export type GcodeCommandSubmission = {
     ID: string;
 };

@@ -1052,7 +1052,9 @@ package body Prunt.Integration_Test_Harness is
         Get_Board_Specific_Documentation        => Get_Board_Specific_Documentation,
         Executed_Command_Position_Ring_Capacity => 65_536,
         Print_Time_Estimate_Settings            =>
-          (Memory => 20 * Prunt.Print_Time_Estimates.Bytes_Per_Knot, Refine_Error => 0.001 * s, Refine_Interval => 0.2));
+          (Memory          => 20 * Prunt.Print_Time_Estimates.Bytes_Per_Knot,
+           Refine_Error    => 0.001 * s,
+           Refine_Interval => 0.2));
    --  The print-time estimate keeps 20 points, so that a file of a few hundred lines merges lines and is estimated
    --  again while it runs.
 
@@ -1061,9 +1063,61 @@ package body Prunt.Integration_Test_Harness is
       Controller_Instance.Report_Last_Command_Executed (Index);
    end Report_Command_Executed;
 
+   procedure Write_Gcode_File (Action : JSON_Value; Path : Virtual_String);
+   --  Write Action's "commands", then its "repeated_commands" "repeat_count" times, to Path, if it has commands.
+
+   procedure Write_Gcode_File (Action : JSON_Value; Path : Virtual_String) is
+   begin
+      if Action.Has_Field ("commands") then
+         declare
+            File : Prunt.Mockable.Text_IO.File_Type;
+         begin
+            Prunt.Mockable.Text_IO.Create
+              (File, Prunt.Mockable.Text_IO.Out_File, VSS.Strings.Conversions.To_UTF_8_String (Path));
+            for Command of Action.Get_Array ("commands") loop
+               declare
+                  Line : constant String :=
+                    VSS.Strings.Conversions.To_UTF_8_String (Virtual_String'(Command.Get));
+               begin
+                  Log_Event ("gcode", "write_gcode_file_line", Value => Line);
+                  Prunt.Mockable.Text_IO.Put_Line (File, Line);
+               end;
+            end loop;
+
+            --  Optional "repeated_commands" are appended "repeat_count" times after "commands", for files long
+            --  enough to fill the planner's queues. They are logged once rather than per written line.
+            if Action.Has_Field ("repeated_commands") then
+               declare
+                  Repeat_Count : constant Natural := Natural'(Action.Get ("repeat_count").Get);
+               begin
+                  for Command of Action.Get_Array ("repeated_commands") loop
+                     Log_Event
+                       ("gcode",
+                        "write_repeated_gcode_file_line",
+                        Target => Ada.Strings.Fixed.Trim (Repeat_Count'Image, Ada.Strings.Both),
+                        Value  => VSS.Strings.Conversions.To_UTF_8_String (Virtual_String'(Command.Get)));
+                  end loop;
+
+                  for Repeat in 1 .. Repeat_Count loop
+                     for Command of Action.Get_Array ("repeated_commands") loop
+                        Prunt.Mockable.Text_IO.Put_Line
+                          (File, VSS.Strings.Conversions.To_UTF_8_String (Virtual_String'(Command.Get)));
+                     end loop;
+                  end loop;
+               end;
+            end if;
+            Prunt.Mockable.Text_IO.Close (File);
+         end;
+      end if;
+   end Write_Gcode_File;
+
    Samples_At_File_Submit : Natural := 0;
    --  The trace length when the last G-code file was submitted, from which the "estimate" expectation measures the
    --  file's executed time.
+
+   Manual_Estimate_Recorded : Boolean := False;
+   Manual_Estimate_Time     : Time := 0.0 * s;
+   --  The estimated time that the last accepted "estimate_gcode_file" action recorded.
 
    Progress_Recorded  : Boolean := False;
    Progress_Samples   : Natural := 0;
@@ -1236,47 +1290,7 @@ package body Prunt.Integration_Test_Harness is
                Path := Action.Get ("path").Get;
             end if;
 
-            if Action.Has_Field ("commands") then
-               declare
-                  File : Prunt.Mockable.Text_IO.File_Type;
-               begin
-                  Prunt.Mockable.Text_IO.Create
-                    (File, Prunt.Mockable.Text_IO.Out_File, VSS.Strings.Conversions.To_UTF_8_String (Path));
-                  for Command of Action.Get_Array ("commands") loop
-                     declare
-                        Line : constant String :=
-                          VSS.Strings.Conversions.To_UTF_8_String (Virtual_String'(Command.Get));
-                     begin
-                        Log_Event ("gcode", "write_gcode_file_line", Value => Line);
-                        Prunt.Mockable.Text_IO.Put_Line (File, Line);
-                     end;
-                  end loop;
-
-                  --  Optional "repeated_commands" are appended "repeat_count" times after "commands", for files long
-                  --  enough to fill the planner's queues. They are logged once rather than per written line.
-                  if Action.Has_Field ("repeated_commands") then
-                     declare
-                        Repeat_Count : constant Natural := Natural'(Action.Get ("repeat_count").Get);
-                     begin
-                        for Command of Action.Get_Array ("repeated_commands") loop
-                           Log_Event
-                             ("gcode",
-                              "write_repeated_gcode_file_line",
-                              Target => Ada.Strings.Fixed.Trim (Repeat_Count'Image, Ada.Strings.Both),
-                              Value  => VSS.Strings.Conversions.To_UTF_8_String (Virtual_String'(Command.Get)));
-                        end loop;
-
-                        for Repeat in 1 .. Repeat_Count loop
-                           for Command of Action.Get_Array ("repeated_commands") loop
-                              Prunt.Mockable.Text_IO.Put_Line
-                                (File, VSS.Strings.Conversions.To_UTF_8_String (Virtual_String'(Command.Get)));
-                           end loop;
-                        end loop;
-                     end;
-                  end if;
-                  Prunt.Mockable.Text_IO.Close (File);
-               end;
-            end if;
+            Write_Gcode_File (Action, Path);
 
             Log_Event ("gcode", "submit_gcode_file", Value => VSS.Strings.Conversions.To_UTF_8_String (Path));
             Samples_At_File_Submit := Machine.Sample_Count;
@@ -1291,6 +1305,49 @@ package body Prunt.Integration_Test_Harness is
                end loop;
             end;
             Assert (Success, "Controller rejected G-code file: " & VSS.Strings.Conversions.To_UTF_8_String (Path));
+         end;
+      elsif Kind = "estimate_gcode_file" then
+         --  Write "commands" to a new file, or use "path", and ask the controller to estimate it without running it.
+         --  With "expect_rejected", check that it refuses, as it does while G-code is queued or running. Otherwise
+         --  wait, without advancing the simulated machine, for the estimate and record its time for the "estimate"
+         --  expectation's "manual_time_matches_samples_within". A later "submit_gcode_file" can run the same file by
+         --  its "path".
+         declare
+            use all type Prunt.Print_Time_Estimates.Estimate_Phase;
+
+            Path     : Virtual_String := Prunt.Next_Test_Filename;
+            Success  : Boolean;
+            Deadline : constant Ada.Calendar.Time := Ada.Calendar."+" (Ada.Calendar.Clock, Duration (60.0));
+            Estimate : Controller_Instance.Print_Time_Estimate;
+         begin
+            if Action.Has_Field ("path") then
+               Path := Action.Get ("path").Get;
+            end if;
+            Write_Gcode_File (Action, Path);
+            Log_Event ("estimate", "estimate_gcode_file", Value => VSS.Strings.Conversions.To_UTF_8_String (Path));
+            Controller_Instance.Submit_Print_Time_Estimate (Path, Success);
+
+            if Action.Has_Field ("expect_rejected") and then Boolean'(Action.Get ("expect_rejected").Get) then
+               Assert (not Success, "The controller accepted an estimate while G-code was queued or running.");
+            else
+               Assert (Success, "The controller refused to estimate an idle file.");
+               loop
+                  Estimate := Controller_Instance.Get_Print_Time_Estimate;
+                  exit when Estimate.File_Name = Path and then Estimate.Phase in Estimated | Estimate_Cancelled;
+                  Assert (Ada.Calendar.Clock < Deadline, "Timed out waiting for the manual estimate.");
+                  delay 0.02;
+               end loop;
+               Assert
+                 (Estimate.Phase = Estimated,
+                  "The manual estimate was cancelled: "
+                  & VSS.Strings.Conversions.To_UTF_8_String (Controller_Instance.Print_Time_Estimate_Summary));
+               Manual_Estimate_Recorded := True;
+               Manual_Estimate_Time := Estimate.Known_Time;
+               Log_Event
+                 ("estimate",
+                  "manual",
+                  Value => VSS.Strings.Conversions.To_UTF_8_String (Controller_Instance.Print_Time_Estimate_Summary));
+            end if;
          end;
       elsif Kind = "real_time_delay" then
          --  Let controller tasks run without advancing the simulated machine. The step generator stops once the
@@ -1419,13 +1476,13 @@ package body Prunt.Integration_Test_Harness is
             end if;
          end;
       elsif Kind = "record_estimate_progress" then
-         --  Without advancing the simulated machine, wait until the running file's estimate is complete and has made at
-         --  least "min_passes" passes (default 1), then record the time it gives as left for the "estimate"
+         --  Without advancing the simulated machine, wait until the running file's estimate is complete and has made
+         --  at least "min_passes" passes (default 1), then record the time it gives as left for the "estimate"
          --  expectation's "progress_matches_samples_within_s". The hardware queue fills, so the step generator stops
          --  within a queue's length of the trace.
          declare
-            use type Controller_Instance.Print_Time_Estimate_Phase;
-            use type Controller_Instance.Print_Progress;
+            use all type Prunt.Print_Time_Estimates.Estimate_Phase;
+            use all type Prunt.Print_Time_Estimates.Print_Progress;
 
             Min_Passes : Natural := 1;
             Timeout    : Long_Float := 60.0;
@@ -1442,9 +1499,9 @@ package body Prunt.Integration_Test_Harness is
             loop
                Estimate := Controller_Instance.Get_Print_Time_Estimate;
                exit when
-                 Estimate.Phase = Controller_Instance.Estimated
+                 Estimate.Phase = Estimated
                  and then Estimate.Passes >= Min_Passes
-                 and then Estimate.Progress = Controller_Instance.Running;
+                 and then Estimate.Progress = Running;
                Assert
                  (Ada.Calendar.Clock < Deadline,
                   "Timed out waiting for the running file's estimate: "
@@ -1490,12 +1547,15 @@ package body Prunt.Integration_Test_Harness is
       if Expect.Has_Field ("estimate") then
          --  Fields: "timeout_s" (real time to wait for the estimate, default 120), "time_matches_samples_within" (the
          --  largest allowed difference between the estimated time and the time the file's commands took since it was
-         --  submitted, as a fraction of the latter), "unknown_waits", "problem_line", "progress_matches_samples_within_s"
-         --  (the largest allowed difference, beyond the estimate's own error bound, between the time left that
-         --  "record_estimate_progress" recorded and the time the trace grew by after it), and "finished" (whether the
-         --  file's progress must show that all of it has been sent to the hardware).
+         --  submitted, as a fraction of the latter), "unknown_waits", "problem_line",
+         --  "progress_matches_samples_within_s" (the largest allowed difference, beyond the estimate's own error
+         --  bound, between the time left that "record_estimate_progress" recorded and the time the trace grew by after
+         --  it), "manual_time_matches_samples_within" (as "time_matches_samples_within", for the time that
+         --  "estimate_gcode_file" recorded) and "finished" (whether the file's progress must show that the hardware
+         --  has executed all of it).
          declare
-            use type Controller_Instance.Print_Time_Estimate_Phase;
+            use all type Prunt.Print_Time_Estimates.Estimate_Phase;
+            use all type Prunt.Print_Time_Estimates.Print_Progress;
 
             Estimate_Expect : constant JSON_Value := Expect.Get ("estimate");
             Timeout         : Long_Float := 120.0;
@@ -1508,12 +1568,12 @@ package body Prunt.Integration_Test_Harness is
             Deadline := Ada.Calendar."+" (Ada.Calendar.Clock, Duration (Timeout));
             loop
                Estimate := Controller_Instance.Get_Print_Time_Estimate;
-               exit when Estimate.Phase in Controller_Instance.Estimated | Controller_Instance.Estimate_Cancelled;
+               exit when Estimate.Phase in Estimated | Estimate_Cancelled;
                Assert (Ada.Calendar.Clock < Deadline, "Timed out waiting for the print-time estimate.");
                delay 0.05;
             end loop;
             Assert
-              (Estimate.Phase = Controller_Instance.Estimated,
+              (Estimate.Phase = Estimated,
                "The print-time estimate was cancelled: "
                & VSS.Strings.Conversions.To_UTF_8_String (Controller_Instance.Print_Time_Estimate_Summary));
 
@@ -1527,6 +1587,24 @@ package body Prunt.Integration_Test_Harness is
                   Assert
                     (abs (Estimated - Executed) <= Fraction * Executed,
                      "The print-time estimate was"
+                     & Estimated'Image
+                     & " s, but the file's commands took"
+                     & Executed'Image
+                     & " s.");
+               end;
+            end if;
+
+            if Estimate_Expect.Has_Field ("manual_time_matches_samples_within") then
+               Assert (Manual_Estimate_Recorded, "No estimate_gcode_file action recorded a manual estimate.");
+               declare
+                  Fraction  : constant Long_Float := Estimate_Expect.Get ("manual_time_matches_samples_within").Get;
+                  Executed  : constant Long_Float :=
+                    Long_Float (Machine.Sample_Count - Samples_At_File_Submit) * Sample_Period_S;
+                  Estimated : constant Long_Float := Long_Float (Manual_Estimate_Time / s);
+               begin
+                  Assert
+                    (abs (Estimated - Executed) <= Fraction * Executed,
+                     "The manual estimate was"
                      & Estimated'Image
                      & " s, but the file's commands took"
                      & Executed'Image
@@ -1566,13 +1644,9 @@ package body Prunt.Integration_Test_Harness is
             end if;
 
             if Estimate_Expect.Has_Field ("finished") then
-               declare
-                  use type Controller_Instance.Print_Progress;
-               begin
-                  Assert
-                    ((Estimate.Progress = Controller_Instance.Finished) = Boolean'(Estimate_Expect.Get ("finished").Get),
-                     "The estimated file's progress was " & Estimate.Progress'Image & ".");
-               end;
+               Assert
+                 ((Estimate.Progress = Finished) = Boolean'(Estimate_Expect.Get ("finished").Get),
+                  "The estimated file's progress was " & Estimate.Progress'Image & ".");
             end if;
          end;
       end if;

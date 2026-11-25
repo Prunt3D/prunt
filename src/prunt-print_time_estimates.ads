@@ -42,6 +42,59 @@ package Prunt.Print_Time_Estimates is
    --
    --  This is a plain data structure; callers that share it between tasks must lock it.
 
+   type Estimate_Phase is (No_Estimate, Estimating, Estimated, Estimate_Cancelled);
+
+   type Print_Progress is (Not_Running, Running, Finished);
+   --  Whether an estimated file is running on the machine. Running lasts until the hardware has executed the motion
+   --  of its last line, or until it is cancelled, which makes it Not_Running.
+
+   type Print_Time_Estimate is record
+      Phase         : Estimate_Phase := No_Estimate;
+      File_Name     : Virtual_String;
+      Fraction_Read : Dimensionless := 0.0;
+      --  How much of the file the first pass has read, from 0 to 1.
+      Known_Time    : Time := 0.0 * s;
+      --  Estimated time of the file's motion and of the waits whose length is known: the whole file once Estimated,
+      --  and the lines estimated so far while Estimating.
+      Error_Bound   : Time := 0.0 * s;
+      --  While the file runs, how far the estimate that Remaining_Time counts down from can be from what the planner
+      --  computed, because lines were merged to bound memory. Known_Time is exact.
+      Unknown_Waits : Long_Long_Integer := 0;
+      --  Stops whose length can not be known in advance, such as waiting for a heater or homing.
+      Waits         : Virtual_String;
+      --  The reasons for the unknown waits and how many each has, such as "Waiting for heater HOTEND ×2, Homing ×1".
+      Problem_Line  : File_Line_Count := 0;
+      --  The line at which the file would be rejected or stop the machine, or 0 if it would run to its end.
+      Problem       : Virtual_String;
+      --  Why the file would stop at Problem_Line.
+
+      Progress                : Print_Progress := Not_Running;
+      Current_Line            : File_Line_Count := 0;
+      --  While the file runs, the line whose motion or block end, such as a heater wait, the machine has most recently
+      --  reached.
+      Executed_Line           : File_Line_Count := 0;
+      --  While the file runs, the last line that has run as far as the motion the hardware has executed shows.
+      Remaining_Time          : Time := 0.0 * s;
+      --  While the file runs, the estimated time left of its motion and known waits. It counts down between the
+      --  positions that the machine reports and holds while the machine waits, and changes in the estimate are eased
+      --  in over a few seconds, so a finish time computed from it does not jump. It covers the lines estimated so far
+      --  while Estimating.
+      Unsmoothed_Remaining    : Time := 0.0 * s;
+      --  While the file runs, the estimated time left from the last position that the machine reported, without
+      --  counting down from it or easing in changes.
+      Remaining_Unknown_Waits : Long_Long_Integer := 0;
+      --  While the file runs, the stops of unknown length still ahead.
+      Remaining_Waits         : Virtual_String;
+      --  While the file runs, the reasons for the stops of unknown length still ahead and how many each has, as in
+      --  Waits. Waits of different reasons that were merged to bound memory are counted under Other_Reasons_Text.
+      Passes                  : Natural := 0;
+      --  How many times the whole file has been estimated. Passes after the first refine the lines that have not run.
+   end record;
+   --  A controller's estimate of the file that started last and, while it runs, its progress.
+
+   function Summary (Estimate : Print_Time_Estimate) return Virtual_String;
+   --  Describe Estimate and its file's progress for the user.
+
    type Estimator_Settings is record
       Memory          : Long_Long_Integer := 50_000_000;
       --  Storage for the line-to-time curve of an estimate. About 780,000 points fit in the default, which keeps every
@@ -58,12 +111,23 @@ package Prunt.Print_Time_Estimates is
    --  A point this much estimated time after the start of its pass weighs half as much when choosing what to merge,
    --  and one twice as far a third as much.
 
-   Max_Reasons : constant := 64;
+   Max_Line_Reasons : constant := 8;
+   --  How many lines a Timeline names stops of unknown duration after when nothing explains them (see Add_Stop).
+
+   Max_Reasons : constant := 64 + Max_Line_Reasons + 1;
    type Reason_Index is range 1 .. Max_Reasons;
    --  Reasons are numbered in the order they are first seen. Every reason after the first Max_Reasons - 1 is counted
-   --  under the last index, whose text is Other_Reasons_Text.
+   --  under the last index, whose text is Other_Reasons_Text. Unexplained stops take at most Max_Line_Reasons + 2 of
+   --  them (see Add_Stop), so 62 are left for the reasons that modules give, as there were when all unexplained stops
+   --  shared one.
 
    Other_Reasons_Text : constant Virtual_String := "Other reasons";
+
+   Other_Lines_Text : constant Virtual_String := "Stops at other lines";
+   --  The reason of unexplained stops of unknown duration after the first Max_Line_Reasons lines.
+
+   Unexplained_Text : constant Virtual_String := "Other stops";
+   --  The reason of unexplained stops whose duration is known.
 
    type Event_Count is range 0 .. 2**63 - 1;
 
@@ -111,6 +175,11 @@ package Prunt.Print_Time_Estimates is
    with Pre => Pass_Active (This) and then Line >= Current_Line (This) and then Known_Duration >= 0.0 * s;
    --  Record that motion stops at the end of Line for Reason, for Known_Duration and, if Unknown_Duration, for a time
    --  that can not be known. Known_Duration is added to Line's time.
+   --
+   --  An empty Reason is a stop that nothing explains. One of unknown duration is named after its line, as "Stop at
+   --  line 120", for the first Max_Line_Reasons lines with one since Clear, and counted under Other_Lines_Text after
+   --  that. One of known duration is counted under Unexplained_Text. Unexplained stops therefore take at most
+   --  Max_Line_Reasons + 2 reasons, however many there are.
 
    procedure Finish_Pass (This : in out Timeline)
    with Pre => Pass_Active (This), Post => not Pass_Active (This) and then Has_Published_Pass (This);
@@ -196,8 +265,8 @@ package Prunt.Print_Time_Estimates is
    --  being built up to the line it has reached and from the published pass after that.
 
    Easing_Time : constant Time := 5.0 * s;
-   --  How quickly a Countdown takes in a jump in the remaining time. An update Easing_Time after the last one takes in
-   --  half of what is left of it, and frequent updates take it in like exponential decay with this time constant.
+   --  How quickly a Countdown takes in a change. An update Easing_Time after the last one takes in half of what is
+   --  left of it, and frequent updates take it in like exponential decay with this time constant.
 
    type Countdown is private;
    --  Turns the remaining time at the position the machine has reached into a remaining time for the user, which
@@ -212,14 +281,19 @@ package Prunt.Print_Time_Estimates is
       Position    : Planner_Corner_ID;
       At_Position : Time;
       At_Next     : Time;
-      Shown       : out Time)
+      Shown       : out Time;
+      Revised     : Boolean := False)
    with Pre => At_Position >= 0.0 * s and then At_Next >= 0.0 * s, Post => Shown >= 0.0 * s;
    --  Return the remaining time to show at Clock, which is on any clock and must not decrease between calls. Position
    --  identifies how far the machine has got: when it changes, the machine has just reached it and At_Position
-   --  remains. Until it changes again, the remaining time counts down with Clock, but not below At_Next, which remains
-   --  once the machine reaches the next position, so it holds while the machine waits. When the remaining time differs
-   --  from what the previous call's arguments predicted, because the machine reached a position early or late or the
-   --  estimate changed, the difference is taken in over about Easing_Time instead of at once.
+   --  remains, and the time left can be no less than At_Next, which remains once it reaches the next position.
+   --
+   --  The time shown counts down with Clock and moves towards At_Position less the time since the machine reached
+   --  Position, over about Easing_Time, but never leaves the bounds that At_Position and At_Next set, so it holds
+   --  while the machine waits and follows a machine that passes several positions between calls without lagging. A
+   --  change in the remaining time at an unchanged Position is a revision of the estimate, which is taken in over
+   --  about Easing_Time and may briefly take the time shown outside those bounds. So is the change in those bounds
+   --  when Revised says that the estimate may have changed since the last call although Position has too.
 
 private
 
@@ -229,11 +303,12 @@ private
       Reached_At  : Time := 0.0 * s;
       --  When the machine reached Position.
       At_Position : Time := 0.0 * s;
-      At_Next     : Time := 0.0 * s;
-      --  The arguments of the last call.
+      --  The argument of the last call.
       Last_Clock  : Time := 0.0 * s;
+      Core        : Time := 0.0 * s;
+      --  The time left as of Last_Clock, within the bounds of the last call.
       Offset      : Time := 0.0 * s;
-      --  What the shown remaining time still differs by from the estimate, as of Last_Clock.
+      --  What is left of revisions to the estimate, as of Last_Clock, which the time shown adds to Core.
    end record;
 
    subtype Knot_Index is Knot_Count;
@@ -290,6 +365,8 @@ private
       Line_Reason      : Reason_Tag := No_Reason;
       Reason_Texts     : Reason_Text_Array;
       Reasons_Seen     : Reason_Index'Base := 0;
+      Lines_Named      : Natural := 0;
+      --  Lines that unexplained stops have been named after since Clear.
       --  Every point is in the doubly linked list of one curve, in line order. A point that is neither a head nor a
       --  tail is in the min-heap ordered by Costs.
       Lines            : Line_Array (1 .. Capacity);

@@ -29,6 +29,8 @@ package body Estimates is
 
    use type Ada.Real_Time.Time_Span;
    use type Print_Time_Estimates.Event_Count;
+   use all type Print_Time_Estimates.Estimate_Phase;
+   use all type Print_Time_Estimates.Print_Progress;
 
    Rejection_Wait_Limit : constant Duration := 10.0;
    --  How long a line may stay rejected with Gcode_Temporarily_Rejected_Error while the estimate makes no progress
@@ -65,16 +67,31 @@ package body Estimates is
 
    type Live_Report is record
       Generation : Tracking_Generation := 0;
+      File_Name  : Virtual_String;
       State      : Tracking_State := Not_Tracking;
       Finished   : Boolean := False;
-      --  Ended, and the last corner of the file has been sent to the hardware.
+      --  Ended, and the hardware has executed the last corner of the file.
       Reached    : Planner_Corner_ID := 0;
-      --  The last primary planner corner sent to the hardware.
+      --  The last primary planner corner that the hardware has executed.
       Current    : Line_Position;
       --  The position of Reached in the file.
       Next       : Line_Position;
       --  The position of the corner after Reached.
+      Block_End  : File_Line_Count := 0;
+      --  The last line of the file whose block end, such as a dwell or heater wait, has started: the step generator
+      --  has reached it and the hardware has executed every command before it.
+      In_Block_End : Boolean := False;
+      --  Block_End is still running: the hardware has executed no command after it.
    end record;
+
+   function Current_Line (Live : Live_Report) return File_Line_Count
+   is (if Live.In_Block_End then File_Line_Count'Max (Live.Block_End, Live.Current.After)
+       elsif Live.Current.Fraction >= 1.0
+       then File_Line_Count'Max (Live.Block_End, File_Line_Count'Max (Live.Current.After, Live.Next.After))
+       else File_Line_Count'Max (Live.Block_End, Live.Current.After));
+   --  The line that the machine is running: that of a block end in progress, such as a heater wait, or else that of
+   --  the motion towards the next corner. Block ends matter at the start of a file, which often waits for heaters
+   --  before it moves.
 
    package Module_State_Maps is new Ada.Containers.Indefinite_Ordered_Maps (Virtual_String, Estimation_State'Class);
 
@@ -365,12 +382,12 @@ package body Estimates is
 
    Line_Mark_Capacity : constant Positive :=
      My_Motion_Planner.Block_Capacity * Positive (Max_Planner_Block_Corners) + 4_000;
-   --  More than the lines with corners that can be dispatched but not yet sent to the hardware: at most one for each
-   --  corner of the primary planner's blocks and input queue. If it ever fills, the newest mark takes in the next
-   --  line's corners.
+   --  More than the lines with corners that are usually dispatched but not yet executed: at most one for each corner
+   --  of the primary planner's blocks and input queue, and for each corner in the hardware's command queue. If it
+   --  ever fills, the newest mark takes in the next line's corners, so a line may be shown a little early.
 
    protected Tracker is
-      procedure Start (Base : Planner_Corner_ID; Generation : out Tracking_Generation);
+      procedure Start (Base : Planner_Corner_ID; File_Name : Virtual_String; Generation : out Tracking_Generation);
       --  Track the progress of a new file, whose corners come after Base on the primary planner.
 
       procedure Record_Line (Line : File_Line_Count; Last_Corner : Planner_Corner_ID; File_Ended : Boolean);
@@ -380,11 +397,18 @@ package body Estimates is
       procedure Stop;
       --  Stop tracking the file.
 
+      procedure Detach (Generation : out Tracking_Generation);
+      --  Stop tracking the file and number an estimate whose file will not run.
+
+      procedure Note_Block_End (File_Name : Virtual_String; Line : File_Line_Count; After_Command : Command_Index);
+      --  Record that the step generator has reached the block end of Line of File_Name, which starts once the hardware
+      --  has executed After_Command.
+
       procedure Locate (Report : out Live_Report);
       --  Return how far the file has got.
    private
       procedure Release;
-      --  Catch up with the step generator and forget the marks of the corners before the last one it has sent.
+      --  Catch up with the hardware and forget the marks of the corners before the last one it has executed.
 
       function Position_Of (Corner : Planner_Corner_ID) return Line_Position;
       --  Return the position in the file of a corner that has not been released.
@@ -397,12 +421,24 @@ package body Estimates is
       --  The last line passed to Record_Line.
       State      : Tracking_State := Not_Tracking;
       Generation : Tracking_Generation := 0;
+      File       : Virtual_String;
+      Block_End  : File_Line_Count := 0;
+      Block_End_Command : Command_Index := 0;
+      Pending_End     : File_Line_Count := 0;
+      Pending_Command : Command_Index := 0;
+      --  The latest block end that the step generator has reached and the command it follows, until the hardware has
+      --  executed that command. An older one that has not started when a newer one arrives is skipped.
    end Tracker;
 
    protected body Tracker is
       procedure Release is
       begin
-         Reached := Planner_Corner_ID'Max (Reached, My_Step_Generator.Get_Last_Executed_Primary_Corner_ID);
+         if Pending_End > 0 and then Last_Command_Executed.Get >= Pending_Command then
+            Block_End := File_Line_Count'Max (Block_End, Pending_End);
+            Block_End_Command := Pending_Command;
+            Pending_End := 0;
+         end if;
+         Reached := Planner_Corner_ID'Max (Reached, Last_Command_Executed.Get_Current_Corner);
          Line_Rings.Drop_Before (Marks, Reached);
       end Release;
 
@@ -410,9 +446,13 @@ package body Estimates is
          Released : constant Line_Rings.Corner_Line := Line_Rings.Floor (Marks);
          Previous : Planner_Corner_ID := Released.Corner;
       begin
-         if Corner <= Base then
+         if Corner < Base or else (Corner = Base and then Corner > Reached) then
             --  Nothing from the file has been sent, so every line may still have to run.
             return (Before => 0, After => 0, Fraction => 0.0);
+         elsif Corner = Base then
+            --  The hardware has executed everything before the file. The commands of the file's first segment, up to
+            --  its first corner, are executed with Base as the last corner, so the machine may be running them.
+            return (Before => 0, After => 0, Fraction => 1.0);
          end if;
 
          for Index in 1 .. Line_Rings.Length (Marks) loop
@@ -421,9 +461,9 @@ package body Estimates is
             begin
                if Mark.Corner >= Corner then
                   --  Every line before the mark's has run: its corners only start once the block ends of those lines,
-                  --  such as dwells and heater waits, are done.
+                  --  such as dwells and heater waits, are done. The mark of a file with no lines is on line 0.
                   return
-                    (Before   => Mark.Line - 1,
+                    (Before   => File_Line_Count'Max (Mark.Line, 1) - 1,
                      After    => Mark.Line,
                      Fraction =>
                        Dimensionless'Min
@@ -444,12 +484,15 @@ package body Estimates is
          end if;
       end Position_Of;
 
-      procedure Start (Base : Planner_Corner_ID; Generation : out Tracking_Generation) is
+      procedure Start (Base : Planner_Corner_ID; File_Name : Virtual_String; Generation : out Tracking_Generation) is
       begin
+         File := File_Name;
+         Block_End := 0;
+         Pending_End := 0;
          Tracker.Generation := @ + 1;
          Generation := Tracker.Generation;
          Tracker.Base := Base;
-         Reached := My_Step_Generator.Get_Last_Executed_Primary_Corner_ID;
+         Reached := Last_Command_Executed.Get_Current_Corner;
          Line_Rings.Clear (Marks, Floor => (Corner => Base, Line => 0));
          Dispatched := 0;
          State := Running;
@@ -477,17 +520,38 @@ package body Estimates is
          Line_Rings.Clear (Marks);
       end Stop;
 
+      procedure Detach (Generation : out Tracking_Generation) is
+      begin
+         Tracker.Generation := @ + 1;
+         Generation := Tracker.Generation;
+         State := Not_Tracking;
+         Line_Rings.Clear (Marks);
+      end Detach;
+
+      procedure Note_Block_End (File_Name : Virtual_String; Line : File_Line_Count; After_Command : Command_Index) is
+      begin
+         if State /= Not_Tracking and then File_Name = File then
+            Release;
+            Pending_End := Line;
+            Pending_Command := After_Command;
+            Release;
+         end if;
+      end Note_Block_End;
+
       procedure Locate (Report : out Live_Report) is
       begin
          Release;
          Report :=
            (Generation => Generation,
+            File_Name  => File,
             State      => State,
             Finished   =>
               State = Ended and then (Line_Rings.Length (Marks) = 0 or else Line_Rings.Last_Corner (Marks) <= Reached),
             Reached    => Reached,
             Current    => Position_Of (Reached),
-            Next       => Position_Of (Reached + 1));
+            Next       => Position_Of (Reached + 1),
+            Block_End  => Block_End,
+            In_Block_End => Block_End > 0 and then Last_Command_Executed.Get <= Block_End_Command);
       end Locate;
    end Tracker;
 
@@ -526,6 +590,17 @@ package body Estimates is
 
    type Timeline_Access is access Print_Time_Estimates.Timeline;
 
+   type Pass_Outcome is (Completed, Stopped_Early, Cancelled);
+   --  Completed: the pass reached the end of the file or the line at which the file would stop. Stopped_Early: it
+   --  ended before that, for a reason that depends on timing, such as a planning failure or an internal error, and its
+   --  file still runs. Cancelled: the estimate is no longer wanted.
+
+   type Display_Stage is (Moving, In_Block_End, After_Block_End);
+   --  Where the machine is between the corner it has reached and the next: moving towards the next, or running, or
+   --  past, a block end that follows the reached corner, such as a dwell or a heater wait.
+
+   type Change_Count is mod 2**32;
+
    protected Store is
       procedure Begin_Estimate
         (File_Name : Virtual_String; File_Size : Long_Long_Integer; For_File : Tracking_Generation);
@@ -533,6 +608,9 @@ package body Estimates is
 
       procedure Begin_Refinement;
       --  Start another pass, which keeps only the totals of the lines that have run.
+
+      procedure Forget (For_File : Tracking_Generation);
+      --  Drop the estimate, because For_File has started without one.
 
       procedure Add_Time (Line : File_Line_Count; Amount : Time);
       procedure Add_Stop
@@ -542,9 +620,13 @@ package body Estimates is
       procedure Report_Problem (Line : File_Line_Count; Message : Virtual_String);
       --  Record that the file would not run past Line. Only the first problem of the first pass is kept.
 
-      procedure Finish (Cancelled : Boolean);
-      --  Publish the pass, or discard it if the estimate was cancelled. A cancelled first pass cancels the estimate,
-      --  while a cancelled later pass leaves the published one.
+      procedure Finish (For_File : Tracking_Generation; Outcome : Pass_Outcome);
+      --  End the pass. A completed pass replaces the published one, and so does a first pass that stopped early, with
+      --  the problem that stopped it. A cancelled first pass cancels the estimate, while a cancelled later pass is
+      --  discarded, which happens only once its file's progress is no longer shown. A later pass that stopped early is
+      --  kept and used up to the line it reached, as the published pass no longer holds the lines before that (see
+      --  Print_Time_Estimates.Abandon_Pass), and no other pass follows it. Does nothing unless the estimate is of
+      --  For_File.
 
       procedure Discard_Before (For_File : Tracking_Generation; Line : File_Line_Count);
       --  Release what only describes lines up to Line, which have run, if the estimate is of For_File.
@@ -554,13 +636,16 @@ package body Estimates is
 
       procedure Get_Status (Live : Live_Report; Clock : Time; Result : out Print_Time_Estimate);
       --  Return the estimate and, if Live is about its file, the file's progress at Clock.
-
-      function Summary (Status : Print_Time_Estimate) return Virtual_String;
-      --  Describe the estimate and the progress in Status, which Get_Status returned.
    private
+      function Waits_Text return Virtual_String;
+      --  List the reasons for unknown waits with their counts.
+
+      function Waits_Ahead_Text (Completed_Line : File_Line_Count) return Virtual_String;
+      --  List the reasons for the unknown waits after Completed_Line with their counts, in the order of Waits_Text.
+
       Estimate       : Timeline_Access :=
         new Print_Time_Estimates.Timeline (Print_Time_Estimates.Capacity_For (Print_Time_Estimate_Settings.Memory));
-      Phase          : Print_Time_Estimate_Phase := No_Estimate;
+      Phase          : Print_Time_Estimates.Estimate_Phase := No_Estimate;
       File           : Virtual_String;
       Generation     : Tracking_Generation := 0;
       Size           : Long_Long_Integer := 0;
@@ -568,7 +653,7 @@ package body Estimates is
       Problem_Line   : File_Line_Count := 0;
       Problem        : Virtual_String;
       Refining       : Boolean := False;
-      --  A pass other than the first is being built.
+      --  A pass other than the first is being built, or one that stopped early is kept, see Finish.
       Discarded      : File_Line_Count := 0;
       --  The last line passed to Print_Time_Estimates.Discard_Before, which every line looked up is clamped to.
       Last_Kept_From : File_Line_Count := 0;
@@ -576,27 +661,17 @@ package body Estimates is
       Passes         : Natural := 0;
       --  Passes finished since Begin_Estimate.
       Display        : Print_Time_Estimates.Countdown;
+      Display_Key    : Planner_Corner_ID := 0;
+      --  The Position given to Display, which changes whenever the corner that the machine has reached or its
+      --  Display_Stage does.
+      Shown_Reached  : Planner_Corner_ID := 0;
+      Shown_Stage    : Display_Stage := Moving;
+      Changes        : Change_Count := 0;
+      --  Counts the changes to the remaining time ahead of the lines that have run: refinements as they are built and
+      --  published.
+      Shown_Changes  : Change_Count := 0;
+      --  Changes as of the last update of Display.
    end Store;
-
-   function Format_Duration (Value : Time) return String;
-   --  Format Value as hours, minutes and seconds.
-
-   function Format_Duration (Value : Time) return String is
-      Seconds : constant Long_Long_Integer :=
-        Long_Long_Integer (Dimensionless'Rounding (Time'Max (0.0 * s, Value) / s));
-
-      function Two_Digits (Value : Long_Long_Integer) return String
-      is (if Value < 10
-          then "0" & Ada.Strings.Fixed.Trim (Value'Image, Ada.Strings.Both)
-          else Ada.Strings.Fixed.Trim (Value'Image, Ada.Strings.Both));
-   begin
-      return
-        Ada.Strings.Fixed.Trim (Long_Long_Integer'Image (Seconds / 3600), Ada.Strings.Both)
-        & ":"
-        & Two_Digits (Seconds / 60 mod 60)
-        & ":"
-        & Two_Digits (Seconds mod 60);
-   end Format_Duration;
 
    protected body Store is
       procedure Begin_Estimate
@@ -618,6 +693,13 @@ package body Estimates is
          Print_Time_Estimates.Reset (Display);
       end Begin_Estimate;
 
+      procedure Forget (For_File : Tracking_Generation) is
+      begin
+         Phase := No_Estimate;
+         Generation := For_File;
+         Print_Time_Estimates.Reset (Display);
+      end Forget;
+
       procedure Begin_Refinement is
       begin
          Print_Time_Estimates.Start_Pass (Estimate.all, Discarded);
@@ -627,6 +709,9 @@ package body Estimates is
 
       procedure Add_Time (Line : File_Line_Count; Amount : Time) is
       begin
+         if Refining then
+            Changes := @ + 1;
+         end if;
          Print_Time_Estimates.Add_Time
            (Estimate.all, File_Line_Count'Max (Line, Print_Time_Estimates.Current_Line (Estimate.all)), Amount);
       end Add_Time;
@@ -634,6 +719,9 @@ package body Estimates is
       procedure Add_Stop
         (Line : File_Line_Count; Reason : Virtual_String; Unknown_Duration : Boolean; Known_Duration : Time) is
       begin
+         if Refining then
+            Changes := @ + 1;
+         end if;
          Print_Time_Estimates.Add_Stop
            (Estimate.all,
             File_Line_Count'Max (Line, Print_Time_Estimates.Current_Line (Estimate.all)),
@@ -657,20 +745,32 @@ package body Estimates is
          end if;
       end Report_Problem;
 
-      procedure Finish (Cancelled : Boolean) is
+      procedure Finish (For_File : Tracking_Generation; Outcome : Pass_Outcome) is
       begin
-         if Refining then
-            if Cancelled then
-               Print_Time_Estimates.Abandon_Pass (Estimate.all);
-            else
-               Print_Time_Estimates.Finish_Pass (Estimate.all);
-               Passes := @ + 1;
-            end if;
-            Refining := False;
+         if For_File /= Generation then
+            --  Forget has dropped the estimate. Begin_Estimate clears what the pass left.
+            return;
+         elsif Refining then
+            case Outcome is
+               when Completed     =>
+                  Print_Time_Estimates.Finish_Pass (Estimate.all);
+                  Passes := @ + 1;
+                  Changes := @ + 1;
+                  Refining := False;
+
+               when Cancelled     =>
+                  Print_Time_Estimates.Abandon_Pass (Estimate.all);
+                  Refining := False;
+
+               when Stopped_Early =>
+                  --  Publishing it would drop the rest of the file, and abandoning it the lines it has reached. It is
+                  --  as good as the published pass up to there, so it stays in use, and Refining blocks another pass.
+                  null;
+            end case;
             return;
          end if;
 
-         if Cancelled then
+         if Outcome = Cancelled then
             Print_Time_Estimates.Abandon_Pass (Estimate.all);
             Phase := Estimate_Cancelled;
          else
@@ -699,17 +799,27 @@ package body Estimates is
       procedure Get_Status (Live : Live_Report; Clock : Time; Result : out Print_Time_Estimate) is
          Whole : Print_Time_Estimates.Remaining_Estimate;
       begin
-         if Phase in No_Estimate | Estimate_Cancelled then
-            Result := (Phase => Phase, others => <>);
+         if Phase = No_Estimate then
+            Result := (Phase => No_Estimate, others => <>);
+            return;
+         elsif Phase = Estimate_Cancelled then
+            Result := (Phase => Estimate_Cancelled, File_Name => File, others => <>);
             return;
          end if;
 
          Whole := Print_Time_Estimates.Total (Estimate.all);
          Result :=
            (Phase         => Phase,
+            File_Name     => File,
+            Fraction_Read =>
+              (if Phase = Estimated then 1.0
+               elsif Size > 0 then Dimensionless'Min (1.0, Dimensionless (Bytes) / Dimensionless (Size))
+               else 0.0),
             Known_Time    => Whole.Known_Time,
             Unknown_Waits => Long_Long_Integer (Whole.Unknown_Waits),
+            Waits         => Waits_Text,
             Problem_Line  => (if Problem.Is_Empty then 0 else Problem_Line),
+            Problem       => Problem,
             Passes        => Passes,
             others        => <>);
 
@@ -719,116 +829,156 @@ package body Estimates is
          end if;
 
          Discard_Before (Live.Generation, Live.Current.Before);
+         if Phase /= Estimated then
+            --  The estimate only covers the lines read so far, so easing it in would hold the time shown low long
+            --  after the estimate completes.
+            Print_Time_Estimates.Reset (Display);
+         end if;
          declare
             function Left_After (Line : File_Line_Count) return Print_Time_Estimates.Remaining_Estimate
             is (Print_Time_Estimates.Remaining (Estimate.all, File_Line_Count'Max (Line, Discarded)));
 
-            function Left_At (Position : Line_Position) return Time
-            is (Time'Max
-                  (0.0 * s,
-                   Left_After (Position.Before).Known_Time
-                   - (Left_After (Position.Before).Known_Time - Left_After (Position.After).Known_Time)
-                     * Position.Fraction));
+            type Time_Left is record
+               Known_Time, Error_Bound : Time := 0.0 * s;
+            end record;
 
-            Here    : constant Print_Time_Estimates.Remaining_Estimate := Left_After (Live.Current.Before);
-            Current : constant Time := Left_At (Live.Current);
-            Shown   : Time;
+            function Left_At (Position : Line_Position) return Time_Left;
+            --  Interpolate the time left, and how far merged lines can make it off, between Position's lines.
+
+            function Left_At (Position : Line_Position) return Time_Left is
+               Before : constant Print_Time_Estimates.Remaining_Estimate := Left_After (Position.Before);
+               After  : constant Print_Time_Estimates.Remaining_Estimate := Left_After (Position.After);
+            begin
+               return
+                 (Known_Time  =>
+                    Time'Max
+                      (0.0 * s, Before.Known_Time - (Before.Known_Time - After.Known_Time) * Position.Fraction),
+                  Error_Bound =>
+                    Before.Error_Bound * (1.0 - Position.Fraction) + After.Error_Bound * Position.Fraction);
+            end Left_At;
+
+            Here         : constant Time_Left := Left_At (Live.Current);
+            Ahead        : constant Time_Left := Left_At (Live.Next);
+            At_Block_End : constant Boolean :=
+              Live.Block_End > Live.Current.After
+              or else (Live.Block_End > 0
+                       and then Live.Block_End = Live.Current.After
+                       and then Live.Current.Fraction >= 1.0);
+            --  The machine has reached the block end of a line after the corner it has reached, or of that corner's
+            --  line once all of its corners have run, so the next corner only starts once that block end is done.
+            Past_End     : Time_Left := Here;
+            --  The time left once that block end is done, which can be no more than Here and no less than Ahead.
+            At_Position  : Time_Left := Here;
+            At_Next      : Time_Left := Ahead;
+            Stage        : Display_Stage := Moving;
+            Waits_After  : File_Line_Count := Live.Current.Before;
+            --  The last line whose unknown waits have all run.
+            Shown        : Time;
          begin
-            Print_Time_Estimates.Update
-              (Display,
-               Clock       => Clock,
-               Position    => Live.Reached,
-               At_Position => Current,
-               At_Next     => Left_At (Live.Next),
-               Shown       => Shown);
-            Result.Unsmoothed_Remaining := Current;
+            if At_Block_End then
+               declare
+                  After_End : constant Print_Time_Estimates.Remaining_Estimate := Left_After (Live.Block_End);
+               begin
+                  if After_End.Known_Time <= Ahead.Known_Time then
+                     Past_End := Ahead;
+                  elsif After_End.Known_Time < Here.Known_Time then
+                     Past_End := (Known_Time => After_End.Known_Time, Error_Bound => After_End.Error_Bound);
+                  end if;
+               end;
+
+               if Live.In_Block_End then
+                  --  Count down through the known time of a block end, such as a dwell, but not into the motion after
+                  --  it while it waits, such as for a heater.
+                  At_Next := Past_End;
+                  Stage := In_Block_End;
+               else
+                  At_Position := Past_End;
+                  Stage := After_Block_End;
+                  Waits_After := File_Line_Count'Max (Waits_After, Live.Block_End);
+               end if;
+            end if;
+
+            if Phase = Estimated then
+               if Live.Reached /= Shown_Reached or else Stage /= Shown_Stage then
+                  Display_Key := @ + 1;
+                  Shown_Reached := Live.Reached;
+                  Shown_Stage := Stage;
+               end if;
+               Print_Time_Estimates.Update
+                 (Display,
+                  Clock       => Clock,
+                  Position    => Display_Key,
+                  At_Position => At_Position.Known_Time,
+                  At_Next     => At_Next.Known_Time,
+                  Shown       => Shown,
+                  Revised     => Changes /= Shown_Changes);
+               Shown_Changes := Changes;
+            else
+               Shown := At_Position.Known_Time;
+            end if;
+            Result.Unsmoothed_Remaining := At_Position.Known_Time;
             Result.Progress := (if Live.Finished then Finished else Running);
             Result.Executed_Line :=
               (if Live.Current.Fraction >= 1.0 then Live.Current.After else Live.Current.Before);
+            Result.Current_Line := Current_Line (Live);
             Result.Remaining_Time := Shown;
-            Result.Error_Bound := Here.Error_Bound;
-            Result.Remaining_Unknown_Waits := Long_Long_Integer (Here.Unknown_Waits);
+            Result.Error_Bound := At_Position.Error_Bound;
+            Result.Remaining_Unknown_Waits := Long_Long_Integer (Left_After (Waits_After).Unknown_Waits);
+            if Result.Remaining_Unknown_Waits > 0 then
+               Result.Remaining_Waits := Waits_Ahead_Text (File_Line_Count'Max (Waits_After, Discarded));
+            end if;
          end;
       end Get_Status;
 
-      function Summary (Status : Print_Time_Estimate) return Virtual_String is
-         function Image (Value : Long_Long_Integer) return Virtual_String
-         is (+Ada.Strings.Fixed.Trim (Value'Image, Ada.Strings.Both));
+      function Waits_Ahead_Text (Completed_Line : File_Line_Count) return Virtual_String is
+         use Print_Time_Estimates;
 
+         Counts : array (Reason_Index) of Event_Count := [others => 0];
          Result : Virtual_String;
-         Waits  : Virtual_String;
+
+         procedure Count (Span : Wait_Span);
+
+         procedure Count (Span : Wait_Span) is
+         begin
+            --  Waits of several reasons were merged into one span, so they are only known to be other than the rest.
+            Counts (if Span.Single_Reason then Span.Reason else Reason_Index'Last) := @ + Span.Waits;
+         end Count;
       begin
-         case Phase is
-            when No_Estimate            =>
-               return "No print-time estimate.";
+         Iterate_Unknown_Waits (Estimate.all, Completed_Line, Count'Access);
+         for Index in Reason_Index loop
+            if Counts (Index) > 0 then
+               Result :=
+                 Result
+                 & Virtual_String'(if Result.Is_Empty then "" else ", ")
+                 & (if Index <= Reason_Count (Estimate.all) then Reason_Text (Estimate.all, Index)
+                    else Other_Reasons_Text)
+                 & " ×"
+                 & (+Ada.Strings.Fixed.Trim (Counts (Index)'Image, Ada.Strings.Both));
+            end if;
+         end loop;
+         return Result;
+      end Waits_Ahead_Text;
 
-            when Estimate_Cancelled     =>
-               return "The print-time estimate of " & File & " was cancelled.";
-
-            when Estimating | Estimated =>
-               if Phase = Estimating then
-                  Result :=
-                    "Estimating "
-                    & File
-                    & ": "
-                    & (+Format_Duration (Status.Known_Time))
-                    & " so far, "
-                    & Image (if Size > 0 then Long_Long_Integer'Min (100, Bytes * 100 / Size) else 0)
-                    & "% of the file accounted for.";
-               else
-                  Result := "Estimated print time of " & File & ": " & (+Format_Duration (Status.Known_Time)) & ".";
-               end if;
-
-               for Index in 1 .. Print_Time_Estimates.Reason_Count (Estimate.all) loop
-                  declare
-                     Stops : constant Print_Time_Estimates.Stop_Summary :=
-                       Print_Time_Estimates.Summary (Estimate.all, Index);
-                  begin
-                     if Stops.Unknown_Stops > 0 then
-                        Waits :=
-                          Waits
-                          & Virtual_String'(if Waits.Is_Empty then "" else ", ")
-                          & Print_Time_Estimates.Reason_Text (Estimate.all, Index)
-                          & " x"
-                          & Image (Long_Long_Integer (Stops.Unknown_Stops));
-                     end if;
-                  end;
-               end loop;
-               if not Waits.Is_Empty then
-                  Result := Result & " Plus waits of unknown length: " & Waits & ".";
-               end if;
-
-               if Status.Progress = Running then
+      function Waits_Text return Virtual_String is
+         Result : Virtual_String;
+      begin
+         for Index in 1 .. Print_Time_Estimates.Reason_Count (Estimate.all) loop
+            declare
+               Stops : constant Print_Time_Estimates.Stop_Summary :=
+                 Print_Time_Estimates.Summary (Estimate.all, Index);
+            begin
+               if Stops.Unknown_Stops > 0 then
                   Result :=
                     Result
-                    & " Past line "
-                    & Image (Long_Long_Integer (Status.Executed_Line))
-                    & ", "
-                    & (+Format_Duration (Status.Remaining_Time))
-                    & " left";
-                  if Status.Error_Bound >= 1.0 * s then
-                     Result := Result & " (within " & (+Format_Duration (Status.Error_Bound)) & ")";
-                  end if;
-                  if Status.Remaining_Unknown_Waits > 0 then
-                     Result :=
-                       Result & " and " & Image (Status.Remaining_Unknown_Waits) & " waits of unknown length";
-                  end if;
-                  Result := Result & ".";
-               elsif Status.Progress = Finished then
-                  Result := Result & " The file has been sent to the machine.";
+                    & Virtual_String'(if Result.Is_Empty then "" else ", ")
+                    & Print_Time_Estimates.Reason_Text (Estimate.all, Index)
+                    & " ×"
+                    & (+Ada.Strings.Fixed.Trim (Stops.Unknown_Stops'Image, Ada.Strings.Both));
                end if;
-
-               if not Problem.Is_Empty then
-                  Result :=
-                    Result
-                    & " The file would stop at line "
-                    & Image (Long_Long_Integer (Problem_Line))
-                    & ": "
-                    & Problem;
-               end if;
-               return Result;
-         end case;
-      end Summary;
+            end;
+         end loop;
+         return Result;
+      end Waits_Text;
    end Store;
 
    function Line_Of_Corner (Corner : Planner_Corner_ID) return File_Line_Count;
@@ -841,9 +991,6 @@ package body Estimates is
       Corner_Lines.Line_Of (Corner, Line, Found);
       return (if Found then Line else Reading_Line);
    end Line_Of_Corner;
-
-   Unexplained_Stop_Reason : constant Virtual_String := "Stopping for a command";
-   --  The reason of a block end that does not describe itself.
 
    Block_Boundary_Reason : constant Virtual_String := "Stopping between planner blocks";
    --  The reason of a full block whose successor could not be blended with it.
@@ -884,11 +1031,8 @@ package body Estimates is
             end;
          end if;
 
-         Store.Add_Stop
-           (Line,
-            (if Description.Reason.Is_Empty then Unexplained_Stop_Reason else Description.Reason),
-            Description.Unknown_Duration,
-            Description.Known_Duration);
+         --  The store names an unexplained stop after its line.
+         Store.Add_Stop (Line, Description.Reason, Description.Unknown_Duration, Description.Known_Duration);
       end;
    end Record_Block_End;
 
@@ -1192,7 +1336,9 @@ package body Estimates is
       end if;
 
       Tear_Down;
-      Store.Finish (Cancelled => Stop_Requested);
+      Store.Finish
+        (Item.Generation,
+         (if Stop_Requested then Cancelled elsif Pass_Failed or else Problem then Stopped_Early else Completed));
       if not Refinement then
          My_Logger.Log (Summary);
       end if;
@@ -1213,7 +1359,7 @@ package body Estimates is
                  ("Error while stopping a print-time estimate: "
                   & Conversions.To_Virtual_String (Ada.Exceptions.Exception_Information (Cleanup_Error)));
          end;
-         Store.Finish (Cancelled => True);
+         Store.Finish (Item.Generation, (if Refinement and then not Stop_Requested then Stopped_Early else Cancelled));
    end Run_Pass;
 
    procedure Wait_For_Refinement (Item : Request; Refine : out Boolean);
@@ -1289,9 +1435,22 @@ package body Estimates is
       end loop;
    end Producer;
 
-   procedure Start_For_File (File_Name : Virtual_String; Live_Instances : Module_Instance_Maps.Map) is
+   procedure Submit
+     (File_Name      : Virtual_String;
+      File_Reader    : in out Gcode_Queues.Line_Reader;
+      Generation     : Tracking_Generation;
+      Live_Instances : Module_Instance_Maps.Map);
+   --  Replace the estimate in progress with one of File_Name, read by File_Reader, from the live modules' state, or
+   --  drop the estimate if File_Reader is closed. A started estimate takes File_Reader, see Gcode_Queues.Move.
+
+   procedure Submit
+     (File_Name      : Virtual_String;
+      File_Reader    : in out Gcode_Queues.Line_Reader;
+      Generation     : Tracking_Generation;
+      Live_Instances : Module_Instance_Maps.Map)
+   is
       function New_Request return Request
-      is (Generation    => 0,
+      is (Generation    => Generation,
           File_Name     => File_Name,
           Reader        => <>,
           Start         => Primary_Planner_State.Get_Last_Position,
@@ -1302,21 +1461,17 @@ package body Estimates is
           States        => Module_State_Maps.Empty_Map,
           Module_Config => Config_Holder.Get);
 
-      Reader : Gcode_Queues.Line_Reader;
-      Item   : Request_Pointers.Ref;
+      Item : Request_Pointers.Ref;
       --  The new request until Requests takes it, and then the one it replaced, which is released on return.
    begin
-      My_Gcode_Queue.Take_Estimate_Reader (Reader);
-      if not Gcode_Queues.Is_Open (Reader) or else Config_Holder.Get.Is_Null then
-         Tracker.Stop;
+      if not Gcode_Queues.Is_Open (File_Reader) or else Config_Holder.Get.Is_Null then
+         Requests.Replace (Item);
+         Store.Forget (Generation);
          return;
       end if;
 
       Item.Set (New_Request'Access);
-      --  Item takes Reader, leaving it closed, so Reader is not read again.
-      pragma Warnings (Off, "*modified by call, but value might not be referenced");
-      Gcode_Queues.Move (Source => Reader, Target => Item.Get.Element.Reader);
-      pragma Warnings (On, "*modified by call, but value might not be referenced");
+      Gcode_Queues.Move (Source => File_Reader, Target => Item.Get.Element.Reader);
 
       for Cursor in Live_Instances.Iterate loop
          declare
@@ -1331,15 +1486,41 @@ package body Estimates is
          end;
       end loop;
 
-      Tracker.Start (My_Motion_Planner.Get_Last_Assigned_Corner_ID, Item.Get.Element.Generation);
       Requests.Replace (Item);
    exception
       when E : others =>
-         Tracker.Stop;
+         Item := Request_Pointers.Null_Ref;
+         Requests.Replace (Item);
+         Store.Forget (Generation);
          My_Logger.Log
            ("Could not start a print-time estimate: "
             & Conversions.To_Virtual_String (Ada.Exceptions.Exception_Information (E)));
+   end Submit;
+
+   procedure Start_For_File (File_Name : Virtual_String; Live_Instances : Module_Instance_Maps.Map) is
+      Reader     : Gcode_Queues.Line_Reader;
+      Generation : Tracking_Generation;
+   begin
+      --  The file's progress is tracked even if it can not be estimated, as it is what status reports show.
+      Tracker.Start (My_Motion_Planner.Get_Last_Assigned_Corner_ID, File_Name, Generation);
+      My_Gcode_Queue.Take_Estimate_Reader (Reader);
+      --  Submit either takes Reader, leaving it closed, or drops the estimate, so Reader is not read again.
+      pragma Warnings (Off, "*modified by call, but value might not be referenced");
+      Submit (File_Name, Reader, Generation, Live_Instances);
+      pragma Warnings (On, "*modified by call, but value might not be referenced");
    end Start_For_File;
+
+   procedure Start_For_Idle_File (File_Name : Virtual_String; Live_Instances : Module_Instance_Maps.Map) is
+      Reader     : Gcode_Queues.Line_Reader;
+      Generation : Tracking_Generation;
+   begin
+      Tracker.Detach (Generation);
+      My_Gcode_Queue.Take_Pending_Estimate (Reader);
+      --  Submit either takes Reader, leaving it closed, or drops the estimate, so Reader is not read again.
+      pragma Warnings (Off, "*modified by call, but value might not be referenced");
+      Submit (File_Name, Reader, Generation, Live_Instances);
+      pragma Warnings (On, "*modified by call, but value might not be referenced");
+   end Start_For_Idle_File;
 
    procedure Refresh_Module_Config is
       function Snapshot return Config.Config_File
@@ -1355,6 +1536,11 @@ package body Estimates is
    begin
       Tracker.Record_Line (Line, My_Motion_Planner.Get_Last_Assigned_Corner_ID, File_Ended);
    end Track_Line;
+
+   procedure Note_Block_End (File_Name : Virtual_String; Line : File_Line_Count; After_Command : Command_Index) is
+   begin
+      Tracker.Note_Block_End (File_Name, Line, After_Command);
+   end Note_Block_End;
 
    procedure Stop is
       Dropped : Request_Pointers.Ref;
@@ -1389,6 +1575,15 @@ package body Estimates is
    end Status;
 
    function Summary return Virtual_String
-   is (Store.Summary (Status));
+   is (Print_Time_Estimates.Summary (Status));
+
+   procedure Running_File (File_Name : out Virtual_String; Line : out File_Line_Count; Running : out Boolean) is
+      Live : Live_Report;
+   begin
+      Tracker.Locate (Live);
+      Running := Live.State /= Not_Tracking and then not Live.Finished;
+      File_Name := (if Running then Live.File_Name else Virtual_String'(""));
+      Line := (if Running then Current_Line (Live) else 0);
+   end Running_File;
 
 end Estimates;

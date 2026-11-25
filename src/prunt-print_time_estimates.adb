@@ -17,6 +17,8 @@
 --  SOFTWARE.
 --------------------------------------------------
 
+with Ada.Strings.Fixed;
+
 package body Prunt.Print_Time_Estimates is
 
    function Capacity_For (Bytes : Long_Long_Integer) return Storage_Capacity is
@@ -377,6 +379,39 @@ package body Prunt.Print_Time_Estimates is
       return Max_Reasons;
    end Intern;
 
+   function Stop_Reason
+     (This : in out Timeline; Line : File_Line_Count; Reason : Virtual_String; Unknown_Duration : Boolean)
+      return Virtual_String;
+   --  Return Reason, or the reason that Add_Stop gives an unexplained stop at Line.
+
+   function Stop_Reason
+     (This : in out Timeline; Line : File_Line_Count; Reason : Virtual_String; Unknown_Duration : Boolean)
+      return Virtual_String is
+   begin
+      if not Reason.Is_Empty then
+         return Reason;
+      elsif not Unknown_Duration then
+         return Unexplained_Text;
+      end if;
+
+      declare
+         Named : constant Virtual_String :=
+           "Stop at line " & (+Ada.Strings.Fixed.Trim (Line'Image, Ada.Strings.Both));
+      begin
+         for I in 1 .. This.Reasons_Seen loop
+            if This.Reason_Texts (I) = Named then
+               return Named;
+            end if;
+         end loop;
+
+         if This.Lines_Named < Max_Line_Reasons then
+            This.Lines_Named := @ + 1;
+            return Named;
+         end if;
+         return Other_Lines_Text;
+      end;
+   end Stop_Reason;
+
    procedure Clear (This : in out Timeline) is
    begin
       This.Heap_Size := 0;
@@ -396,6 +431,7 @@ package body Prunt.Print_Time_Estimates is
       This.Line_Reason := No_Reason;
       This.Reason_Texts := [others => <>];
       This.Reasons_Seen := 0;
+      This.Lines_Named := 0;
    end Clear;
 
    procedure Start_Pass (This : in out Timeline; Kept_From : File_Line_Count) is
@@ -429,7 +465,7 @@ package body Prunt.Print_Time_Estimates is
       Index : Reason_Index;
    begin
       Advance_To (This, Line);
-      Index := Intern (This, Reason);
+      Index := Intern (This, Stop_Reason (This, Line, Reason, Unknown_Duration));
       declare
          Summary : Stop_Summary renames This.Curves (This.Building).Summaries (Index);
       begin
@@ -727,43 +763,144 @@ package body Prunt.Print_Time_Estimates is
       Position    : Planner_Corner_ID;
       At_Position : Time;
       At_Next     : Time;
-      Shown       : out Time)
+      Shown       : out Time;
+      Revised     : Boolean := False)
    is
-      function Left_Since_Reached return Time
-      is (Time'Max (This.At_Position - (Clock - This.Reached_At), This.At_Next));
-      --  The remaining time that This's position and arguments give at Clock.
-
-      Predicted : Time := 0.0 * s;
-      Left      : Time;
+      Low     : constant Time := Time'Min (At_Next, At_Position);
+      High    : constant Time := At_Position;
+      Step    : Time;
+      Keep    : Dimensionless;
+      Target  : Time;
+      Counted : Time;
+      Moved   : Time;
    begin
-      if This.Started then
-         Predicted := Left_Since_Reached;
-         declare
-            Step : constant Time := Time'Max (0.0 * s, Clock - This.Last_Clock);
-         begin
-            --  Keep Easing_Time / (Step + Easing_Time) of the offset, which composes almost like exponential decay
-            --  without calling into the math library.
-            This.Offset := @ * (Easing_Time / (Step + Easing_Time));
-         end;
+      if not This.Started then
+         This :=
+           (Started     => True,
+            Position    => Position,
+            Reached_At  => Clock,
+            At_Position => At_Position,
+            Last_Clock  => Clock,
+            Core        => At_Position,
+            Offset      => 0.0 * s);
+         Shown := At_Position;
+         return;
       end if;
 
-      if not This.Started or else Position /= This.Position then
+      Step := Time'Max (0.0 * s, Clock - This.Last_Clock);
+      --  Keep Easing_Time / (Step + Easing_Time) of what is left to take in, which composes almost like exponential
+      --  decay without calling into the math library.
+      Keep := Easing_Time / (Step + Easing_Time);
+      This.Offset := @ * Keep;
+
+      if Position = This.Position then
+         --  Move the countdown with the revision, so that the time shown does not jump, and ease the revision in.
+         This.Core := @ + (At_Position - This.At_Position);
+         This.Offset := @ - (At_Position - This.At_Position);
+      end if;
+
+      if Position = This.Position or else Revised then
+         --  At an unchanged position only a revision of the estimate moves the bounds, such as a revised At_Next, and
+         --  Revised says that one may have come with a new position. Keep the time shown and ease the change in too.
+         Moved := Time'Min (High, Time'Max (Low, This.Core)) - This.Core;
+         This.Core := @ + Moved;
+         This.Offset := @ - Moved;
+      end if;
+
+      if Position /= This.Position then
          This.Position := Position;
          This.Reached_At := Clock;
       end if;
       This.At_Position := At_Position;
-      This.At_Next := At_Next;
-      Left := Left_Since_Reached;
 
-      if This.Started then
-         --  Show the same remaining time as the previous arguments would have, and ease out the difference.
-         This.Offset := @ + Predicted - Left;
-      else
-         This.Offset := 0.0 * s;
-         This.Started := True;
-      end if;
+      Target := Time'Min (High, Time'Max (Low, At_Position - (Clock - This.Reached_At)));
+      Counted := This.Core - Step;
+      This.Core := Time'Min (High, Time'Max (Low, Target - (Target - Counted) * Keep));
       This.Last_Clock := Clock;
-      Shown := Time'Max (0.0 * s, Left + This.Offset);
+      Shown := Time'Max (0.0 * s, This.Core + This.Offset);
    end Update;
+
+   function Format_Duration (Value : Time) return Virtual_String;
+   --  Format Value as hours, minutes and seconds.
+
+   function Format_Duration (Value : Time) return Virtual_String is
+      Seconds : constant Long_Long_Integer :=
+        Long_Long_Integer (Dimensionless'Rounding (Time'Max (0.0 * s, Value) / s));
+
+      function Two_Digits (Value : Long_Long_Integer) return String
+      is (if Value < 10
+          then "0" & Ada.Strings.Fixed.Trim (Value'Image, Ada.Strings.Both)
+          else Ada.Strings.Fixed.Trim (Value'Image, Ada.Strings.Both));
+   begin
+      return
+        +(Ada.Strings.Fixed.Trim (Long_Long_Integer'Image (Seconds / 3600), Ada.Strings.Both)
+          & ":"
+          & Two_Digits (Seconds / 60 mod 60)
+          & ":"
+          & Two_Digits (Seconds mod 60));
+   end Format_Duration;
+
+   function Summary (Estimate : Print_Time_Estimate) return Virtual_String is
+      function Image (Value : Long_Long_Integer) return Virtual_String
+      is (+Ada.Strings.Fixed.Trim (Value'Image, Ada.Strings.Both));
+
+      Result : Virtual_String;
+   begin
+      case Estimate.Phase is
+         when No_Estimate            =>
+            return "No print-time estimate.";
+
+         when Estimate_Cancelled     =>
+            return "The print-time estimate of " & Estimate.File_Name & " was cancelled.";
+
+         when Estimating | Estimated =>
+            if Estimate.Phase = Estimating then
+               Result :=
+                 "Estimating "
+                 & Estimate.File_Name
+                 & ": "
+                 & Format_Duration (Estimate.Known_Time)
+                 & " so far, "
+                 & Image (Long_Long_Integer (Dimensionless'Floor (Estimate.Fraction_Read * 100.0)))
+                 & "% of the file accounted for.";
+            else
+               Result :=
+                 "Estimated print time of " & Estimate.File_Name & ": " & Format_Duration (Estimate.Known_Time) & ".";
+            end if;
+
+            if not Estimate.Waits.Is_Empty then
+               Result := Result & " Plus waits of unknown length: " & Estimate.Waits & ".";
+            end if;
+
+            if Estimate.Progress = Running then
+               Result :=
+                 Result
+                 & " Past line "
+                 & Image (Long_Long_Integer (Estimate.Executed_Line))
+                 & ", "
+                 & Format_Duration (Estimate.Remaining_Time)
+                 & " left";
+               if Estimate.Error_Bound >= 1.0 * s then
+                  Result := Result & " (within " & Format_Duration (Estimate.Error_Bound) & ")";
+               end if;
+               if Estimate.Remaining_Unknown_Waits > 0 then
+                  Result := Result & " and " & Image (Estimate.Remaining_Unknown_Waits) & " waits of unknown length";
+               end if;
+               Result := Result & ".";
+            elsif Estimate.Progress = Finished then
+               Result := Result & " The file has been sent to the machine.";
+            end if;
+
+            if not Estimate.Problem.Is_Empty then
+               Result :=
+                 Result
+                 & " The file would stop at line "
+                 & Image (Long_Long_Integer (Estimate.Problem_Line))
+                 & ": "
+                 & Estimate.Problem;
+            end if;
+            return Result;
+      end case;
+   end Summary;
 
 end Prunt.Print_Time_Estimates;

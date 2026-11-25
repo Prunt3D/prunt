@@ -23,6 +23,7 @@ with Ada.Tags;
 with Prunt.Config;
 with Prunt.Gcode_Arguments;
 with Prunt.Module_Types; use Prunt.Module_Types;
+with Prunt.Print_Time_Estimates;
 with Prunt.Status_Manager;
 
 private with Ada.Finalization;
@@ -32,6 +33,7 @@ generic
    with function Get_Position return Prunt.Position;
    with function Get_File_Name return Virtual_String;
    with function Get_Line return File_Line_Count;
+   with function Get_Print_Time_Estimate return Print_Time_Estimates.Print_Time_Estimate;
    with function Stepgen_Paused return Boolean;
    with function Axis_Is_Homed (Axis : Axis_Name) return Boolean;
 package Prunt.Default_Modules.Internal_Status_Reporter is
@@ -123,6 +125,9 @@ private
 
    procedure Log_Position;
    --  Log the current position.
+
+   procedure Report_Print_Estimate (Status_Ref : Status_Manager.Status_Emitter);
+   --  Publish the print-time estimate and the running file's progress.
 
    procedure Report_Current_Position (Planner : Planner_Interface'Class)
    with Annotate => (Prunt_Config, Gcode_Command, "M114");

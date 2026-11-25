@@ -263,6 +263,55 @@ package body Prunt.Print_Time_Estimates.Test is
       Free (Estimate);
    end Test_Reasons;
 
+   procedure Test_Unexplained_Stops_Named_By_Line (T : in out Trendy_Test.Operation'Class) is
+      Estimate : Timeline_Access := new Timeline (64);
+
+      procedure Run_Pass is
+      begin
+         Start_Pass (Estimate.all, 0);
+         for Line in File_Line_Count range 1 .. 200 loop
+            Add_Time (Estimate.all, Line, 1.0 * s);
+            if Line mod 10 = 0 then
+               Add_Stop (Estimate.all, Line, "", Unknown_Duration => True, Known_Duration => 0.0 * s);
+            elsif Line mod 10 = 5 then
+               Add_Stop (Estimate.all, Line, "", Unknown_Duration => False, Known_Duration => 0.0 * s);
+            end if;
+         end loop;
+         Add_Stop (Estimate.all, 201, "Waiting for heater", Unknown_Duration => True, Known_Duration => 0.0 * s);
+         Finish_Pass (Estimate.all);
+      end Run_Pass;
+
+      Count : Reason_Index'Base;
+   begin
+      T.Register;
+      Run_Pass;
+      T.Assert
+        (Reason_Text (Estimate.all, 2) = "Stop at line 10" and then Reason_Text (Estimate.all, 4) = "Stop at line 30",
+         "An unexplained stop of unknown duration is named after its line");
+      T.Assert
+        (Reason_Text (Estimate.all, 1) = Unexplained_Text and then Summary (Estimate.all, 1).Stops = 20,
+         "Unexplained stops of known duration share a reason");
+      Count := Reason_Count (Estimate.all);
+      T.Assert (Count = Max_Line_Reasons + 3, "Unexplained stops take a bounded number of reasons");
+      for Index in 1 .. Count loop
+         if Reason_Text (Estimate.all, Index) = Other_Lines_Text then
+            T.Assert
+              (Summary (Estimate.all, Index).Unknown_Stops = Event_Count (20 - Max_Line_Reasons),
+               "Unexplained stops after the named lines are counted together");
+         end if;
+      end loop;
+      T.Assert
+        (Reason_Text (Estimate.all, Count) = "Waiting for heater"
+         and then Summary (Estimate.all, Count).Unknown_Stops = 1,
+         "A named reason after many unexplained stops keeps its own reason");
+
+      Run_Pass;
+      T.Assert
+        (Reason_Count (Estimate.all) = Count and then Summary (Estimate.all, 2).Unknown_Stops = 1,
+         "A later pass names the same lines");
+      Free (Estimate);
+   end Test_Unexplained_Stops_Named_By_Line;
+
    procedure Test_Passes_Replace_Each_Other (T : in out Trendy_Test.Operation'Class) is
       Estimate : Timeline_Access := new Timeline (4_096);
       Result   : Remaining_Estimate;
@@ -416,14 +465,15 @@ package body Prunt.Print_Time_Estimates.Test is
       T.Assert (Near (Shown, 50.0 * s), "A machine that waits keeps the remaining time of the next position");
 
       Update (Display, 301.0 * s, 2, At_Position => 50.0 * s, At_Next => 40.0 * s, Shown => Shown);
-      T.Assert (Near (Shown, 50.0 * s), "Reaching a position with the remaining time shown changes nothing");
+      T.Assert
+        (Shown > 49.0 * s and then Shown <= 50.0 * s, "Reaching the next position continues from the time shown");
 
-      Update (Display, 302.0 * s, 3, At_Position => 100.0 * s, At_Next => 90.0 * s, Shown => Shown);
-      T.Assert (Near (Shown, 49.0 * s), "A jump in the estimate does not show at once");
-      Update (Display, 307.0 * s, 3, At_Position => 100.0 * s, At_Next => 90.0 * s, Shown => Shown);
+      Update (Display, 302.0 * s, 2, At_Position => 100.0 * s, At_Next => 90.0 * s, Shown => Shown);
+      T.Assert (Shown > 47.0 * s and then Shown < 49.5 * s, "A revision of the estimate does not show at once");
+      Update (Display, 307.0 * s, 2, At_Position => 100.0 * s, At_Next => 90.0 * s, Shown => Shown);
       T.Assert (Shown > 65.0 * s and then Shown < 75.0 * s, "It is taken in over Easing_Time");
       for Second in 308 .. 420 loop
-         Update (Display, Dimensionless (Second) * s, 3, At_Position => 100.0 * s, At_Next => 0.0 * s, Shown => Shown);
+         Update (Display, Dimensionless (Second) * s, 2, At_Position => 100.0 * s, At_Next => 0.0 * s, Shown => Shown);
       end loop;
       T.Assert (Shown < 0.01 * s, "The remaining time reaches zero but not below");
 
@@ -434,7 +484,97 @@ package body Prunt.Print_Time_Estimates.Test is
            (Near (Shown, Dimensionless (530 - Second) * s),
             "After Reset, the remaining time counts down from the next position unchanged");
       end loop;
+
+      --  Held at the next position's time left, which a revision then raises.
+      Reset (Display);
+      Update (Display, 700.0 * s, 4, At_Position => 100.0 * s, At_Next => 90.0 * s, Shown => Shown);
+      T.Assert (Near (Shown, 100.0 * s), "After Reset, the first update shows the remaining time unchanged");
+      Update (Display, 720.0 * s, 4, At_Position => 100.0 * s, At_Next => 90.0 * s, Shown => Shown);
+      T.Assert (Near (Shown, 90.0 * s), "A machine that waits holds the next position's time left");
+      Update (Display, 721.0 * s, 4, At_Position => 100.0 * s, At_Next => 95.0 * s, Shown => Shown);
+      T.Assert (Shown < 91.0 * s, "A revision of the next position's time left does not show at once");
+      for Second in 722 .. 760 loop
+         Update
+           (Display, Dimensionless (Second) * s, 4, At_Position => 100.0 * s, At_Next => 95.0 * s, Shown => Shown);
+      end loop;
+      T.Assert (abs (Shown - 95.0 * s) < 0.01 * s, "It is taken in over Easing_Time");
+
+      --  A revision that comes as the machine reaches the next position.
+      Update
+        (Display, 761.0 * s, 5, At_Position => 200.0 * s, At_Next => 190.0 * s, Shown => Shown, Revised => True);
+      T.Assert (Shown < 100.0 * s, "A revision that comes with a new position does not show at once");
+      Update (Display, 766.0 * s, 5, At_Position => 200.0 * s, At_Next => 190.0 * s, Shown => Shown);
+      T.Assert (Shown > 120.0 * s and then Shown < 180.0 * s, "It is taken in over Easing_Time too");
+
+      --  A machine on schedule that passes five positions between updates, each reached 0.1 s before the update.
+      Reset (Display);
+      for Update_Number in 0 .. 100 loop
+         declare
+            Left : constant Time := Dimensionless (200 - Update_Number) * s;
+         begin
+            Update
+              (Display,
+               Dimensionless (600 + Update_Number) * s,
+               Planner_Corner_ID (10 + 5 * Update_Number),
+               At_Position => Left + 0.1 * s,
+               At_Next     => Left - 0.1 * s,
+               Shown       => Shown);
+            T.Assert
+              (abs (Shown - Left) <= 0.11 * s,
+               "Passing several positions between updates does not hold the time shown up");
+         end;
+      end loop;
    end Test_Countdown;
+
+   procedure Test_Summary (T : in out Trendy_Test.Operation'Class) is
+      Estimate : Print_Time_Estimate;
+   begin
+      T.Register;
+      T.Assert (Summary (Estimate) = "No print-time estimate.", "No estimate is described as none");
+
+      Estimate := (Phase => Estimate_Cancelled, File_Name => "a.gcode", others => <>);
+      T.Assert
+        (Summary (Estimate) = "The print-time estimate of a.gcode was cancelled.",
+         "A cancelled estimate names its file");
+
+      Estimate :=
+        (Phase         => Estimating,
+         File_Name     => "a.gcode",
+         Fraction_Read => 0.426,
+         Known_Time    => 3_725.4 * s,
+         Waits         => "Homing ×1",
+         others        => <>);
+      T.Assert
+        (Summary (Estimate)
+         = "Estimating a.gcode: 1:02:05 so far, 42% of the file accounted for. Plus waits of unknown length: "
+           & "Homing ×1.",
+         "A partial estimate gives the time so far and how much of the file it covers");
+
+      Estimate :=
+        (Phase                   => Estimated,
+         File_Name               => "a.gcode",
+         Fraction_Read           => 1.0,
+         Known_Time              => 59.6 * s,
+         Problem_Line            => 7,
+         Problem                 => "bad line",
+         Progress                => Running,
+         Executed_Line           => 3,
+         Remaining_Time          => 30.0 * s,
+         Error_Bound             => 2.0 * s,
+         Remaining_Unknown_Waits => 1,
+         others                  => <>);
+      T.Assert
+        (Summary (Estimate)
+         = "Estimated print time of a.gcode: 0:01:00. Past line 3, 0:00:30 left (within 0:00:02) and 1 waits of "
+           & "unknown length. The file would stop at line 7: bad line",
+         "A running file's progress and problem follow the estimate");
+
+      Estimate.Progress := Finished;
+      Estimate.Problem := "";
+      T.Assert
+        (Summary (Estimate) = "Estimated print time of a.gcode: 0:01:00. The file has been sent to the machine.",
+         "A finished file says so");
+   end Test_Summary;
 
    function All_Tests return Trendy_Test.Test_Group
    is ([Test_Exact_Without_Merging'Access,
@@ -445,9 +585,11 @@ package body Prunt.Print_Time_Estimates.Test is
         Test_Runs_Of_Unknown_Waits'Access,
         Test_Waits_Interspersed_With_Motion'Access,
         Test_Reasons'Access,
+        Test_Unexplained_Stops_Named_By_Line'Access,
         Test_Passes_Replace_Each_Other'Access,
         Test_Total_Survives_Released_Points'Access,
         Test_Refining_Passes_Shrink_Errors_Ahead'Access,
-        Test_Countdown'Access]);
+        Test_Countdown'Access,
+        Test_Summary'Access]);
 
 end Prunt.Print_Time_Estimates.Test;

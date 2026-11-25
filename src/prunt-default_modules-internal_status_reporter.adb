@@ -94,19 +94,127 @@ package body Prunt.Default_Modules.Internal_Status_Reporter is
            ["File name"    =>
               (Kind        => Status_Manager.String_Kind,
                Unit        => "",
-               Description => "Name of current g-code file.",
+               Description => "Name of the running g-code file.",
                Condition   => ""),
             "Current line" =>
               (Kind        => Status_Manager.Integer_Kind,
                Unit        => "",
-               Description => "Current line in g-code file.",
+               Description =>
+                 "Line of the running g-code file whose motion or block end, such as a heater wait, the machine has "
+                 & "most recently reached.",
                Condition   => ""),
             "Paused"       =>
               (Kind        => Status_Manager.Boolean_Kind,
                Unit        => "",
                Description => "True if printer is currently paused.",
+               Condition   => "")],
+         "Print estimate" =>
+           ["State"              =>
+              (Kind        => Status_Manager.String_Kind,
+               Unit        => "",
+               Description =>
+                 "State of the print-time estimate of the file that started last: none, estimating, estimated or "
+                 & "cancelled. Estimates assume that motion planning keeps up with the machine.",
+               Condition   => ""),
+            "File name"          =>
+              (Kind        => Status_Manager.String_Kind,
+               Unit        => "",
+               Description => "Name of the estimated g-code file.",
+               Condition   => ""),
+            "Accounted for"      =>
+              (Kind        => Status_Manager.Real_Kind,
+               Unit        => "%",
+               Description => "How much of the file the estimate has read.",
+               Condition   => ""),
+            "Total time"         =>
+              (Kind        => Status_Manager.Real_Kind,
+               Unit        => "s",
+               Description =>
+                 "Estimated time of the file's motion and of the waits whose length is known, or of the lines "
+                 & "accounted for so far while estimating.",
+               Condition   => ""),
+            "Running"            =>
+              (Kind        => Status_Manager.Boolean_Kind,
+               Unit        => "",
+               Description => "True while the estimated file is running.",
+               Condition   => ""),
+            "Time left"          =>
+              (Kind        => Status_Manager.Real_Kind,
+               Unit        => "s",
+               Description =>
+                 "Estimated time left of the running file's motion and known waits. Changes in the estimate are "
+                 & "eased in over a few seconds.",
+               Condition   => ""),
+            "Time left error"    =>
+              (Kind        => Status_Manager.Real_Kind,
+               Unit        => "s",
+               Description =>
+                 "How far the estimate behind the time left can be off because lines were merged to bound memory.",
+               Condition   => ""),
+            "Unknown waits"      =>
+              (Kind        => Status_Manager.Integer_Kind,
+               Unit        => "",
+               Description => "Stops in the file whose length can not be known in advance, such as heater waits.",
+               Condition   => ""),
+            "Unknown waits left" =>
+              (Kind        => Status_Manager.Integer_Kind,
+               Unit        => "",
+               Description => "Unknown waits that the running file has not reached.",
+               Condition   => ""),
+            "Waits"              =>
+              (Kind        => Status_Manager.String_Kind,
+               Unit        => "",
+               Description => "The reasons for the unknown waits and how many each has.",
+               Condition   => ""),
+            "Waits left"         =>
+              (Kind        => Status_Manager.String_Kind,
+               Unit        => "",
+               Description =>
+                 "The reasons for the unknown waits that the running file has not reached and how many each has.",
+               Condition   => ""),
+            "Problem line"       =>
+              (Kind        => Status_Manager.Integer_Kind,
+               Unit        => "",
+               Description => "Line at which the file would be rejected or stop the machine, or 0.",
+               Condition   => ""),
+            "Problem"            =>
+              (Kind        => Status_Manager.String_Kind,
+               Unit        => "",
+               Description => "Why the file would stop at the problem line.",
                Condition   => "")]];
    end Status_Schema;
+
+   procedure Report_Print_Estimate (Status_Ref : Status_Manager.Status_Emitter) is
+      use all type Print_Time_Estimates.Estimate_Phase;
+      use all type Print_Time_Estimates.Print_Progress;
+
+      Estimate : constant Print_Time_Estimates.Print_Time_Estimate := Get_Print_Time_Estimate;
+      Running  : constant Boolean := Estimate.Progress = Print_Time_Estimates.Running;
+   begin
+      Status_Ref.Set_Value
+        ("Print estimate",
+         "State",
+         Virtual_String'
+           (case Estimate.Phase is
+              when No_Estimate        => "none",
+              when Estimating         => "estimating",
+              when Estimated          => "estimated",
+              when Estimate_Cancelled => "cancelled"));
+      Status_Ref.Set_Value ("Print estimate", "File name", Estimate.File_Name);
+      Status_Ref.Set_Value ("Print estimate", "Accounted for", Estimate.Fraction_Read * 100.0);
+      Status_Ref.Set_Value ("Print estimate", "Total time", Estimate.Known_Time / s);
+      Status_Ref.Set_Value ("Print estimate", "Running", Running);
+      Status_Ref.Set_Value ("Print estimate", "Time left", (if Running then Estimate.Remaining_Time / s else 0.0));
+      Status_Ref.Set_Value ("Print estimate", "Time left error", (if Running then Estimate.Error_Bound / s else 0.0));
+      Status_Ref.Set_Value ("Print estimate", "Unknown waits", Estimate.Unknown_Waits);
+      Status_Ref.Set_Value
+        ("Print estimate", "Unknown waits left", (if Running then Estimate.Remaining_Unknown_Waits else 0));
+      Status_Ref.Set_Value ("Print estimate", "Waits", Estimate.Waits);
+      Status_Ref.Set_Value
+        ("Print estimate", "Waits left", (if Running then Estimate.Remaining_Waits else Virtual_String'("")));
+      Status_Ref.Set_Value ("Print estimate", "Problem line", Long_Long_Integer (Estimate.Problem_Line));
+      Status_Ref.Set_Value ("Print estimate", "Problem", Estimate.Problem);
+   end Report_Print_Estimate;
 
    task body Status_Updater is
       Status_Ref                   : Status_Manager.Status_Emitter;
@@ -151,6 +259,7 @@ package body Prunt.Default_Modules.Internal_Status_Reporter is
                Status_Ref.Set_Value ("Print status", "File name", Get_File_Name);
                Status_Ref.Set_Value ("Print status", "Current line", Long_Long_Integer (File_Line_Count'(Get_Line)));
                Status_Ref.Set_Value ("Print status", "Paused", Stepgen_Paused);
+               Report_Print_Estimate (Status_Ref);
             end;
 
             Next_Status_Report := Next_Status_Report + Ada.Real_Time.To_Time_Span (Status_Report_Period);

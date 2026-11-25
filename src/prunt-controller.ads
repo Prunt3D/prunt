@@ -220,6 +220,12 @@ package Prunt.Controller is
    procedure Submit_Gcode_File (Path : Virtual_String; Succeeded : out Boolean);
    --  Queue a G-code file for execution.
 
+   procedure Submit_Print_Time_Estimate (Path : Virtual_String; Succeeded : out Boolean);
+   --  Estimate the print time of a G-code file as if it started once the G-code queued before it has been
+   --  dispatched, without running it. Succeeded is set to False while G-code is queued or running or a file's moves
+   --  are still running, or if the file can not be opened. An estimate of another file that is still in progress is
+   --  cancelled, as only one estimate runs at a time. See Get_Print_Time_Estimate.
+
    procedure Cancel_Gcode (Succeeded : out Boolean);
    --  Cancel all pending G-code, stop motion, wait for the hardware to execute every queued command, and restart the
    --  runtime planners where the machine stopped. Raise Hardware_Communication_Error if the step generator could not
@@ -238,41 +244,8 @@ package Prunt.Controller is
    function Ready_For_Gcode return Boolean;
    --  Return True once the G-code processor task is running and ready to consume queued commands/files.
 
-   type Print_Time_Estimate_Phase is (No_Estimate, Estimating, Estimated, Estimate_Cancelled);
-
-   type Print_Progress is (Not_Running, Running, Finished);
-   --  Whether the estimated file is running on the machine. Running lasts until the motion of its last line has been
-   --  sent to the hardware, or until it is cancelled, which makes it Not_Running.
-
-   type Print_Time_Estimate is record
-      Phase         : Print_Time_Estimate_Phase := No_Estimate;
-      Known_Time    : Time := 0.0 * s;
-      --  Estimated time of the file's motion and of the waits whose length is known: the whole file once Estimated,
-      --  and the lines estimated so far while Estimating.
-      Error_Bound   : Time := 0.0 * s;
-      --  While the file runs, how far the estimate that Remaining_Time counts down from can be from what the planner
-      --  computed, because lines were merged to bound memory. Known_Time is exact.
-      Unknown_Waits : Long_Long_Integer := 0;
-      --  Stops whose length can not be known in advance, such as waiting for a heater or homing.
-      Problem_Line  : File_Line_Count := 0;
-      --  The line at which the file would be rejected or stop the machine, or 0 if it would run to its end.
-
-      Progress                : Print_Progress := Not_Running;
-      Executed_Line           : File_Line_Count := 0;
-      --  While the file runs, the last line that has run as far as the motion sent to the hardware shows.
-      Remaining_Time          : Time := 0.0 * s;
-      --  While the file runs, the estimated time left of its motion and known waits. It counts down between the
-      --  positions that the machine reports and holds while the machine waits, and changes in the estimate are eased
-      --  in over a few seconds, so a finish time computed from it does not jump. It covers the lines estimated so far
-      --  while Estimating.
-      Unsmoothed_Remaining    : Time := 0.0 * s;
-      --  While the file runs, the estimated time left from the last position that the machine reported, without
-      --  counting down from it or easing in changes.
-      Remaining_Unknown_Waits : Long_Long_Integer := 0;
-      --  While the file runs, the stops of unknown length still ahead.
-      Passes                  : Natural := 0;
-      --  How many times the whole file has been estimated. Passes after the first refine the lines that have not run.
-   end record;
+   subtype Print_Time_Estimate is Print_Time_Estimates.Print_Time_Estimate;
+   --  See Prunt.Print_Time_Estimates, which also declares its phase and progress types and their literals.
 
    function Get_Print_Time_Estimate return Print_Time_Estimate;
    --  Return the estimate of the file that started last and, while it runs, its progress. Estimates run in the
@@ -322,10 +295,12 @@ private
    --  Return the most recently reported executed cartesian position for status reporting.
 
    function Get_Current_File_Name return Virtual_String;
-   --  Return the path of the G-code file currently being consumed, or an empty string when none is active.
+   --  Return the path of the G-code file that is running, or an empty string when none is. A file runs from when the
+   --  G-code processor takes it until the hardware has executed the motion of its last line or it is cancelled.
 
    function Get_Current_File_Line return File_Line_Count;
-   --  Return the current one-based line number within the active G-code file.
+   --  Return the line of the running file whose motion or block end, such as a heater wait, the machine has most
+   --  recently reached, or 0 before any.
 
    function Primary_Axis_Is_Homed (Axis : Axis_Name) return Boolean;
    --  Return the homing state used by the primary planner.
@@ -358,11 +333,12 @@ private
         My_Default_Modules.Input_Switches (Input_Switch_Hardware => Hardware.Input_Switch_Hardware);
       package Internal_Status_Reporter is new
         My_Default_Modules.Internal_Status_Reporter
-          (Get_Position   => Get_Current_Position,
-           Get_File_Name  => Get_Current_File_Name,
-           Get_Line       => Get_Current_File_Line,
-           Stepgen_Paused => Stepgen_Paused,
-           Axis_Is_Homed  => Primary_Axis_Is_Homed);
+          (Get_Position            => Get_Current_Position,
+           Get_File_Name           => Get_Current_File_Name,
+           Get_Line                => Get_Current_File_Line,
+           Get_Print_Time_Estimate => Get_Print_Time_Estimate,
+           Stepgen_Paused          => Stepgen_Paused,
+           Axis_Is_Homed           => Primary_Axis_Is_Homed);
       package Fans is new My_Default_Modules.Fans (Fan_Hardware => Hardware.Fan_Hardware);
       package Tachometers is new My_Default_Modules.Tachometers (Tachometer_Hardware => Hardware.Tachometer_Hardware);
       package Motor_Drivers is new My_Default_Modules.Motor_Drivers;
@@ -425,15 +401,16 @@ private
       --  We use a package here rather than a protected object as this needs to be lock free to be used in the realtime
       --  path. In practice, a lock here would probably be fine, but it is still better to avoid it if we can.
 
-      procedure Reset (Pos : Position; Reset_Command_Index : Boolean);
+      procedure Reset (Pos : Position; Reset_Command_Index : Boolean; Corner : Planner_Corner_ID);
       --  Start again from Pos with nothing queued. Set Reset_Command_Index when the hardware's command indices start
       --  over. Leave it False when cancelling queued work, so that a position recorded against the last queued command
-      --  still counts as executed.
+      --  still counts as executed. Corner is the last primary planner corner sent to the hardware.
 
-      procedure Record_Queued_Position (Index : Command_Index; Pos : Position);
-      --  Record that the machine is at Pos once command Index has executed. Indices must not decrease. Several
-      --  positions may share an index and the last one wins, so a block end can record where the next block starts,
-      --  which differs from its last command's position after a position reset or a homing move.
+      procedure Record_Queued_Position (Index : Command_Index; Pos : Position; Corner : Planner_Corner_ID);
+      --  Record that the machine is at Pos once command Index has executed, and that the primary planner's corners up
+      --  to Corner were sent to the hardware before it. Indices and corners must not decrease. Several positions may
+      --  share an index and the last one wins, so a block end can record where the next block starts, which differs
+      --  from its last command's position after a position reset or a homing move.
 
       procedure Report (Index : Command_Index);
 
@@ -442,6 +419,10 @@ private
       function Is_Idle return Boolean;
       --  Return True when execution has caught up to every queued command.
 
+      function Get_Current_Corner return Planner_Corner_ID;
+      --  Return the last primary planner corner whose motion the hardware has reported executed. Unlike the step
+      --  generator's corner, which counts a corner once it has been sent, this trails the motion by at most a command.
+
       function Get_Current_Position return Position;
       --  Return the position recorded for the last executed command. Note that this function may return parts from
       --  different position reports while commands are executing. This is really only intended for retrieval of a
@@ -449,6 +430,7 @@ private
 
    private
       type Atomic_Command_Index is new Command_Index with Atomic, Volatile;
+      type Atomic_Corner_ID is new Planner_Corner_ID with Atomic, Volatile;
       type Atomic_Length is new Length with Atomic, Volatile;
 
       type Pending_Position_Ring_Index is new Positive range 1 .. Executed_Command_Position_Ring_Capacity
@@ -462,6 +444,9 @@ private
 
          Pos : Atomic_Position_Array := [others => Atomic_Length (0.0 * mm)];
          --  Queued cartesian position for this command.
+
+         Corner : Atomic_Corner_ID := 0;
+         --  Last primary planner corner sent before this command.
       end record;
 
       type Pending_Position_Slots is array (Pending_Position_Ring_Index) of Pending_Position_Slot;
@@ -486,6 +471,15 @@ private
       --  Next ring slot the consumer will examine when advancing executed position state. The ring is empty when this
       --  matches Pending_Position_Write_Slot.
 
+      type Read_Slot_Move_Count is mod 2**32
+      with Atomic, Volatile;
+
+      Read_Slot_Moves : Read_Slot_Move_Count := 0;
+      --  Counts the moves of Pending_Position_Read_Slot, each counted after any committed state it carries is written
+      --  and before the move. A reader that finds the same count before and after reading the ring has read no entry
+      --  that was overwritten meanwhile, which comparing the slot itself does not show once it has gone all the way
+      --  round the ring.
+
       Pending_Positions : Pending_Position_Slots := [others => <>];
       --  Fixed-capacity SPSC ring carrying queued positions from step generation to execution reporting.
 
@@ -494,6 +488,9 @@ private
 
       Current_Position_Data : Atomic_Position_Array := [others => Atomic_Length (0.0 * mm)];
       --  Last committed executed cartesian position.
+
+      Current_Corner_Data : Atomic_Corner_ID := 0;
+      --  Last committed executed primary planner corner.
    end Last_Command_Executed;
 
    use type Module_Maps.Map;
@@ -876,6 +873,7 @@ private
         My_Update_Checker           => My_Update_Checker,
         Submit_Gcode_Command        => Submit_Gcode_Command,
         Submit_Gcode_File           => Submit_Gcode_File,
+        Submit_Print_Time_Estimate  => Submit_Print_Time_Estimate,
         Pause_Stepgen               => My_Step_Generator.Pause,
         Resume_Stepgen              => My_Step_Generator.Resume,
         Cancel_Gcode                => Cancel_Gcode,
@@ -963,6 +961,8 @@ private
       procedure Mark_Running (Command_ID : Gcode_Command_ID; Changed : out Boolean);
       procedure Mark_Terminal (Command_ID : Gcode_Command_ID; Changed : out Boolean);
       function Is_Active (Command_ID : Gcode_Command_ID) return Boolean;
+      function Any_Active return Boolean;
+      --  Return whether an interactive command or control request is queued or running.
       procedure Cancel_All (Command_IDs : out Gcode_Command_ID_Vectors.Vector);
       procedure Reset;
    private

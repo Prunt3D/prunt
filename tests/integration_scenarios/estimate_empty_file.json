@@ -1,0 +1,17 @@
+{
+  "description": "Run a file with no lines. Its estimate completes, rather than waiting for the end of a pass that it never recognises, the file is shown to finish, and reading the progress of its only corner, which is on line 0, does not fail. A command after it still runs.",
+  "config": {},
+  "actions": [
+    { "kind": "submit_gcode", "command": "G28" },
+    { "kind": "wait_idle", "timeout_s": 5.0 },
+    { "kind": "submit_gcode_file", "commands": [] },
+    { "kind": "wait_idle", "timeout_s": 10.0 },
+    { "kind": "submit_gcode", "command": "G1 X5 Y5 F3000" },
+    { "kind": "wait_idle", "timeout_s": 10.0 }
+  ],
+  "expect": {
+    "final_position": { "X": 5.0, "Y": 5.0, "Z": 0.0, "E": 0.0 },
+    "position_tolerance": 0.05,
+    "estimate": { "timeout_s": 30.0, "unknown_waits": 0, "problem_line": 0, "finished": true }
+  }
+}

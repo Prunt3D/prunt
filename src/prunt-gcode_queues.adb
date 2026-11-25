@@ -130,9 +130,37 @@ package body Prunt.Gcode_Queues is
          end if;
       end Try_Set_File;
 
+      procedure Try_Set_Estimate (File_Name : Virtual_String; Succeeded : out Boolean) is
+      begin
+         Succeeded := False;
+         if Is_Open (Current_File) or else Current_Command /= "" or else Is_Open (Pending_Estimate) then
+            return;
+         end if;
+
+         begin
+            Open (Pending_Estimate, File_Name);
+         exception
+            when Ada.IO_Exceptions.Name_Error | Ada.IO_Exceptions.Use_Error | Ada.IO_Exceptions.Device_Error =>
+               return;
+         end;
+         Estimate_Name := File_Name;
+         Estimate_Announced := False;
+         Succeeded := True;
+      end Try_Set_Estimate;
+
+      procedure Take_Pending_Estimate (Reader : in out Line_Reader) is
+      begin
+         if Estimate_Announced then
+            Move (Source => Pending_Estimate, Target => Reader);
+            Estimate_Announced := False;
+         else
+            Close (Reader);
+         end if;
+      end Take_Pending_Estimate;
+
       procedure Take_Estimate_Reader (Reader : in out Line_Reader) is
       begin
-         Move (Source => Estimate_Reader, Target => Reader);
+         Move (Source => Started_Reader, Target => Reader);
       end Take_Estimate_Reader;
 
       procedure Close_Current_File is
@@ -155,6 +183,7 @@ package body Prunt.Gcode_Queues is
       procedure Cancel_File is
       begin
          Close_Current_File;
+         Close (Started_Reader);
       end Cancel_File;
 
       procedure Try_Set_Command (Command : Virtual_String; Command_ID : Gcode_Command_ID; Succeeded : out Boolean) is
@@ -178,6 +207,8 @@ package body Prunt.Gcode_Queues is
       begin
          Cancel_File;
          Cancel_Command;
+         Close (Pending_Estimate);
+         Estimate_Announced := False;
          Cancellation_Count := @ + 1;
       end Cancel_All;
 
@@ -203,7 +234,10 @@ package body Prunt.Gcode_Queues is
 
       entry Get_Next_Line
         (Line : out Virtual_String; Source : out Queue_Item_Source; End_Of_Item : out Boolean; Stopped : out Boolean)
-        when Stop_Requested or else Is_Open (Current_File) or else Current_Command /= ""
+        when Stop_Requested
+          or else Is_Open (Current_File)
+          or else Current_Command /= ""
+          or else (Is_Open (Pending_Estimate) and then not Estimate_Announced)
       is
       begin
          if Stop_Requested then
@@ -212,21 +246,41 @@ package body Prunt.Gcode_Queues is
             End_Of_Item := False;
             Stopped := True;
             Stop_Requested := False;
+         elsif Is_Open (Pending_Estimate) and then not Estimate_Announced then
+            --  It was queued while nothing else was, so whatever is queued now came after it.
+            Line := "";
+            Source :=
+              (Kind        => Estimate_Item,
+               Generation  => Cancellation_Count,
+               File_Name   => Estimate_Name,
+               Line_Number => 0);
+            End_Of_Item := True;
+            Stopped := False;
+            Estimate_Announced := True;
          elsif Is_Open (Current_File) then
+            --  The file is closed once its last line is read, so it is only at its end here if it has no lines. GNAT
+            --  also counts a file holding just a line terminator as having none. Such a file still ends, with an empty
+            --  line 0, so that the consumer sees it start and finish.
             if End_Of_File (Current_File) then
-               --  The file could be empty so we need to check this before returning a line.
-               Close_Current_File;
-               requeue Get_Next_Line with abort;
+               Line := "";
+               End_Of_Item := True;
+            else
+               Read_Line (Current_File, Line);
+               End_Of_Item := End_Of_File (Current_File);
             end if;
 
-            Read_Line (Current_File, Line);
             Source :=
               (Kind        => File_Item,
                Generation  => Cancellation_Count,
                File_Name   => Current_File_Name,
                Line_Number => Line_Number (Current_File));
-            End_Of_Item := End_Of_File (Current_File);
             Stopped := False;
+
+            if Source.Line_Number <= 1 then
+               --  Hand the estimate reader over with the first line, as the file may end with it and another file may
+               --  be set before the consumer takes the reader.
+               Move (Source => Estimate_Reader, Target => Started_Reader);
+            end if;
 
             if End_Of_Item then
                Close_Current_File;

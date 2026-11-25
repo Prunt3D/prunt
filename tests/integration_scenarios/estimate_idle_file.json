@@ -1,0 +1,63 @@
+{
+  "description": "Estimate a file without running it while the machine is idle, from a feedrate that an earlier command set and the file relies on, then run it and check that the manual estimate matches the time its commands take. Asking for an estimate while the file is running is refused.",
+  "config": {},
+  "actions": [
+    {
+      "kind": "submit_gcode",
+      "command": "G28"
+    },
+    {
+      "kind": "wait_idle",
+      "timeout_s": 5.0
+    },
+    {
+      "kind": "submit_gcode",
+      "command": "G1 X10 Y10 Z1 F1200"
+    },
+    {
+      "kind": "wait_idle",
+      "timeout_s": 10.0
+    },
+    {
+      "kind": "estimate_gcode_file",
+      "path": "integration_traces/manual_estimate.gcode",
+      "commands": [
+        "G90",
+        "G1 X60 Y10",
+        "G1 X60 Y40",
+        "G4 P200",
+        "G1 X10 Y40",
+        "G1 X10 Y10"
+      ]
+    },
+    {
+      "kind": "submit_gcode_file",
+      "path": "integration_traces/manual_estimate.gcode"
+    },
+    {
+      "kind": "estimate_gcode_file",
+      "path": "integration_traces/manual_estimate.gcode",
+      "expect_rejected": true
+    },
+    {
+      "kind": "wait_idle",
+      "timeout_s": 60.0
+    }
+  ],
+  "expect": {
+    "final_position": {
+      "X": 10.0,
+      "Y": 10.0,
+      "Z": 1.0,
+      "E": 0.0
+    },
+    "position_tolerance": 0.05,
+    "estimate": {
+      "time_matches_samples_within": 0.005,
+      "manual_time_matches_samples_within": 0.005,
+      "unknown_waits": 0,
+      "problem_line": 0,
+      "finished": true
+    }
+  }
+}

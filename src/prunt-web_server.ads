@@ -51,6 +51,7 @@ generic
      procedure Submit_Gcode_Command
        (Command : Virtual_String; Succeeded : out Boolean; Command_ID : out Gcode_Command_ID);
    with procedure Submit_Gcode_File (Path : Virtual_String; Succeeded : out Boolean);
+   with procedure Submit_Print_Time_Estimate (Path : Virtual_String; Succeeded : out Boolean);
    with procedure Pause_Stepgen;
    with procedure Resume_Stepgen;
    with procedure Cancel_Gcode (Succeeded : out Boolean);

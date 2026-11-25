@@ -64,7 +64,9 @@ package Prunt.Gcode_Queues is
    --  Close Target, give it the file and position of Source, and leave Source closed. Does nothing if Source and
    --  Target are the same reader.
 
-   type Queue_Item_Kind is (Command_Item, File_Item);
+   type Queue_Item_Kind is (Command_Item, File_Item, Estimate_Item);
+   --  An Estimate_Item has no line. It asks the consumer to estimate the print time of File_Name, with the reader that
+   --  Queue.Take_Pending_Estimate hands over, from the state that the G-code before it left.
 
    type Cancellation_Generation is mod 2**64;
    --  Counts the calls to Queue.Cancel_All.
@@ -77,9 +79,10 @@ package Prunt.Gcode_Queues is
          when Command_Item =>
             Command_ID : Gcode_Command_ID := 0;
 
-         when File_Item =>
+         when File_Item | Estimate_Item =>
             File_Name   : Virtual_String;
             Line_Number : File_Line_Count := 0;
+            --  Always 0 for an Estimate_Item, and for the File_Item of a file with no lines.
       end case;
    end record;
    --  Immutable origin information captured when a line is removed from the queue.
@@ -92,9 +95,19 @@ package Prunt.Gcode_Queues is
       --  readers see the same file even if an upload replaces it later. A failure of that second open only means that
       --  there is no estimate reader.
 
+      procedure Try_Set_Estimate (File_Name : Virtual_String; Succeeded : out Boolean);
+      --  Queue a print-time estimate of File_Name and open a reader of it. Succeeded is set to False if a file,
+      --  command or estimate is already queued or running, or if opening the file fails as in Try_Set_File.
+      --  Get_Next_Line then returns an Estimate_Item before any file or command queued later.
+
+      procedure Take_Pending_Estimate (Reader : in out Line_Reader);
+      --  Move the reader of the estimate that Get_Next_Line last returned an Estimate_Item for into Reader, see Move.
+      --  Reader is left closed if Cancel_All has dropped the estimate.
+
       procedure Take_Estimate_Reader (Reader : in out Line_Reader);
-      --  Move the second reader of the current file into Reader, see Move. Reader is left closed if there is none or
-      --  it has already been taken. An untaken reader is closed when its file finishes or is cancelled.
+      --  Move the second reader of the file whose first line Get_Next_Line last returned into Reader, see Move. Reader
+      --  is left closed if there is none or it has already been taken. The reader is kept after its file ends, as that
+      --  line may be the last, until it is taken, the first line of another file is returned, or Cancel_File runs.
 
       procedure Stop_Waiting;
       --  Wake any task blocked in Get_Next_Line and have its next call return with Stopped = True.
@@ -103,7 +116,7 @@ package Prunt.Gcode_Queues is
       --  Clear an unconsumed stop request between controller runs, after the previous consumer has terminated.
 
       procedure Cancel_File;
-      --  Cancel the currently enqueued or running file.
+      --  Cancel the currently enqueued or running file, and close any estimate reader that was not taken.
 
       procedure Try_Set_Command (Command : Virtual_String; Command_ID : Gcode_Command_ID; Succeeded : out Boolean);
       --  Set a command to run as soon as possible. Will only succeed if no file is enqueued or running and no command
@@ -135,18 +148,27 @@ package Prunt.Gcode_Queues is
       --  Try_Set_File will succeed. Once a direct command is read then Try_Set_Command will succeed as long as there
       --  is not also a file queued.
       --
-      --  End_Of_Item is set to True when Line is the final line for the submitted command or file item.
+      --  End_Of_Item is set to True when Line is the final line for the submitted command or file item. A file with no
+      --  lines is returned as one empty line numbered 0 with End_Of_Item set.
       --
       --  Stopped is set to True when Stop_Waiting has been requested and no line should be processed.
    private
       procedure Close_Current_File;
-      --  Close the current file and its estimate reader if it was not taken.
+      --  Close the current file and its estimate reader if Get_Next_Line has not handed it over.
 
       Current_File       : Line_Reader;
       Estimate_Reader    : Line_Reader;
+      --  The second reader of the current file, until Get_Next_Line returns its first line.
+      Started_Reader     : Line_Reader;
+      --  The second reader of the file whose first line Get_Next_Line last returned, until Take_Estimate_Reader.
       Current_File_Name  : Virtual_String := "";
       Current_Command    : Virtual_String := "";
       Current_Command_ID : Gcode_Command_ID := 0;
+      Pending_Estimate   : Line_Reader;
+      Estimate_Name      : Virtual_String := "";
+      Estimate_Announced : Boolean := False;
+      --  A queued estimate's reader and file, and whether Get_Next_Line has returned its Estimate_Item. An estimate is
+      --  queued while its reader is open.
       Stop_Requested     : Boolean := False;
       Cancellation_Count : Cancellation_Generation := 0;
    end Queue;

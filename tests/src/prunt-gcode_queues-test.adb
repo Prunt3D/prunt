@@ -218,7 +218,7 @@ package body Prunt.Gcode_Queues.Test is
       Q.Cancel_Command;
    end Test_Conflicts;
 
-   procedure Test_Empty_File_Requeue (T : in out Trendy_Test.Operation'Class) is
+   procedure Test_Empty_File_Ends (T : in out Trendy_Test.Operation'Class) is
    begin
       T.Register;
 
@@ -229,6 +229,7 @@ package body Prunt.Gcode_Queues.Test is
       Source      : Queue_Item_Source;
       End_Of_Item : Boolean;
       Stopped     : Boolean;
+      Reader      : Line_Reader;
       Q           : Queue;
 
       Mockable.Text_IO.Create (File, Mockable.Text_IO.Out_File, Filename);
@@ -239,11 +240,33 @@ package body Prunt.Gcode_Queues.Test is
 
       select
          Q.Get_Next_Line (Line, Source, End_Of_Item, Stopped);
-         T.Fail ("Should have requeued/blocked on empty file");
+         T.Assert (Line.Is_Empty, "An empty file has an empty final line");
+         T.Assert (Source.Kind = File_Item, "Wrong item kind for an empty file");
+         T.Assert (Source.File_Name = +Filename, "The final line of an empty file names it");
+         T.Assert (Source.Line_Number = 0, "The final line of an empty file is line 0");
+         T.Assert (End_Of_Item, "An empty file ends its item");
+         T.Assert (not Stopped, "An empty file should not stop the queue");
       else
-         T.Assert (Q.Get_Current_File = "", "File should be closed/cleared");
+         T.Fail ("An empty file should end instead of blocking");
       end select;
-   end Test_Empty_File_Requeue;
+
+      T.Assert (Q.Get_Current_File = "", "An empty file should be closed once it ends");
+      Q.Take_Estimate_Reader (Reader);
+      T.Assert
+        (Is_Open (Reader) and then End_Of_File (Reader), "An empty file's estimate reader is handed over at its end");
+      Close (Reader);
+
+      select
+         Q.Get_Next_Line (Line, Source, End_Of_Item, Stopped);
+         T.Fail ("Nothing should follow the end of an empty file");
+      else
+         null;
+      end select;
+
+      Q.Try_Set_File (+Filename, Succeeded);
+      T.Assert (Succeeded, "A file may be queued after an empty file ends");
+      Q.Cancel_File;
+   end Test_Empty_File_Ends;
 
    procedure Test_Exception_In_Try_Set_File (T : in out Trendy_Test.Operation'Class) is
    begin
@@ -502,6 +525,8 @@ package body Prunt.Gcode_Queues.Test is
 
       Q.Try_Set_File (+Filename, Succeeded);
       T.Assert (Succeeded, "Failed to queue file");
+      Q.Take_Estimate_Reader (Reader);
+      T.Assert (not Is_Open (Reader), "The estimate reader is only handed over with the first line");
       Q.Get_Next_Line (Line, Source, End_Of_Item, Stopped);
       Q.Take_Estimate_Reader (Reader);
       T.Assert (Is_Open (Reader), "The file is opened a second time for estimates");
@@ -526,8 +551,127 @@ package body Prunt.Gcode_Queues.Test is
       T.Assert (Succeeded, "Failed to queue file again");
       Q.Cancel_File;
       Q.Take_Estimate_Reader (Reader);
-      T.Assert (not Is_Open (Reader), "Cancelling a file frees an estimate reader that was not taken");
+      T.Assert (not Is_Open (Reader), "Cancelling a file closes an estimate reader that was not handed over");
+
+      Q.Try_Set_File (+Filename, Succeeded);
+      T.Assert (Succeeded, "Failed to queue file a third time");
+      Q.Get_Next_Line (Line, Source, End_Of_Item, Stopped);
+      Q.Cancel_All;
+      Q.Take_Estimate_Reader (Reader);
+      T.Assert
+        (not Is_Open (Reader), "Cancelling a file closes an estimate reader that was handed over but not taken");
    end Test_Estimate_Reader;
+
+   procedure Test_Estimate_Reader_Of_One_Line_File (T : in out Trendy_Test.Operation'Class) is
+   begin
+      T.Register;
+
+      Q           : Queue;
+      Short_Name  : constant String := Prunt.Next_Test_Filename;
+      Long_Name   : constant String := Prunt.Next_Test_Filename;
+      File        : Mockable.Text_IO.File_Type;
+      Succeeded   : Boolean;
+      Line        : Virtual_String;
+      Source      : Queue_Item_Source;
+      End_Of_Item : Boolean;
+      Stopped     : Boolean;
+      Reader      : Line_Reader;
+
+      Mockable.Text_IO.Create (File, Mockable.Text_IO.Out_File, Short_Name);
+      File.Put_Line ("G1 X10");
+      File.Close;
+      Mockable.Text_IO.Create (File, Mockable.Text_IO.Out_File, Long_Name);
+      File.Put_Line ("G1 Y10");
+      File.Put_Line ("G1 Z10");
+      File.Close;
+
+      Q.Try_Set_File (+Short_Name, Succeeded);
+      T.Assert (Succeeded, "Failed to queue the one-line file");
+      Q.Get_Next_Line (Line, Source, End_Of_Item, Stopped);
+      T.Assert (Line = "G1 X10" and then End_Of_Item, "The only line ends the file");
+
+      --  The file has ended, so another may be set before the consumer takes the first file's reader.
+      Q.Try_Set_File (+Long_Name, Succeeded);
+      T.Assert (Succeeded, "A file may be queued once the one-line file ends");
+      Q.Take_Estimate_Reader (Reader);
+      T.Assert (Is_Open (Reader), "The reader of a file that ended with its first line is kept");
+      Read_Line (Reader, Line);
+      T.Assert (Line = "G1 X10", "The kept reader is that of the file whose line was returned");
+      Q.Take_Estimate_Reader (Reader);
+      T.Assert (not Is_Open (Reader), "The next file's reader waits for its first line, and taking closes the last");
+
+      Q.Get_Next_Line (Line, Source, End_Of_Item, Stopped);
+      Q.Take_Estimate_Reader (Reader);
+      T.Assert (Is_Open (Reader), "The next file's reader is handed over with its first line");
+      Read_Line (Reader, Line);
+      T.Assert (Line = "G1 Y10", "The next file's reader reads that file");
+      Close (Reader);
+      Q.Cancel_File;
+   end Test_Estimate_Reader_Of_One_Line_File;
+
+   procedure Test_Estimate_Item (T : in out Trendy_Test.Operation'Class) is
+   begin
+      T.Register;
+
+      Q           : Queue;
+      Filename    : constant String := Prunt.Next_Test_Filename;
+      File        : Mockable.Text_IO.File_Type;
+      Succeeded   : Boolean;
+      Line        : Virtual_String;
+      Source      : Queue_Item_Source;
+      End_Of_Item : Boolean;
+      Stopped     : Boolean;
+      Reader      : Line_Reader;
+
+      Mockable.Text_IO.Create (File, Mockable.Text_IO.Out_File, Filename);
+      File.Put_Line ("G1 X10");
+      File.Close;
+
+      Q.Try_Set_Estimate (+"no_such_file_for_an_estimate", Succeeded);
+      T.Assert (not Succeeded, "A file that can not be opened is not estimated");
+
+      Q.Try_Set_Estimate (+Filename, Succeeded);
+      T.Assert (Succeeded, "An idle queue accepts an estimate");
+      Q.Try_Set_Estimate (+Filename, Succeeded);
+      T.Assert (not Succeeded, "Only one estimate is queued at a time");
+      Q.Take_Pending_Estimate (Reader);
+      T.Assert (not Is_Open (Reader), "The reader is only handed over once Get_Next_Line has returned the estimate");
+
+      Q.Try_Set_Command (+"G28", 7, Succeeded);
+      T.Assert (Succeeded, "A command may be queued after an estimate");
+      Q.Get_Next_Line (Line, Source, End_Of_Item, Stopped);
+      T.Assert
+        (Source.Kind = Estimate_Item
+         and then Source.File_Name = +Filename
+         and then End_Of_Item
+         and then not Stopped
+         and then Line = "",
+         "The estimate comes before anything queued after it, without a line");
+      Q.Take_Pending_Estimate (Reader);
+      T.Assert (Is_Open (Reader), "The estimate's reader is handed over");
+      Read_Line (Reader, Line);
+      T.Assert (Line = "G1 X10", "The estimate reader starts at the first line");
+      Close (Reader);
+
+      Q.Get_Next_Line (Line, Source, End_Of_Item, Stopped);
+      T.Assert (Source.Kind = Command_Item and then Line = "G28", "The command follows the estimate");
+
+      Q.Try_Set_File (+Filename, Succeeded);
+      T.Assert (Succeeded, "Failed to queue file");
+      Q.Try_Set_Estimate (+Filename, Succeeded);
+      T.Assert (not Succeeded, "An estimate is refused while a file is queued");
+      Q.Cancel_All;
+
+      Q.Try_Set_Estimate (+Filename, Succeeded);
+      T.Assert (Succeeded, "An idle queue accepts an estimate again");
+      Q.Get_Next_Line (Line, Source, End_Of_Item, Stopped);
+      Q.Cancel_All;
+      Q.Take_Pending_Estimate (Reader);
+      T.Assert (not Is_Open (Reader), "Cancelling closes an estimate that was not taken");
+      Q.Try_Set_Estimate (+Filename, Succeeded);
+      T.Assert (Succeeded, "A cancelled estimate does not block the next");
+      Q.Cancel_All;
+   end Test_Estimate_Item;
 
    function All_Tests return Trendy_Test.Test_Group is
    begin
@@ -540,13 +684,15 @@ package body Prunt.Gcode_Queues.Test is
          Test_Cancel_File_No_File'Unrestricted_Access,
          Test_Command_Queue_Success'Unrestricted_Access,
          Test_Conflicts'Unrestricted_Access,
-         Test_Empty_File_Requeue'Unrestricted_Access,
+         Test_Empty_File_Ends'Unrestricted_Access,
          Test_Exception_In_Try_Set_File'Unrestricted_Access,
          Test_Execution_Order'Unrestricted_Access,
          Test_File_Queue_Success'Unrestricted_Access,
          Test_File_Item_Boundary_With_Trailing_Comments'Unrestricted_Access,
          Test_Line_Reader'Unrestricted_Access,
          Test_Estimate_Reader'Unrestricted_Access,
+         Test_Estimate_Reader_Of_One_Line_File'Unrestricted_Access,
+         Test_Estimate_Item'Unrestricted_Access,
          Test_Stop_Waiting'Unrestricted_Access];
    end All_Tests;
 

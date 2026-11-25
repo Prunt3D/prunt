@@ -279,6 +279,15 @@ input:focus-visible + .slider { outline: 2px solid var(--focus); outline-offset:
   font-family: var(--font-mono); font-size: 11px; font-weight: 700; letter-spacing: .09em; text-transform: uppercase;
 }
 .st-wait span { padding: 4px 10px; font-size: 14px; overflow-wrap: anywhere; }
+/* Print-time estimate: a bar of the estimated time done, the time left, and notes on what it can not predict. */
+.st-estimate { margin-top: var(--space-4); padding-top: var(--space-3); border-top: var(--stroke-hair) solid var(--construction); }
+.st-progress { height: 8px; margin-bottom: var(--space-2); border: var(--stroke-frame) solid var(--ink); background: var(--sheet); }
+.st-progress-fill { height: 100%; width: 0; background: var(--rev); }
+.st-estimate-main { font-family: var(--font-mono); font-size: 18px; line-height: 1.3; font-variant-numeric: tabular-nums; }
+.st-estimate-detail { margin-top: 2px; font-family: var(--font-mono); font-size: 13px; color: var(--ink-muted); overflow-wrap: anywhere; }
+.st-problem { border-color: var(--fault); }
+.st-problem b { border-right-color: var(--fault); color: var(--fault); }
+.st-estimate-note { margin: var(--space-2) 0 0; font-size: 12px; color: var(--ink-muted); }
 
 /* Position: a digital readout. */
 .st-cell { container-type: inline-size; }
@@ -430,8 +439,13 @@ input:focus-visible + .slider { outline: 2px solid var(--focus); outline-offset:
 .drop-zone:hover, .drop-zone.dragover { border-style: solid; background-color: var(--ref-soft); color: var(--ink); }
 
 .file-list { list-style: none; display: flex; flex-direction: column; max-height: 240px; overflow-y: auto; border-top: var(--stroke-hair) solid var(--construction); }
-.file-list li { display: flex; justify-content: space-between; align-items: center; gap: var(--space-3); padding: var(--space-2) 0; border-bottom: var(--stroke-hair) solid var(--construction); }
+.file-list li { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: var(--space-3); padding: var(--space-2) 0; border-bottom: var(--stroke-hair) solid var(--construction); }
 .file-list li > span { min-width: 0; overflow-wrap: anywhere; font-family: var(--font-mono); font-size: 13px; }
+/* A row's buttons wrap under the file's name and estimate when the list is too narrow for both. */
+.file-info { display: flex; flex: 1 1 16ch; flex-direction: column; gap: 2px; min-width: 0; }
+.file-name { overflow-wrap: anywhere; font-family: var(--font-mono); font-size: 13px; }
+.file-estimate { overflow-wrap: anywhere; font-family: var(--font-mono); font-size: 12px; color: var(--ink-muted); }
+.file-estimate[data-tone="fault"] { color: var(--fault); }
 .file-list li:hover { background: var(--ref-soft); }
 .file-actions { display: flex; flex-shrink: 0; flex-wrap: wrap; gap: 6px; }
 .system-actions-section { gap: var(--space-3); }

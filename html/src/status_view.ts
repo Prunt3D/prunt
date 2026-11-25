@@ -94,6 +94,7 @@ const FEEDBACK_CLEAR_MS = 4000;
 const PLOT_FONT = '11px "B612 Mono", ui-monospace, monospace';
 
 const REPORTER = 'Internal Status Reporter';
+const ESTIMATE = 'Print estimate';
 const BLOCKING = 'Blocking Tracker';
 const MACHINE_NAME = 'Machine Name';
 const MOTION = 'Motion';
@@ -573,6 +574,117 @@ function machineState(): { label: string; tone: string } {
     return { label: t('ui.status.state.idle', 'Idle'), tone: 'idle' };
 }
 
+// Hours, minutes and seconds, as the controller writes estimates in its log.
+export function formatDuration(seconds: number): string {
+    if (!Number.isFinite(seconds)) return '—';
+    const total = Math.max(0, Math.round(seconds));
+    const pad = (n: number) => String(n).padStart(2, '0');
+    return `${Math.floor(total / 3600)}:${pad(Math.floor(total / 60) % 60)}:${pad(total % 60)}`;
+}
+
+function formatClock(date: Date): string {
+    const options: Intl.DateTimeFormatOptions = { hour: '2-digit', minute: '2-digit' };
+    try {
+        return date.toLocaleTimeString(getActiveLocale(), options);
+    } catch {
+        return date.toLocaleTimeString(undefined, options);
+    }
+}
+
+// The print-time estimate of the file that started last, from the status reporter's "Print estimate" group. While the
+// file runs it shows the time left and a bar of the estimated time done; the controller eases changes in the estimate,
+// so the finish time does not jump. Waits of unknown length, such as heater waits, are listed rather than guessed at,
+// and a line that would end the file is shown before the file gets there.
+function buildEstimate(cell: HTMLElement): () => void {
+    const block = el('div', 'st-estimate');
+    const bar = el('div', 'st-progress');
+    bar.setAttribute('role', 'progressbar');
+    bar.setAttribute('aria-valuemin', '0');
+    bar.setAttribute('aria-valuemax', '100');
+    const fill = el('div', 'st-progress-fill');
+    bar.appendChild(fill);
+    const headline = el('div', 'st-estimate-main');
+    const detail = el('div', 'st-estimate-detail');
+    const waits = el('div', 'st-estimate-detail');
+    const problem = el('div', 'st-wait st-problem');
+    const problemText = el('span');
+    problem.append(el('b', '', t('ui.status.estimate.problemLabel', 'Will stop')), problemText);
+    const note = el('p', 'st-estimate-note', t('ui.status.estimate.assumption', 'Estimates assume that motion planning keeps up with the machine.'));
+    block.append(bar, headline, detail, waits, problem, note);
+    cell.appendChild(block);
+
+    return () => {
+        const phase = stringAt(REPORTER, ESTIMATE, 'State');
+        block.hidden = !hasGroup(REPORTER, ESTIMATE) || phase === '' || phase === 'none';
+        if (block.hidden) return;
+
+        const running = valueAt(REPORTER, ESTIMATE, 'Running') === true;
+        const total = numberAt(REPORTER, ESTIMATE, 'Total time');
+        const left = numberAt(REPORTER, ESTIMATE, 'Time left');
+        const error = numberAt(REPORTER, ESTIMATE, 'Time left error');
+        const unknown = numberAt(REPORTER, ESTIMATE, 'Unknown waits');
+        const unknownLeft = numberAt(REPORTER, ESTIMATE, 'Unknown waits left');
+        // While the file runs, only the reasons for the waits it has not reached.
+        const reasons = stringAt(REPORTER, ESTIMATE, running ? 'Waits left' : 'Waits');
+        const name = stringAt(REPORTER, ESTIMATE, 'File name');
+        const shortName = name.split('/').pop() ?? name;
+
+        const showBar = phase === 'estimated' && running && total > 0;
+        bar.hidden = !showBar;
+        if (showBar) {
+            const done = Math.min(100, Math.max(0, 100 * (1 - left / total)));
+            setStyle(fill, 'width', `${done.toFixed(1)}%`);
+            const rounded = String(Math.round(done));
+            if (bar.getAttribute('aria-valuenow') !== rounded) bar.setAttribute('aria-valuenow', rounded);
+        }
+
+        let main = '';
+        let sub = '';
+        if (phase === 'estimating') {
+            main = t('ui.status.estimate.estimating', 'Estimating print time');
+            sub = t('ui.status.estimate.soFar', '{time} so far, {percent} of {file} accounted for', {
+                time: formatDuration(total),
+                percent: formatPercent(numberAt(REPORTER, ESTIMATE, 'Accounted for') / 100),
+                file: shortName,
+            });
+        } else if (phase === 'cancelled') {
+            main = t('ui.status.estimate.cancelled', 'Estimate of {file} cancelled', { file: shortName });
+        } else if (running) {
+            main = t('ui.status.estimate.left', '{time} left', { time: formatDuration(left) });
+            if (Number.isFinite(error) && error >= 1) main += ` ${t('ui.status.estimate.within', '(± {time})', { time: formatDuration(error) })}`;
+            if (unknownLeft > 0) {
+                sub = t('ui.status.estimate.finishAfterWaits', 'Done about {time}, after the waits below', { time: formatClock(new Date(Date.now() + left * 1000)) });
+            } else {
+                sub = t('ui.status.estimate.finish', 'Done about {time}', { time: formatClock(new Date(Date.now() + left * 1000)) });
+            }
+            sub += ` · ${t('ui.status.estimate.total', 'Estimated {time} in all', { time: formatDuration(total) })}`;
+        } else {
+            main = t('ui.status.estimate.estimated', 'Estimated {time}', { time: formatDuration(total) });
+            sub = shortName;
+        }
+        setText(headline, main);
+        setText(detail, sub);
+        detail.hidden = sub === '';
+
+        const waitCount = running ? unknownLeft : unknown;
+        waits.hidden = !(waitCount > 0);
+        setText(waits, waitCount > 0
+            ? t(running ? 'ui.status.estimate.waitsLeft' : 'ui.status.estimate.waits',
+                running ? 'Plus {count} waits of unknown length ahead: {reasons}' : 'Plus {count} waits of unknown length: {reasons}',
+                { count: formatNumber(waitCount, 0, true), reasons })
+            : '');
+
+        const problemLine = numberAt(REPORTER, ESTIMATE, 'Problem line');
+        problem.hidden = !(problemLine > 0);
+        setText(problemText, problemLine > 0
+            ? t('ui.status.estimate.problem', 'Line {line}: {reason}', {
+                line: formatNumber(problemLine, 0, true),
+                reason: stringAt(REPORTER, ESTIMATE, 'Problem'),
+            })
+            : '');
+    };
+}
+
 function buildMachineCell(cell: HTMLElement, title: HTMLElement) {
     const state = el('div', 'st-state-name');
     const file = el('div', 'st-state-file');
@@ -583,6 +695,7 @@ function buildMachineCell(cell: HTMLElement, title: HTMLElement) {
     const waitText = el('span');
     wait.append(el('b', '', t('ui.status.waiting', 'Waiting')), waitText);
     cell.append(state, file, wait);
+    const updateEstimate = buildEstimate(cell);
 
     bindings.push(() => {
         const name = stringAt(MACHINE_NAME, 'Identity', 'Machine name');
@@ -599,6 +712,7 @@ function buildMachineCell(cell: HTMLElement, title: HTMLElement) {
         const waiting = stringAt(BLOCKING, 'Blocking', 'Current');
         wait.hidden = !waiting;
         setText(waitText, waiting);
+        updateEstimate();
     });
 }
 

@@ -1,0 +1,17 @@
+{
+  "description": "Rename the machine with M550 and then estimate a file that checks the new name with M16. The estimate starts from the name the machine has now rather than the configured one, and an M550 in the file changes the name that a later M16 in the estimate checks, so it predicts no problem.",
+  "config": {},
+  "actions": [
+    { "kind": "submit_gcode", "command": "G28" },
+    { "kind": "wait_idle", "timeout_s": 5.0 },
+    { "kind": "submit_gcode", "command": "M550 P\"Estimate Test\"" },
+    { "kind": "wait_idle", "timeout_s": 5.0 },
+    {
+      "kind": "estimate_gcode_file",
+      "commands": ["M16 P\"Estimate Test\"", "G1 X10 Y10 F3000", "M550 P\"Renamed\"", "M16 P\"Renamed\""]
+    }
+  ],
+  "expect": {
+    "estimate": { "unknown_waits": 0, "problem_line": 0 }
+  }
+}

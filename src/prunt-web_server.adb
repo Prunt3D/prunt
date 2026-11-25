@@ -861,6 +861,39 @@ package body Prunt.Web_Server is
                   end if;
                end;
             end if;
+         elsif Status.File = "estimate-file" then
+            if Kind ("uploads") /= Directory then
+               Reply_Text
+                 (Client,
+                  500,
+                  "Internal Server Error",
+                  """uploads"" is not a directory. Delete or rename the file named uploads and restart Prunt.",
+                  True);
+            else
+               declare
+                  File_Path : constant String :=
+                    Compose
+                      (Containing_Directory => "uploads",
+                       Name                 => Post_Bodies.To_String (Client.Content.Post_Content.Content));
+                  Succeeded : Boolean;
+               begin
+                  if not Exists (File_Path) or else Kind (File_Path) /= Ordinary_File then
+                     Reply_Text (Client, 404, "Not Found", "No such file in the uploads directory.", True);
+                  else
+                     Submit_Print_Time_Estimate (+File_Path, Succeeded);
+                     if Succeeded then
+                        Reply_Text (Client, 204, "No Content", "", True);
+                     else
+                        Reply_Text
+                          (Client,
+                           409,
+                           "Conflict",
+                           "Can not estimate a file while G-code is queued or running.",
+                           True);
+                     end if;
+                  end if;
+               end;
+            end if;
          elsif Status.File = "run-command" then
             declare
                Succeeded  : Boolean;

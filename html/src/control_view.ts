@@ -1,10 +1,20 @@
-import { listUploads, uploadFile, uploadUrl, runFile, restartServer } from './api.js';
+import { listUploads, uploadFile, uploadUrl, runFile, restartServer, estimateFile, EstimateBusyError } from './api.js';
 import { onLocaleChange, t } from './localization.js';
+import { formatDuration } from './status_view.js';
 import { ServerException, wsClient } from './ws.js';
+
+// The print-time estimate of the file that started last or was estimated last, from the status reporter. Each file
+// row shows it while it is about that file.
+let latestEstimate: Record<string, any> | null = null;
+const estimateLines = new Map<string, HTMLElement>();
 
 export function initControlView() {
     setupFileInput();
     setupServerActions();
+    wsClient.on('tick', (msg: any) => {
+        latestEstimate = msg?.Status_Values?.['Internal Status Reporter']?.['Print estimate'] ?? null;
+        refreshEstimateLines();
+    });
     onLocaleChange(() => {
         void refreshFileList();
     });
@@ -66,11 +76,20 @@ async function refreshFileList() {
             return;
         }
 
+        estimateLines.clear();
         files.forEach(filename => {
             const li = document.createElement('li');
+            const info = document.createElement('div');
+            info.className = 'file-info';
             const name = document.createElement('span');
+            name.className = 'file-name';
             name.innerText = filename;
-            li.appendChild(name);
+            const estimate = document.createElement('span');
+            estimate.className = 'file-estimate';
+            estimate.hidden = true;
+            info.append(name, estimate);
+            li.appendChild(info);
+            estimateLines.set(filename, estimate);
 
             const actions = document.createElement('div');
             actions.className = 'file-actions';
@@ -79,6 +98,12 @@ async function refreshFileList() {
             btnRun.className = 'btn btn-sm btn-primary';
             btnRun.innerText = t('ui.control.run', 'Run');
             actions.appendChild(btnRun);
+
+            const btnEstimate = document.createElement('button');
+            btnEstimate.className = 'btn btn-sm btn-secondary';
+            btnEstimate.innerText = t('ui.control.estimate', 'Estimate');
+            btnEstimate.title = t('ui.control.estimateHint', 'Estimate the print time as if the file started now, without running it.');
+            actions.appendChild(btnEstimate);
 
             const download = document.createElement('a');
             download.href = uploadUrl(filename);
@@ -100,8 +125,20 @@ async function refreshFileList() {
                 }
             });
 
+            btnEstimate.addEventListener('click', async () => {
+                try {
+                    await estimateFile(filename);
+                } catch (e) {
+                    console.error(e);
+                    alert(e instanceof EstimateBusyError
+                        ? t('ui.control.estimateBusy', 'A file can only be estimated while no G-code is queued or running.')
+                        : t('ui.control.estimateFailed', 'Failed to estimate file'));
+                }
+            });
+
             fileListEl.appendChild(li);
         });
+        refreshEstimateLines();
     } catch (e) {
         console.error(e);
         fileListEl.replaceChildren(createMessageItem(t('ui.control.fileListError', 'Error loading file list.')));
@@ -130,6 +167,41 @@ function setupServerActions() {
             }
         }
     });
+}
+
+// Show the estimate under the row of the file it is about, and hide it everywhere else.
+function refreshEstimateLines() {
+    const estimate = latestEstimate;
+    const file = typeof estimate?.['File name'] === 'string' ? (estimate['File name'] as string).replace(/^uploads\//, '') : '';
+    const state = typeof estimate?.State === 'string' ? estimate.State : 'none';
+    for (const [filename, line] of estimateLines) {
+        const text = filename === file ? estimateText(state, estimate!) : '';
+        if (line.textContent !== text) line.textContent = text;
+        line.hidden = text === '';
+        const tone = filename === file && estimate!['Problem line'] > 0 ? 'fault' : '';
+        if ((line.dataset.tone ?? '') !== tone) line.dataset.tone = tone;
+    }
+}
+
+function estimateText(state: string, estimate: Record<string, any>): string {
+    const total = typeof estimate['Total time'] === 'number' ? estimate['Total time'] : NaN;
+    if (state === 'estimating') {
+        const percent = typeof estimate['Accounted for'] === 'number' ? Math.round(estimate['Accounted for']) : 0;
+        return t('ui.control.estimating', 'Estimating: {time} so far, {percent} % of the file accounted for', { time: formatDuration(total), percent });
+    }
+    if (state === 'cancelled') return t('ui.control.estimateCancelled', 'Estimate cancelled');
+    if (state !== 'estimated') return '';
+
+    let text = t('ui.control.estimated', 'Estimated print time {time}', { time: formatDuration(total) });
+    const waits = typeof estimate['Unknown waits'] === 'number' ? estimate['Unknown waits'] : 0;
+    if (waits > 0) {
+        text += t('ui.control.estimatedWaits', ', plus {count} waits of unknown length ({reasons})', { count: waits, reasons: estimate.Waits ?? '' });
+    }
+    const problemLine = typeof estimate['Problem line'] === 'number' ? estimate['Problem line'] : 0;
+    if (problemLine > 0) {
+        text += t('ui.control.estimatedProblem', '. Would stop at line {line}: {reason}', { line: problemLine, reason: estimate.Problem ?? '' });
+    }
+    return text;
 }
 
 function createMessageItem(message: string): HTMLLIElement {
