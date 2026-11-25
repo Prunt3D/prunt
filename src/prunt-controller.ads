@@ -263,7 +263,6 @@ private
 
    package My_Default_Modules_Children is
       package Idle_Emitter is new My_Default_Modules.Idle_Emitter;
-      --  TODO: Idle emitter needs to be connected to controller idle interface.
       package Basic_Config is new My_Default_Modules.Basic_Config;
       package Blocking_Tracker is new My_Default_Modules.Blocking_Tracker;
       package Config_Saving is new My_Default_Modules.Config_Saving;
@@ -1078,6 +1077,10 @@ private
    overriding
    procedure Log_If_Interactive (This : Planner_Block_End_Context; Message : Virtual_String);
    --  Route output only when This belongs to an interactive command.
+
+   overriding
+   function Cancellation_Is_Active (This : Planner_Block_End_Context) return Boolean;
+   --  Report whether the G-code cancellation barrier is active, which covers both cancellation and shutdown.
 
    overriding
    procedure Validate_Extrusion (This : Planner_Wrapper; E_Delta : Length);
