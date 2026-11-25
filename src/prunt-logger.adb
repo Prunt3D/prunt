@@ -88,16 +88,29 @@ package body Prunt.Logger is
       loop
          Message_Queue.Dequeue (Message);
          List_Handler.Update_If_Required (Receivers);
-         UTF_8_Text_IO.Put_Line (Conversions.To_UTF_8_String (Message));
-         Ada.Text_IO.Flush;
+         begin
+            UTF_8_Text_IO.Put_Line (Conversions.To_UTF_8_String (Message));
+            Ada.Text_IO.Flush;
+         exception
+            when others =>
+               --  The output is unusable, for example a pipe whose reader has gone, so there is nowhere to report
+               --  this. The receivers, such as the web interface's log, must still get the message, and propagating
+               --  this would end the task and leave every later message queued forever.
+               null;
+         end;
          for R of Receivers loop
             if R /= null then
                begin
                   R (Message);
                exception
                   when E : others =>
-                     UTF_8_Text_IO.Put_Line ("Exception in log pusher:");
-                     UTF_8_Text_IO.Put_Line (Ada.Exceptions.Exception_Information (E));
+                     begin
+                        UTF_8_Text_IO.Put_Line ("Exception in log pusher:");
+                        UTF_8_Text_IO.Put_Line (Ada.Exceptions.Exception_Information (E));
+                     exception
+                        when others =>
+                           null;
+                     end;
                end;
             end if;
          end loop;

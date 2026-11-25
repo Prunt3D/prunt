@@ -104,7 +104,8 @@ private
          --  case of an allocation which exactly fills the buffer, in which case wrapping should be attempted.
 
          Head_Address : System.Address := System.Null_Address;
-         --  The address of the head node. We can not allocate at or past this address as it is still in use.
+         --  The address of the head node. We can not allocate at or past this address as it is still in use. While an
+         --  item is being added to an empty queue, this is the address of its new node.
 
          Last_Allocation_Address : System.Address := System.Null_Address;
          --  The address of the last allocation made from this subpool.

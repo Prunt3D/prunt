@@ -31,6 +31,11 @@ package body Prunt.Controller is
 
    pragma Extensions_Allowed (On);
 
+   Exception_Report_Printer : Exception_Occurrence_Holders.Report_Printer (Exception_Occurrence_Holder);
+   pragma Unreferenced (Exception_Report_Printer);
+   --  Prints what is reported to Exception_Occurrence_Holder, so that a stalled standard output cannot delay the tasks
+   --  that wait on the holder, Run among them.
+
    procedure Configure_Smart_Plug is
       use type Ada.Tags.Tag;
    begin

@@ -27,26 +27,49 @@ package Prunt.Command_Line_Arguments is
 
    Duplicate_Argument_Error : exception;
 
+   Invalid_Argument_Error : exception;
+
    function Argument_Value (Switch, Default : String) return String;
-   --  Returns the value of the argument beginning with Switch, excluding the prefix equal to Switch. If the argument
-   --  is not found then Default is returned. If the argument is provided more than once then Duplicate_Argument_Error
-   --  is raised.
+   --  Returns the value of the argument beginning with Switch, excluding the prefix equal to Switch. An argument equal
+   --  to Switch counts as present and returns an empty string. If the argument is not found then Default is returned.
+   --  If the argument is provided more than once then Duplicate_Argument_Error is raised.
+
+   generic
+      type Value_Type is range <>;
+   function Parse_Integer_Argument (Switch, Text : String) return Value_Type;
+   --  Parses Text, the value supplied to Switch, as an integer. If Text is not an integer in Value_Type'Range then
+   --  Invalid_Argument_Error is raised with a message naming the argument and the accepted range. The range is
+   --  checked explicitly, so this holds in builds that suppress checks. Value_Type'Range must lie within
+   --  Long_Long_Integer'Range.
 
    function Web_Server_Port return GNAT.Sockets.Port_Type;
    --  Returns the argument supplied to --prunt-web-server-port=, or 8080 if no argument is provided. If the
-   --  argument is provided more than once then Duplicate_Argument_Error is raised.
+   --  argument is provided more than once then Duplicate_Argument_Error is raised. If it is not an integer in
+   --  GNAT.Sockets.Port_Type'Range then Invalid_Argument_Error is raised.
 
    function Motion_Planner_CPU return System.Multiprocessors.CPU_Range;
    --  Returns the argument supplied to --prunt-motion-planner-cpu=, or 0 if no argument is provided. If the
-   --  argument is provided more than once then Duplicate_Argument_Error is raised.
+   --  argument is provided more than once then Duplicate_Argument_Error is raised. If it is not an integer in
+   --  System.Multiprocessors.CPU_Range'Range then Invalid_Argument_Error is raised.
 
    function Step_Generator_CPU return System.Multiprocessors.CPU_Range;
    --  Returns the argument supplied to --prunt-step-generator-cpu=, or 0 if no argument is provided. If the
-   --  argument is provided more than once then Duplicate_Argument_Error is raised.
+   --  argument is provided more than once then Duplicate_Argument_Error is raised. If it is not an integer in
+   --  System.Multiprocessors.CPU_Range'Range then Invalid_Argument_Error is raised.
 
    function Max_Planner_Block_Corners
      (Default : Motion_Planner.Max_Corners_Type := 5_000) return Motion_Planner.Max_Corners_Type;
    --  Returns the argument supplied to --prunt-max-planner-block-corners=, or Default if no argument is provided.
-   --  If the argument is provided more than once then Duplicate_Argument_Error is raised.
+   --  If the argument is provided more than once then Duplicate_Argument_Error is raised. If it is not an integer
+   --  in Motion_Planner.Max_Corners_Type'Range then Invalid_Argument_Error is raised.
+
+private
+
+   function Argument_Value
+     (Switch, Default : String;
+      Argument_Count  : Natural;
+      Argument        : not null access function (Number : Positive) return String) return String;
+   --  Argument_Value over the arguments Argument (1 .. Argument_Count), so the matching can be tested without a real
+   --  command line.
 
 end Prunt.Command_Line_Arguments;

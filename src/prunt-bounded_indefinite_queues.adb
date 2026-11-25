@@ -28,7 +28,19 @@ package body Prunt.Bounded_Indefinite_Queues is
    procedure Enqueue (This : in out Queue; New_Item : Element_Type) is
       New_Node         : Node_Access;
       New_Element      : Element_Access;
-      Old_Current_Free : System.Address;
+      Old_Current_Free : System.Address := System.Null_Address;
+      Old_Head_Address : System.Address := System.Null_Address;
+
+      procedure Roll_Back;
+
+      procedure Roll_Back is
+      begin
+         Free (New_Node);
+         This.Subpool.Current_Free := Old_Current_Free;
+         This.Subpool.Head_Address := Old_Head_Address;
+         --  TODO: Could the initializer for New_Item do something here with the queue which would cause these to be
+         --  the wrong values to restore? Do we even care about that possibility?
+      end Roll_Back;
    begin
       pragma Abort_Defer;
       --  Exception handlers are an abort completion point.
@@ -36,18 +48,23 @@ package body Prunt.Bounded_Indefinite_Queues is
       This.Maybe_Initialize;
 
       Old_Current_Free := This.Subpool.Current_Free;
+      Old_Head_Address := This.Subpool.Head_Address;
 
       New_Node := new (This.Subpool.all'Access) Node;
       New_Node.Allocation_Address := This.Subpool.Last_Allocation_Address;
+
+      if This.Is_Empty then
+         This.Subpool.Head_Address := New_Node.Allocation_Address;
+         --  The new node will be the head, so its element must not be placed over it. This lets the element wrap to
+         --  the start of the storage in front of the node, which Adjust needs when it starts a copy at a head node
+         --  near the end of the storage whose element had wrapped.
+      end if;
 
       begin
          New_Element := new (This.Subpool.all'Access) Element_Type'(New_Item);
       exception
          when Out_Of_Space_Error =>
-            Free (New_Node);
-            This.Subpool.Current_Free := Old_Current_Free;
-            --  TODO: Could the initializer for New_Item do something here with the queue which would cause this to be
-            --  the wrong value to restore? Do we even care about that possibility?
+            Roll_Back;
 
             if This.Is_Empty then
                --  The item may be smaller than Rounded_Storage_Size but not fit when there's already a node in the
@@ -56,6 +73,10 @@ package body Prunt.Bounded_Indefinite_Queues is
             else
                raise;
             end if;
+
+         when others =>
+            Roll_Back;
+            raise;
       end;
 
       New_Node.Element := New_Element;
@@ -79,6 +100,7 @@ package body Prunt.Bounded_Indefinite_Queues is
       New_Elements                : Element_Access_Array (1 .. Count) := [others => null];
       Complete_Items              : Natural := 0;
       Old_Current_Free            : System.Address := System.Null_Address;
+      Old_Head_Address            : System.Address := System.Null_Address;
       Old_Last_Allocation_Address : System.Address := System.Null_Address;
 
       procedure Roll_Back;
@@ -91,6 +113,7 @@ package body Prunt.Bounded_Indefinite_Queues is
          end loop;
 
          This.Subpool.Current_Free := Old_Current_Free;
+         This.Subpool.Head_Address := Old_Head_Address;
          This.Subpool.Last_Allocation_Address := Old_Last_Allocation_Address;
       end Roll_Back;
    begin
@@ -100,11 +123,18 @@ package body Prunt.Bounded_Indefinite_Queues is
       This.Maybe_Initialize;
 
       Old_Current_Free := This.Subpool.Current_Free;
+      Old_Head_Address := This.Subpool.Head_Address;
       Old_Last_Allocation_Address := This.Subpool.Last_Allocation_Address;
 
       begin
          for I in New_Nodes'Range loop
             New_Nodes (I) := new (This.Subpool.all'Access) Node;
+
+            if This.Is_Empty and then I = New_Nodes'First then
+               This.Subpool.Head_Address := This.Subpool.Last_Allocation_Address;
+               --  The first node would become the head, as in Enqueue.
+            end if;
+
             New_Elements (I) := new (This.Subpool.all'Access) Element_Type'(New_Item);
             Complete_Items := @ + 1;
          end loop;
@@ -221,6 +251,9 @@ package body Prunt.Bounded_Indefinite_Queues is
          --  at 32, and item B (size 32, align 16) wrapped at 0. If we copied starting at 0, A goes to 0, padding
          --  pushes B to 16, requiring an end at 46 bytes and therefore wrapping, but there's nowhere to wrap to with A
          --  at 0.
+         --
+         --  Enqueue treats the first copied node as the head while placing its element, so that element can wrap in
+         --  front of the node just as it may have in the old queue.
          This.Subpool.Current_Free := This.Subpool.Start_Address + First_Node_Offset;
       end if;
 

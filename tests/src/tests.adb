@@ -58,6 +58,7 @@ with Prunt.Default_Modules.Smart_Plugs.Test;
 with Prunt.Default_Modules.TMC2240_Drivers;
 with Prunt.Default_Modules.TMC2240_Drivers.Test;
 with Prunt.Smart_Plugs.Test;
+with Prunt.Command_Line_Arguments.Test;
 with Prunt.Dummy_Allocator.Test;
 with Prunt.Exception_Occurrence_Holders.Test;
 with Prunt.Gcode_Arguments.Test;
@@ -496,6 +497,7 @@ begin
    Trendy_Test.Register (Moving_Averages_Long_Float_Test.All_Tests);
    Trendy_Test.Register (Prunt.Bounded_Indefinite_Queues_Test.All_Tests);
    Trendy_Test.Register (Prunt.Bounded_Indefinite_Vectors_Test.All_Tests);
+   Trendy_Test.Register (Prunt.Command_Line_Arguments.Test.All_Tests);
    Trendy_Test.Register (Prunt.Config.Test.All_Tests);
    Trendy_Test.Register (Prunt.Dummy_Allocator.Test.All_Tests);
    Trendy_Test.Register (Prunt.Exception_Occurrence_Holders.Test.All_Tests);

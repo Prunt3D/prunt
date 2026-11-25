@@ -21,7 +21,6 @@ with Ada.Exceptions;
 with Ada.Exceptions.Is_Null_Occurrence;
 with Ada.Task_Identification;
 with Ada.Task_Termination;
-with Ada.Text_IO;
 with System.Assertions;
 with Trendy_Test; use Trendy_Test;
 
@@ -162,6 +161,139 @@ package body Prunt.Exception_Occurrence_Holders.Test is
       T.Assert (not Holder.Is_Set);
    end Test_Initial_State;
 
+   procedure Test_Next_Report_Counts_Discarded (T : in out Trendy_Test.Operation'Class) is
+   begin
+      T.Register;
+
+      Holder        : Exception_Occurrence_Holder_Type;
+      Occurrence    : Ada.Exceptions.Exception_Occurrence;
+      Other         : Ada.Exceptions.Exception_Occurrence;
+      Result        : Ada.Exceptions.Exception_Occurrence;
+      Dropped_After : Natural;
+
+      Raise_And_Save (Occurrence, Test_Exception'Identity);
+      Raise_And_Save (Other, Other_Exception'Identity);
+
+      --  Nothing takes reports here, so this also checks that reporting never waits for them to be printed. The last
+      --  place is kept for a fatal report.
+      for I in 1 .. Max_Pending_Reports + 3 loop
+         Holder.Set_Recoverable
+           (Ada.Task_Termination.Unhandled_Exception, Ada.Task_Identification.Current_Task, Occurrence);
+      end loop;
+
+      for I in 1 .. Max_Pending_Reports - 2 loop
+         Holder.Next_Report (Result, Dropped_After);
+         T.Assert (Dropped_After = 0);
+      end loop;
+
+      --  A report arriving once there is room again is kept, after the count of those discarded before it.
+      Holder.Set_Fatal (Ada.Task_Termination.Unhandled_Exception, Ada.Task_Identification.Current_Task, Other);
+
+      Holder.Next_Report (Result, Dropped_After);
+      T.Assert (Dropped_After = 4);
+      T.Assert (Ada.Exceptions.Exception_Name (Result) = Ada.Exceptions.Exception_Name (Occurrence));
+
+      Holder.Next_Report (Result, Dropped_After);
+      T.Assert (Dropped_After = 0);
+      T.Assert (Ada.Exceptions.Exception_Name (Result) = Ada.Exceptions.Exception_Name (Other));
+
+      select
+         Holder.Next_Report (Result, Dropped_After);
+         T.Fail ("Next_Report returned a report that was never made");
+      else
+         null;
+      end select;
+   end Test_Next_Report_Counts_Discarded;
+
+   procedure Test_Fatal_Report_Is_Kept_When_Full (T : in out Trendy_Test.Operation'Class) is
+   begin
+      T.Register;
+
+      Holder        : Exception_Occurrence_Holder_Type;
+      Recoverable   : Ada.Exceptions.Exception_Occurrence;
+      Fatal         : Ada.Exceptions.Exception_Occurrence;
+      Result        : Ada.Exceptions.Exception_Occurrence;
+      Dropped_After : Natural;
+
+      Raise_And_Save (Recoverable, Test_Exception'Identity);
+      Raise_And_Save (Fatal, Other_Exception'Identity);
+
+      --  Recoverable reports can not crowd out the report of the fatal exception that follows them, but once it is
+      --  queued the queue is full.
+      for I in 1 .. Max_Pending_Reports + 3 loop
+         Holder.Set_Recoverable
+           (Ada.Task_Termination.Unhandled_Exception, Ada.Task_Identification.Current_Task, Recoverable);
+      end loop;
+      Holder.Set_Fatal (Ada.Task_Termination.Unhandled_Exception, Ada.Task_Identification.Current_Task, Fatal);
+      Holder.Set_Recoverable
+        (Ada.Task_Termination.Unhandled_Exception, Ada.Task_Identification.Current_Task, Recoverable);
+
+      for I in 1 .. Max_Pending_Reports - 2 loop
+         Holder.Next_Report (Result, Dropped_After);
+         T.Assert (Dropped_After = 0);
+         T.Assert (Ada.Exceptions.Exception_Name (Result) = Ada.Exceptions.Exception_Name (Recoverable));
+      end loop;
+
+      Holder.Next_Report (Result, Dropped_After);
+      T.Assert (Dropped_After = 4, "The recoverable reports beyond the kept places are counted");
+      T.Assert (Ada.Exceptions.Exception_Name (Result) = Ada.Exceptions.Exception_Name (Recoverable));
+
+      Holder.Next_Report (Result, Dropped_After);
+      T.Assert (Dropped_After = 1, "A report after the fatal one is counted once the queue is full");
+      T.Assert
+        (Ada.Exceptions.Exception_Name (Result) = Ada.Exceptions.Exception_Name (Fatal),
+         "The fatal report is kept behind a full queue of recoverable ones");
+
+      select
+         Holder.Next_Report (Result, Dropped_After);
+         T.Fail ("Next_Report returned a report that was never made");
+      else
+         null;
+      end select;
+   end Test_Fatal_Report_Is_Kept_When_Full;
+
+   procedure Test_Next_Report_Returns_Every_Report (T : in out Trendy_Test.Operation'Class) is
+   begin
+      T.Register;
+
+      Holder        : Exception_Occurrence_Holder_Type;
+      First_Fatal   : Ada.Exceptions.Exception_Occurrence;
+      Second_Fatal  : Ada.Exceptions.Exception_Occurrence;
+      Recoverable   : Ada.Exceptions.Exception_Occurrence;
+      Result        : Ada.Exceptions.Exception_Occurrence;
+      Dropped_After : Natural;
+
+      Raise_And_Save (First_Fatal, Test_Exception'Identity);
+      Raise_And_Save (Second_Fatal, Other_Exception'Identity);
+      Raise_And_Save (Recoverable, Program_Error'Identity);
+
+      --  Only the first of these is stored, but all of them are reported, and resetting the holder does not lose them.
+      Holder.Set_Fatal (Ada.Task_Termination.Unhandled_Exception, Ada.Task_Identification.Current_Task, First_Fatal);
+      Holder.Set_Fatal (Ada.Task_Termination.Unhandled_Exception, Ada.Task_Identification.Current_Task, Second_Fatal);
+      Holder.Set_Recoverable
+        (Ada.Task_Termination.Unhandled_Exception, Ada.Task_Identification.Current_Task, Recoverable);
+      Holder.Reset;
+
+      Holder.Next_Report (Result, Dropped_After);
+      T.Assert (Dropped_After = 0);
+      T.Assert (Ada.Exceptions.Exception_Name (Result) = Ada.Exceptions.Exception_Name (First_Fatal));
+
+      Holder.Next_Report (Result, Dropped_After);
+      T.Assert (Dropped_After = 0);
+      T.Assert (Ada.Exceptions.Exception_Name (Result) = Ada.Exceptions.Exception_Name (Second_Fatal));
+
+      Holder.Next_Report (Result, Dropped_After);
+      T.Assert (Dropped_After = 0);
+      T.Assert (Ada.Exceptions.Exception_Name (Result) = Ada.Exceptions.Exception_Name (Recoverable));
+
+      select
+         Holder.Next_Report (Result, Dropped_After);
+         T.Fail ("Next_Report returned a report that was never made");
+      else
+         null;
+      end select;
+   end Test_Next_Report_Returns_Every_Report;
+
    procedure Test_Reset_Clears_Non_Fatal (T : in out Trendy_Test.Operation'Class) is
    begin
       T.Register;
@@ -226,7 +358,6 @@ package body Prunt.Exception_Occurrence_Holders.Test is
 
       Holder.Set_Fatal
         (Ada.Task_Termination.Unhandled_Exception, Ada.Task_Identification.Current_Task, First_Occurrence);
-      Ada.Text_IO.Put_Line ("Exception trace output is expected.");
       Holder.Set_Fatal
         (Ada.Task_Termination.Unhandled_Exception, Ada.Task_Identification.Current_Task, Second_Occurrence);
       Holder.Get (Result, Is_Fatal);
@@ -309,7 +440,6 @@ package body Prunt.Exception_Occurrence_Holders.Test is
 
       Holder.Set_Recoverable
         (Ada.Task_Termination.Unhandled_Exception, Ada.Task_Identification.Current_Task, First_Occurrence);
-      Ada.Text_IO.Put_Line ("Exception trace output is expected.");
       Holder.Set_Recoverable
         (Ada.Task_Termination.Unhandled_Exception, Ada.Task_Identification.Current_Task, Second_Occurrence);
       Holder.Get (Result, Is_Fatal);
@@ -363,6 +493,9 @@ package body Prunt.Exception_Occurrence_Holders.Test is
          Test_Get_Snapshot_When_Empty'Access,
          Test_Get_Snapshot_When_Set'Access,
          Test_Initial_State'Access,
+         Test_Next_Report_Counts_Discarded'Access,
+         Test_Fatal_Report_Is_Kept_When_Full'Access,
+         Test_Next_Report_Returns_Every_Report'Access,
          Test_Reset_Clears_Non_Fatal'Access,
          Test_Reset_Does_Not_Clear_Fatal'Access,
          Test_Set_Fatal_Abnormal_Cause'Access,

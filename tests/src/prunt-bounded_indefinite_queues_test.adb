@@ -19,6 +19,7 @@
 
 with Ada.Containers; use Ada.Containers;
 with Ada.Finalization;
+with Interfaces;
 with Prunt.Bounded_Indefinite_Queues;
 with System.Assertions;
 with System.Storage_Elements;
@@ -31,6 +32,28 @@ package body Prunt.Bounded_Indefinite_Queues_Test is
    type Test_Index is range 1 .. 5;
 
    package Test_Queues is new Prunt.Bounded_Indefinite_Queues (Element_Type => String, Storage_Size => 512);
+
+   package Raising_Adjust_Checks is
+      Adjust_Error : exception;
+
+      type Test_Item is new Ada.Finalization.Controlled with record
+         Raise_On_Adjust : Boolean := False;
+         Value           : Integer := 0;
+      end record;
+
+      overriding
+      procedure Adjust (Object : in out Test_Item);
+   end Raising_Adjust_Checks;
+
+   package body Raising_Adjust_Checks is
+      overriding
+      procedure Adjust (Object : in out Test_Item) is
+      begin
+         if Object.Raise_On_Adjust then
+            raise Adjust_Error;
+         end if;
+      end Adjust;
+   end Raising_Adjust_Checks;
 
    procedure Test_Adjust (T : in out Trendy_Test.Operation'Class) is
    begin
@@ -90,6 +113,108 @@ package body Prunt.Bounded_Indefinite_Queues_Test is
       Q2.Dequeue (S);
       T.Assert (S = "C");
    end Test_Adjust_Wrap;
+
+   procedure Test_Adjust_Wrapped_Head_Element (T : in out Trendy_Test.Operation'Class) is
+      --  With 24-byte nodes and 16-byte maximum alignment the storage is 160 bytes. A takes 0 .. 56 and B 56 .. 112.
+      --  C's node then takes 112 .. 136 and its element wraps to 0 .. 32. Once only C remains, a copy starts at C's
+      --  node and its element must wrap in front of that node, as there is no room after it.
+      type Block is array (1 .. 4) of Interfaces.Integer_64;
+      package Block_Queues is new Prunt.Bounded_Indefinite_Queues (Element_Type => Block, Storage_Size => 128);
+   begin
+      T.Register;
+
+      Q : Block_Queues.Queue;
+      B : Block;
+
+      Q.Enqueue ([others => 1]);
+      Q.Enqueue ([others => 2]);
+      Q.Dequeue (B);
+      Q.Enqueue ([others => 3]);
+      Q.Dequeue (B);
+      T.Assert (B = [1 .. 4 => 2]);
+
+      Copy : Block_Queues.Queue := Q;
+      Copy.Dequeue (B);
+      T.Assert (B = [1 .. 4 => 3]);
+      T.Assert (Copy.Is_Empty);
+
+      Q.Dequeue (B);
+      T.Assert (B = [1 .. 4 => 3]);
+   end Test_Adjust_Wrapped_Head_Element;
+
+   procedure Test_Adjust_Wrapped_Head_Element_At_End (T : in out Trendy_Test.Operation'Class) is
+      --  With 24-byte nodes, 8 bytes of String bounds and 16-byte maximum alignment the storage is 288 bytes. The
+      --  first item takes 0 .. 132 and the second 136 .. 260. The third item's node then ends exactly at the end of
+      --  the storage, at 264 .. 288, and its element wraps to 0 .. 12. A copy of that item alone must wrap its element
+      --  even though its node leaves no space at all after it.
+      package Small_Queues is new Prunt.Bounded_Indefinite_Queues (Element_Type => String, Storage_Size => 256);
+   begin
+      T.Register;
+
+      Q : Small_Queues.Queue;
+      S : String (1 .. 1);
+
+      Q.Enqueue ([1 .. 100 => 'X']);
+      Q.Enqueue ([1 .. 92 => 'Y']);
+      Q.Dequeue;
+      Q.Enqueue ("A");
+      Q.Dequeue;
+
+      Copy : Small_Queues.Queue := Q;
+      Copy.Dequeue (S);
+      T.Assert (S = "A");
+      T.Assert (Copy.Is_Empty);
+
+      Q.Dequeue (S);
+      T.Assert (S = "A");
+   end Test_Adjust_Wrapped_Head_Element_At_End;
+
+   procedure Test_Adjust_Every_State (T : in out Trendy_Test.Operation'Class) is
+      --  Copy the queue after every operation of a run that keeps wrapping, so that every item becomes the head at
+      --  some point, including those whose element wrapped to the start while their node stayed at the end.
+      package Small_Queues is new Prunt.Bounded_Indefinite_Queues (Element_Type => String, Storage_Size => 256);
+
+      function Payload (Index : Positive) return String
+      is (1 .. 1 + (Index * 17 mod 73) => Character'Val (33 + Index mod 90));
+   begin
+      T.Register;
+
+      Q        : Small_Queues.Queue;
+      Head     : Positive := 1;
+      Tail     : Natural := 0;
+      Failures : Natural := 0;
+
+      for I in 1 .. 1000 loop
+         begin
+            Q.Enqueue (Payload (Tail + 1));
+            Tail := @ + 1;
+         exception
+            when Small_Queues.Out_Of_Space_Error =>
+               Failures := @ + 1;
+               Q.Dequeue;
+               Head := @ + 1;
+         end;
+
+         declare
+            Copy : Small_Queues.Queue := Q;
+         begin
+            for Index in Head .. Tail loop
+               Actual : String (Payload (Index)'Range);
+               Copy.Dequeue (Actual);
+               T.Assert (Actual = Payload (Index), "Copied payload differs");
+            end loop;
+            T.Assert (Copy.Is_Empty, "Copy has extra items");
+         end;
+      end loop;
+      T.Assert (Failures > 10);
+
+      for Index in Head .. Tail loop
+         Actual : String (Payload (Index)'Range);
+         Q.Dequeue (Actual);
+         T.Assert (Actual = Payload (Index), "Copying changed the original");
+      end loop;
+      T.Assert (Q.Is_Empty);
+   end Test_Adjust_Every_State;
 
    procedure Test_Alignment (T : in out Trendy_Test.Operation'Class) is
       use System.Storage_Elements;
@@ -267,28 +392,6 @@ package body Prunt.Bounded_Indefinite_Queues_Test is
    end Test_Can_Enqueue;
 
    procedure Test_Can_Enqueue_Rolls_Back_Unexpected_Exception (T : in out Trendy_Test.Operation'Class) is
-      package Raising_Adjust_Checks is
-         Adjust_Error : exception;
-
-         type Test_Item is new Ada.Finalization.Controlled with record
-            Raise_On_Adjust : Boolean := False;
-            Value           : Integer := 0;
-         end record;
-
-         overriding
-         procedure Adjust (Object : in out Test_Item);
-      end Raising_Adjust_Checks;
-
-      package body Raising_Adjust_Checks is
-         overriding
-         procedure Adjust (Object : in out Test_Item) is
-         begin
-            if Object.Raise_On_Adjust then
-               raise Adjust_Error;
-            end if;
-         end Adjust;
-      end Raising_Adjust_Checks;
-
       package Raising_Queues is new
         Prunt.Bounded_Indefinite_Queues (Element_Type => Raising_Adjust_Checks.Test_Item, Storage_Size => 512);
 
@@ -409,6 +512,54 @@ package body Prunt.Bounded_Indefinite_Queues_Test is
          T.Assert (Q.Is_Empty);
       end;
    end Test_Enqueue_And_Dequeue;
+
+   procedure Test_Enqueue_Rolls_Back_Unexpected_Exception (T : in out Trendy_Test.Operation'Class) is
+      --  An exception from copying the item must not leave its node holding space, nor leave the node recorded as the
+      --  head of an empty queue.
+      package Raising_Queues is new
+        Prunt.Bounded_Indefinite_Queues (Element_Type => Raising_Adjust_Checks.Test_Item, Storage_Size => 512);
+
+      use Raising_Adjust_Checks;
+
+      Good_Item : constant Test_Item := (Ada.Finalization.Controlled with Raise_On_Adjust => False, Value => 2);
+      Bad_Item  : constant Test_Item := (Ada.Finalization.Controlled with Raise_On_Adjust => True, Value => 1);
+   begin
+      T.Register;
+
+      Q        : Raising_Queues.Queue;
+      Capacity : Positive := 1;
+
+      while Q.Can_Enqueue (Good_Item, Capacity + 1) loop
+         Capacity := @ + 1;
+      end loop;
+      T.Assert (Capacity > 1);
+
+      for Already_Queued in 0 .. 1 loop
+         for I in 1 .. Already_Queued loop
+            Q.Enqueue (Good_Item);
+         end loop;
+
+         begin
+            Q.Enqueue (Bad_Item);
+            T.Fail ("Enqueue should propagate exceptions raised while copying the item.");
+         exception
+            when Adjust_Error =>
+               null;
+         end;
+
+         T.Assert (Q.Can_Enqueue (Good_Item, Capacity - Already_Queued), "Failed Enqueue kept its space");
+
+         for I in Already_Queued + 1 .. Capacity loop
+            Q.Enqueue (Good_Item);
+         end loop;
+         for I in 1 .. Capacity loop
+            Out_Item : Test_Item;
+            Q.Dequeue (Out_Item);
+            T.Assert (Out_Item.Value = 2);
+         end loop;
+         T.Assert (Q.Is_Empty);
+      end loop;
+   end Test_Enqueue_Rolls_Back_Unexpected_Exception;
 
    procedure Test_Finalization (T : in out Trendy_Test.Operation'Class) is
       package Finalization_Checks is
@@ -556,6 +707,9 @@ package body Prunt.Bounded_Indefinite_Queues_Test is
       return
         [Test_Adjust'Access,
          Test_Adjust_Wrap'Access,
+         Test_Adjust_Wrapped_Head_Element'Access,
+         Test_Adjust_Wrapped_Head_Element_At_End'Access,
+         Test_Adjust_Every_State'Access,
          Test_Alignment'Access,
          Test_Alignment_Collision'Access,
          Test_Assign_Empty'Access,
@@ -564,6 +718,7 @@ package body Prunt.Bounded_Indefinite_Queues_Test is
          Test_Clear'Access,
          Test_Empty_Operations'Access,
          Test_Enqueue_And_Dequeue'Access,
+         Test_Enqueue_Rolls_Back_Unexpected_Exception'Access,
          Test_Finalization'Access,
          Test_Oversized_Allocation'Access,
          Test_Peek_Normal'Access,
