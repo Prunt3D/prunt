@@ -1,0 +1,69 @@
+{
+  "description": "Pause with a relative park move after homing only X, while unhomed Y is at the startup coordinate 0, outside a workspace that starts at Y 5, and Z is unhomed. The park and its return move homed X and E only, unhomed Y and Z stay where they are, and the park's bounds check skips them, so neither the Y position nor the Z offset stops the machine. G28 and a move then still work.",
+  "config": {
+    "Kinematics": {
+      "Kinematics": {
+        "Workspace_Bounds": {
+          "Kind": {
+            "Children": {
+              "Rectangular": { "Lower_Y": 5.0 }
+            }
+          }
+        }
+      }
+    },
+    "Homing": {
+      "Homing": {
+        "Axes": {
+          "X_AXIS": { "Move_To_After": 5.0 },
+          "Y_AXIS": { "Move_To_After": 10.0 }
+        }
+      }
+    },
+    "Motion": {
+      "Pause_Park": {
+        "Kind": {
+          "Selected": "Relative_Park_Move",
+          "Children": {
+            "Relative_Park_Move": {
+              "Relative_Park_Move": {
+                "Out_Of_Bounds_Behavior": "ERROR_IF_OUT_OF_BOUNDS",
+                "X_Offset": 20.0,
+                "Y_Offset": 0.0,
+                "Z_Offset": 1.0,
+                "E_Offset": -0.5,
+                "Feedrate": 40.0,
+                "Return_Feedrate": 40.0
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "actions": [
+    { "kind": "submit_gcode", "command": "G28 X" },
+    { "kind": "wait_idle", "timeout_s": 5.0 },
+    { "kind": "pause", "timeout_s": 8.0 },
+    { "kind": "advance_by_s", "duration_s": 4.0 },
+    { "kind": "resume", "timeout_s": 8.0 },
+    { "kind": "wait_idle", "timeout_s": 10.0 },
+    { "kind": "submit_gcode", "command": "G28" },
+    { "kind": "submit_gcode", "command": "G1 X10 Y20 F600" },
+    { "kind": "wait_idle", "timeout_s": 5.0 }
+  ],
+  "expect": {
+    "final_position": { "X": 10.0, "Y": 20.0, "Z": 0.0, "E": 0.0 },
+    "position_tolerance": 0.05,
+    "sample_position_reaches": { "X": 24.95 },
+    "sample_position_drops_below": { "E": -0.45 },
+    "min_samples": 1,
+    "event_counts": { "pause": 4 },
+    "event_order": [
+      { "kind": "pause", "label": "pause_requested" },
+      { "kind": "pause", "label": "paused" },
+      { "kind": "pause", "label": "resume_requested" },
+      { "kind": "pause", "label": "resumed" }
+    ]
+  }
+}

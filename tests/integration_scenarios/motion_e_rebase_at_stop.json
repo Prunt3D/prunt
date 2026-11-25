@@ -1,0 +1,25 @@
+{
+  "description": "Extrude 1050 mm, taking the machine's E coordinate past the 1 m rebase threshold, then extrude 10 mm more with a separate command. That command starts from the stop that ended the first one, so Prunt resets the machine's E to zero there and moves the 1050 mm into the E G92 offset: the reported E ends at 10 while the motor ends at the logical 1060. An idle cancellation must keep that offset together with the reset coordinates, so a later absolute move to E1070 still ends with the motor at 1070.",
+  "config": {},
+  "actions": [
+    { "kind": "submit_gcode", "command": "G28" },
+    { "kind": "wait_idle", "timeout_s": 5.0 },
+    { "kind": "submit_gcode", "command": "G1 E1050 F4800" },
+    { "kind": "wait_for_motion", "timeout_s": 10.0 },
+    { "kind": "wait_idle", "timeout_s": 30.0 },
+    { "kind": "submit_gcode", "command": "G1 E1060 F4800" },
+    { "kind": "wait_for_motion", "timeout_s": 10.0 },
+    { "kind": "wait_idle", "timeout_s": 10.0 },
+    { "kind": "cancel_at_s", "time_s": 0.0 },
+    { "kind": "wait_idle", "timeout_s": 10.0 },
+    { "kind": "submit_gcode", "command": "G1 E1070 F4800" },
+    { "kind": "wait_for_motion", "timeout_s": 10.0 },
+    { "kind": "wait_idle", "timeout_s": 10.0 }
+  ],
+  "expect": {
+    "final_position": { "X": 0.0, "Y": 0.0, "Z": 0.0, "E": 20.0 },
+    "final_position_offset": { "X": 0.0, "Y": 0.0, "Z": 0.0, "E": -1050.0 },
+    "position_tolerance": 0.05,
+    "event_counts": { "cancel": 2 }
+  }
+}

@@ -172,6 +172,12 @@ package Prunt.Module_Types is
    function Get_Last_Position (This : Planner_Interface) return Position is abstract;
    --  Return the current queued/planner endpoint used as the start of subsequently queued motion.
 
+   function Next_Move_Starts_From_Stop (This : Planner_Interface) return Boolean is abstract;
+   --  Return True when no move has been queued since the primary planner last queued a stop, so the next move starts
+   --  from a standstill and a Flush_And_Reset_Position queued before it adds no stop to the motion. Every Flush and
+   --  every flushing operation of this interface queues a stop. Always False for the pause planner, whose coordinates
+   --  must stay those of the primary planner for the resume plan to return to the pause position.
+
    function Get_Last_Kinematic_Parameters (This : Planner_Interface) return Motion_Planner.Kinematic_Parameters
    is abstract;
    --  Return the current planner parameters that apply to subsequently queued motion.

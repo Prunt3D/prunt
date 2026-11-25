@@ -49,6 +49,9 @@ package body Prunt.Default_Modules.Motor_Drivers.Test is
    function Get_Last_Position (This : Mock_Planner) return Position
    is ([others => 0.0 * mm]);
    overriding
+   function Next_Move_Starts_From_Stop (This : Mock_Planner) return Boolean
+   is (False);
+   overriding
    function Get_Last_Kinematic_Parameters (This : Mock_Planner) return Motion_Planner.Kinematic_Parameters
    is ((others => <>));
    overriding

@@ -68,6 +68,9 @@ package Prunt.Worker_Release_Test_Support is
    function Get_Last_Position (This : Unused_Planner) return Position
    is (raise Program_Error);
    overriding
+   function Next_Move_Starts_From_Stop (This : Unused_Planner) return Boolean
+   is (raise Program_Error);
+   overriding
    function Get_Last_Kinematic_Parameters (This : Unused_Planner) return Motion_Planner.Kinematic_Parameters
    is (raise Program_Error);
    overriding

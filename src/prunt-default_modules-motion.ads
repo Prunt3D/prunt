@@ -164,7 +164,8 @@ private
    with Annotate => (Prunt_Config, User_Config);
 
    type User_Config_Pause_Park (Kind : User_Config_Pause_Park_Kind := No_Park_Move) is record
-      --  Configure the optional movement performed when the printer is paused.
+      --  Configure the optional movement performed when the printer is paused. Axes that are not homed stay where they
+      --  are.
 
       case Kind is
          when No_Park_Move =>
@@ -341,6 +342,7 @@ private
    type Saved_Position is record
       Present : Boolean := False;
       Pos     : Position := [others => 0.0 * mm];
+      --  Physical XYZ and logical E.
    end record;
 
    type Saved_Position_Array is array (Gcode_Arguments.Argument_Integer) of Saved_Position;
@@ -416,17 +418,75 @@ private
    --  Return True if applying Update would change Stored_Positions, so no-op actions are not queued.
 
    procedure Add_Corner_If_Moved
-     (Planner  : Prunt.Module_Types.Planner_Interface'Class;
-      Current  : in out Position;
-      Target   : Position;
-      Feedrate : Velocity);
-   --  Add Target to Planner and update Current, but only if Target differs from Current.
+     (Planner       : Prunt.Module_Types.Planner_Interface'Class;
+      Current       : in out Position;
+      Target        : Position;
+      Feedrate      : Velocity;
+      Ignore_Bounds : Boolean := False);
+   --  Add Target to Planner and update Current, but only if Target differs from Current. Ignore_Bounds is passed to
+   --  Add_Corner.
+
+   procedure Validate_Position (Pos : Position; Params : Motion_Planner.Kinematic_Parameters);
+   --  Raise Gcode_Bad_Inputs_Error unless Pos is inside the Params workspace. This applies the planner's own bounds
+   --  rules, whose error stops the machine, so a move checked here can be queued without reaching that error.
+
+   procedure Validate_Corner_If_Moved (Current, Target : Position; Params : Motion_Planner.Kinematic_Parameters);
+   --  Validate_Position (Target, Params) if Target differs from Current. This checks exactly the corners that
+   --  Add_Corner_If_Moved queues, and leaves a current position outside the workspace, such as an unhomed axis at
+   --  its startup coordinate, unchecked when nothing moves. Check every corner of a compound move before queuing any.
+
+   E_Rebase_Threshold : constant Length := 1_000.0 * mm;
+   --  Once the machine's E coordinate is this far from zero, the next motion command that starts from a stop first
+   --  resets it to zero. The E G92 offset takes up the removed E, so the logical E position does not change, and the
+   --  machine is already stopped, so the reset adds no stop. Keeping the coordinate small keeps the E arithmetic of
+   --  the planner, the shapers and the step generator precise however much filament the machine has extruded.
+
+   E_Rebase_Limit : constant Length := 500_000.0 * mm;
+   --  No queued move takes the E coordinate further than this from zero. A move that would stops first to reset E to
+   --  zero, and a move that changes E by more than this on its own is split into pieces with a stop and a reset before
+   --  each. No realistic print extrudes this much between stops, so these stops should never happen in practice.
+
+   Max_E_Rebase_Pieces : constant := 16;
+   --  The most pieces a move is split into, which limits the E change of one command to 8 km. Each piece queues a
+   --  move, a reset and the flush before it, and the G-code processor only reserves enough planner input for a line to
+   --  queue 64 entries.
+
+   function E_Rebasing_Allowed (Params : Motion_Planner.Kinematic_Parameters) return Boolean;
+   --  Return whether the E coordinate may be reset. A reset would change which logical E positions a finite E bound
+   --  allows, so this is True only when the workspace leaves E unbounded, as it does by default.
+
+   type E_Rebase_Plan is record
+      Pieces : Positive := 1;
+      --  The number of equal pieces the move is split into.
+
+      Resets : Natural := 0;
+      --  The number of resets queued with the move: one before every piece that starts away from zero when the move is
+      --  split, otherwise one before the move if it would leave E_Rebase_Limit.
+   end record;
+
+   function Plan_E_Rebase
+     (Start_E, Target_E : Length; Params : Motion_Planner.Kinematic_Parameters) return E_Rebase_Plan;
+   --  Return how a move from Start_E to Target_E is queued to keep E within E_Rebase_Limit: a single piece with no
+   --  resets if E rebasing is not allowed or the target is within the limit. Raise Gcode_Bad_Inputs_Error if the move
+   --  would need more than Max_E_Rebase_Pieces pieces, so call this before changing state for the move.
+
+   function Linear_Piece_End (Start, Target : Position; Piece, Pieces : Positive) return Position
+   with Pre => Piece <= Pieces;
+   --  Return the end of piece Piece when the line from Start to Target is split into Pieces equal pieces. The last
+   --  piece ends exactly at Target.
+
+   function Helix_Piece_End
+     (Start, Target, Center : Position; Arc : Motion_Planner.Helix_Arc; Piece, Pieces : Positive) return Position
+   with Pre => Arc.Is_Arc and then Piece <= Pieces;
+   --  Return the end of piece Piece when Arc, the arc the planner executes for the helix from Start to Target about
+   --  Center, is split into Pieces pieces of equal sweep, with Z and E changing equally in each. The last piece ends
+   --  exactly at Target.
 
    function Linear_XY_Distance (Start_Pos, Finish_Pos : Position) return Length;
    --  Return the XY travel distance of a linear move, ignoring Z and E.
 
    function Helix_XY_Distance (Start_Pos, Finish_Pos, Center : Position; Clockwise : Boolean) return Length;
-   --  Return the XY travel distance of a helix, matching the planner's full-circle and linear-fallback behavior.
+   --  Return the XY travel distance of a helix, classified as the planner classifies it.
 
    procedure Validate_Extrusion_Limits
      (Config : User_Config_Excessive_Extrusion_Prevention; E_Delta, XY_Distance : Length);
@@ -498,11 +558,17 @@ private
       Params             : Motion_Planner.Kinematic_Parameters) return Position;
    --  Return Target clipped to Params bounds, or raise if Behavior requires an error.
 
+   type Homed_Axis_Flags is array (Axis_Name) of Boolean;
+
    function Park_Position
-     (Config : User_Config_Pause_Park; Pause_Position : Position; Params : Motion_Planner.Kinematic_Parameters)
-      return Position
+     (Config         : User_Config_Pause_Park;
+      Pause_Position : Position;
+      Params         : Motion_Planner.Kinematic_Parameters;
+      Homed          : Homed_Axis_Flags) return Position
    with Pre => Config.Kind in Relative_Park_Move | Absolute_Park_Move;
-   --  Resolve Config into the actual pause park target, including bounds handling and the Z lowering guard.
+   --  Resolve Config into the actual pause park target, including bounds handling and the Z lowering guard. An axis
+   --  that is not Homed must be homed before moving, so it keeps its Pause_Position coordinate, which may be outside
+   --  the workspace, and only the homed axes are checked.
 
    function Park_Feedrate (Config : User_Config_Pause_Park) return Velocity
    with Pre => Config.Kind in Relative_Park_Move | Absolute_Park_Move;
@@ -512,8 +578,8 @@ private
    with Pre => Config.Kind in Relative_Park_Move | Absolute_Park_Move;
    --  Return the feedrate to use while moving back from the park position to the pause position.
 
-   function Position_Report (Prefix : String; Pos : Position; Units : Linear_Units_Mode) return Virtual_String;
-   --  Format a position report.
+   function Position_Report (Prefix : String; Pos : Position; State : Motion_State) return Virtual_String;
+   --  Format a saved-position report in the current units, with E in logical units (cubic units in volumetric mode).
 
    type Motion_Report_Event is new Extra_Block_Resetting_Data with record
       Message : Virtual_String;
@@ -776,10 +842,10 @@ private
       Self_Ref : My_Modules.Module_Instance_Shared_Pointers.Ref;
       Planner  : Planner_Interface'Class;
       S        : Gcode_Integer_Or_No_Value
-      --  Slot to save the current planner-space position to. Bare `S` uses slot zero.
+      --  Slot to save the current position to. Bare `S` uses slot zero.
       )
    with Annotate => (Prunt_Config, Gcode_Command, "G60");
-   --  Save the current physical position to a stored-position slot.
+   --  Save the current physical `XYZ` position and logical `E` position to a stored-position slot.
 
    procedure Delete_Stored_Position
      (This     : Module_Instance;
@@ -816,7 +882,7 @@ private
       Self_Ref : My_Modules.Module_Instance_Shared_Pointers.Ref;
       Planner  : Planner_Interface'Class)
    with Annotate => (Prunt_Config, Gcode_Command, "G60");
-   --  Report all stored positions.
+   --  Report all stored positions, with `E` in the current logical units (cubic units in volumetric mode).
 
    procedure Return_To_Saved_Position
      (This     : Module_Instance;
@@ -836,8 +902,10 @@ private
       --  Optional E restore offset in current units (cubic units in volumetric mode). Bare `E` means zero offset.
       )
    with Annotate => (Prunt_Config, Gcode_Command, "G61");
-   --  Restore a saved physical position. If no axes are specified, `XYZ` are moved to the stored position and `E` is
-   --  set logically without physical extrusion. If axes are specified, only those axes are restored.
+   --  Restore a saved position. `XYZ` move to the saved physical position, so `G92` offsets set after `G60` do not
+   --  change where they return to. `E` is set to the saved logical position without moving the extruder, so a
+   --  following absolute `E` move continues from the `E` coordinate at `G60`. If no axes are specified, all axes are
+   --  restored. If axes are specified, only those axes are restored.
 
    procedure Absolute_Positioning
      (This     : Module_Instance;
@@ -868,6 +936,9 @@ private
       )
    with Annotate => (Prunt_Config, Gcode_Command, "G92");
    --  Set logical g-code position without physical motion.
+   --
+   --  Prunt also moves the machine's `E` coordinate into the `E` offset by itself: once it is 1 m from zero, the next
+   --  motion command that starts from a stop resets it to zero, which leaves the logical `E` position unchanged.
 
    procedure E_Axis_Absolute
      (This     : Module_Instance;
@@ -1055,6 +1126,12 @@ private
          J           : Gcode_Optional_Float := (Present => False);
          R           : Dimensionless := 0.0);
 
+      procedure Rebase_E_At_Stop (Planner : Planner_Interface'Class);
+      --  If E rebasing is allowed, the next move starts from a stop and the E coordinate is at least
+      --  E_Rebase_Threshold from zero, reset the coordinate to zero and move the removed E into the E G92 offset.
+      --  Motion commands call this first, so the reset happens while the machine is stopped. It is skipped when the
+      --  pending state queue is full, since a later stop can do it instead.
+
       procedure Execute_Retract (Planner : Planner_Interface'Class; S : Gcode_Optional_Integer);
 
       procedure Execute_Recover (Planner : Planner_Interface'Class);
@@ -1129,6 +1206,29 @@ private
 
       function Flow_Scale_Report return Virtual_String;
    private
+      procedure Rebase_E (Planner : Planner_Interface'Class; Current : in out Position);
+      --  Queue a reset of Current's E coordinate to zero, which stops the machine there, move the removed E into
+      --  Planned_State's E G92 offset and queue Planned_State, so the offset changes at the reset and the logical E
+      --  position does not change. Reserve a pending state for it first.
+
+      procedure Add_E_Limited_Corner
+        (Planner : Planner_Interface'Class; Current : in out Position; Target : Position; Feedrate : Velocity);
+      --  Add_Corner_If_Moved, but queue the move as Plan_E_Rebase plans it, with the resets that keep E within
+      --  E_Rebase_Limit. Target is in the E coordinates of Current on entry, and Current ends at Target in the
+      --  coordinates after the resets. Reserve a pending state for each planned reset and plan the move before
+      --  changing state for it.
+
+      procedure Add_E_Limited_Helix
+        (Planner   : Planner_Interface'Class;
+         Current   : in out Position;
+         Target    : Position;
+         Center    : Position;
+         Clockwise : Boolean;
+         Feedrate  : Velocity);
+      --  Add_E_Limited_Corner for a helix about Center. A split helix is queued as pieces of the arc the planner
+      --  would execute, from Helix_Piece_End, or as pieces of a line if the planner would execute the helix as a
+      --  line. Validate each piece before changing state for the move.
+
       procedure Ensure_Can_Queue_Planned_State (Planner : Planner_Interface'Class; Pending_Snapshots : Positive := 1);
       --  Use before touching planner state or module state other than Planned_State when the command may later queue
       --  Planned_State. If the pending state queue is full, this restores Planned_State to Last_Queued_State before

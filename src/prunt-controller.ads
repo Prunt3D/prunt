@@ -985,6 +985,9 @@ private
       function Get_Last_Kinematic_Parameters return Motion_Planner.Kinematic_Parameters;
       function Get_Homed_Axes return Homed_Axis_Array;
       procedure Set_Last_Position (Pos : Position);
+      function Next_Move_Starts_From_Stop return Boolean;
+      procedure Set_Next_Move_Starts_From_Stop (Value : Boolean);
+      --  Record whether the last motion-relevant input queued was a stop (True) or a move (False).
       procedure Set_Last_Kinematic_Parameters (Params : Motion_Planner.Kinematic_Parameters);
       procedure Set_Homed_Axes (Axes : Homed_Axis_Array);
       procedure Mark_Axis_Homed (Axis : Axis_Name);
@@ -995,6 +998,7 @@ private
       function Homing_Update_Completed (Axis : Axis_Name; Generation : Homing_Update_Generation) return Boolean;
    private
       Last_Position             : Position := [others => 0.0 * mm];
+      Starts_From_Stop          : Boolean := True;
       Last_Kinematic_Parameters : Motion_Planner.Kinematic_Parameters := (others => <>);
       Homed_Axes                : Homed_Axis_Array := [others => False];
       Homing_Update_Generations : Homing_Update_Generation_Array := [others => 0];
@@ -1060,6 +1064,10 @@ private
    overriding
    function Get_Last_Position (This : Planner_Wrapper) return Position;
    --  Return the tracked endpoint of the planner selected by This.
+
+   overriding
+   function Next_Move_Starts_From_Stop (This : Planner_Wrapper) return Boolean;
+   --  Report whether the primary planner has queued no move since its last stop. False for the pause planner.
 
    overriding
    function Get_Last_Kinematic_Parameters (This : Planner_Wrapper) return Motion_Planner.Kinematic_Parameters;

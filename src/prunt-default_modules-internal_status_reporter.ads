@@ -118,7 +118,8 @@ private
 
    procedure Report_Current_Position (Planner : Planner_Interface'Class)
    with Annotate => (Prunt_Config, Gcode_Command, "M114");
-   --  Report the current position to the logger.
+   --  Report the current position to the logger. This is the machine's position, without `G92` offsets, so `E`
+   --  restarts from zero whenever Prunt moves it into the `E` offset (see `G92`).
    --
    --  THE `DER` parameters from Marlin are not present.
 

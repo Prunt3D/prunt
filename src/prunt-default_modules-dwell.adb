@@ -65,8 +65,13 @@ package body Prunt.Default_Modules.Dwell is
          raise Gcode_Bad_Inputs_Error with "Negative dwell times are not allowed.";
       end if;
 
+      --  A dwell does not move, so it is not checked against the workspace. An unhomed axis can still be outside it,
+      --  and the planner's bounds error would stop the machine.
       Planner.Add_Corner
-        (Pos => Planner.Get_Last_Position, Feedrate => 1.0 * mm / Prunt.s, Dwell_After => S * Prunt.s);
+        (Pos           => Planner.Get_Last_Position,
+         Feedrate      => 1.0 * mm / Prunt.s,
+         Dwell_After   => S * Prunt.s,
+         Ignore_Bounds => True);
    end Dwell_Seconds;
 
    procedure Dwell_Milliseconds (Planner : Planner_Interface'Class; P : Dimensionless) is

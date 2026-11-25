@@ -262,16 +262,117 @@ package body Prunt.Default_Modules.Motion is
       Command_Identifier : Gcode_Command_Identifier) is separate;
 
    procedure Add_Corner_If_Moved
-     (Planner  : Prunt.Module_Types.Planner_Interface'Class;
-      Current  : in out Position;
-      Target   : Position;
-      Feedrate : Velocity) is
+     (Planner       : Prunt.Module_Types.Planner_Interface'Class;
+      Current       : in out Position;
+      Target        : Position;
+      Feedrate      : Velocity;
+      Ignore_Bounds : Boolean := False) is
    begin
       if Target /= Current then
-         Planner.Add_Corner (Pos => Target, Feedrate => Feedrate);
+         Planner.Add_Corner (Pos => Target, Feedrate => Feedrate, Ignore_Bounds => Ignore_Bounds);
          Current := Target;
       end if;
    end Add_Corner_If_Moved;
+
+   procedure Validate_Position (Pos : Position; Params : Motion_Planner.Kinematic_Parameters) is
+      procedure Validate_Interval (Axis : Axis_Name; Lower, Upper : Length);
+
+      procedure Validate_Interval (Axis : Axis_Name; Lower, Upper : Length) is
+      begin
+         --  Written as a negated comparison so NaN fails as well, as it does in the planner.
+         if not (Pos (Axis) >= Lower and then Pos (Axis) <= Upper) then
+            raise Gcode_Bad_Inputs_Error with "Move is out of bounds (" & Axis'Image & " = " & Pos (Axis)'Image & ").";
+         end if;
+      end Validate_Interval;
+   begin
+      Validate_Interval (Z_Axis, Params.Bounds.Lower_Z, Params.Bounds.Upper_Z);
+      Validate_Interval (E_Axis, Params.Bounds.Lower_E, Params.Bounds.Upper_E);
+
+      case Params.Bounds.Kind is
+         when Motion_Planner.Rectangular_Workspace =>
+            Validate_Interval (X_Axis, Params.Bounds.Lower_X, Params.Bounds.Upper_X);
+            Validate_Interval (Y_Axis, Params.Bounds.Lower_Y, Params.Bounds.Upper_Y);
+
+         when Motion_Planner.Circular_Workspace    =>
+            null;
+      end case;
+
+      if not Motion_Planner.XY_Position_Is_In_Bounds (Pos, Params) then
+         raise Gcode_Bad_Inputs_Error with "Move is outside the configured XY workspace.";
+      end if;
+
+      pragma Assert (Motion_Planner.Position_Is_In_Bounds (Pos, Params));
+   end Validate_Position;
+
+   procedure Validate_Corner_If_Moved (Current, Target : Position; Params : Motion_Planner.Kinematic_Parameters) is
+   begin
+      if Target /= Current then
+         Validate_Position (Target, Params);
+      end if;
+   end Validate_Corner_If_Moved;
+
+   function E_Rebasing_Allowed (Params : Motion_Planner.Kinematic_Parameters) return Boolean is
+   begin
+      --  The kinematics configuration disables an E bound by setting it to the end of its range.
+      return Params.Bounds.Lower_E <= -1.0E100 * mm and then Params.Bounds.Upper_E >= 1.0E100 * mm;
+   end E_Rebasing_Allowed;
+
+   function Plan_E_Rebase
+     (Start_E, Target_E : Length; Params : Motion_Planner.Kinematic_Parameters) return E_Rebase_Plan
+   is
+      Plan : E_Rebase_Plan;
+   begin
+      if not E_Rebasing_Allowed (Params) or else abs Target_E <= E_Rebase_Limit then
+         return Plan;
+      end if;
+
+      --  Written as a negated comparison so that a NaN change needs too many pieces.
+      while not (abs (Target_E - Start_E) <= E_Rebase_Limit * Dimensionless (Plan.Pieces)) loop
+         if Plan.Pieces = Max_E_Rebase_Pieces then
+            raise Gcode_Bad_Inputs_Error
+              with
+                "Move changes E by more than"
+                & Dimensionless'Image (E_Rebase_Limit * Dimensionless (Max_E_Rebase_Pieces) / mm)
+                & " mm.";
+         end if;
+         Plan.Pieces := Plan.Pieces + 1;
+      end loop;
+
+      --  A single piece only needs planning here when it would leave the limit, so it always starts away from zero.
+      Plan.Resets := (if Start_E = 0.0 * mm then Plan.Pieces - 1 else Plan.Pieces);
+      return Plan;
+   end Plan_E_Rebase;
+
+   function Linear_Piece_End (Start, Target : Position; Piece, Pieces : Positive) return Position is
+      Result : Position := Target;
+   begin
+      if Piece < Pieces then
+         for Axis in Axis_Name loop
+            Result (Axis) :=
+              Start (Axis) + (Target (Axis) - Start (Axis)) * (Dimensionless (Piece) / Dimensionless (Pieces));
+         end loop;
+      end if;
+
+      return Result;
+   end Linear_Piece_End;
+
+   function Helix_Piece_End
+     (Start, Target, Center : Position; Arc : Motion_Planner.Helix_Arc; Piece, Pieces : Positive) return Position
+   is
+      Result : Position := Linear_Piece_End (Start, Target, Piece, Pieces);
+   begin
+      if Piece < Pieces then
+         declare
+            Theta : constant Dimensionless :=
+              Arc.Theta_Start + Arc.Theta_Delta * (Dimensionless (Piece) / Dimensionless (Pieces));
+         begin
+            Result (X_Axis) := Center (X_Axis) + Arc.Radius * Dimensionless_Math.Cos (Theta);
+            Result (Y_Axis) := Center (Y_Axis) + Arc.Radius * Dimensionless_Math.Sin (Theta);
+         end;
+      end if;
+
+      return Result;
+   end Helix_Piece_End;
 
    function Linear_XY_Distance (Start_Pos, Finish_Pos : Position) return Length is
       DX    : constant Length := Finish_Pos (X_Axis) - Start_Pos (X_Axis);
@@ -285,38 +386,10 @@ package body Prunt.Default_Modules.Motion is
    end Linear_XY_Distance;
 
    function Helix_XY_Distance (Start_Pos, Finish_Pos, Center : Position; Clockwise : Boolean) return Length is
-      Start_Radius  : constant Length := Linear_XY_Distance (Center, Start_Pos);
-      Finish_Radius : constant Length := Linear_XY_Distance (Center, Finish_Pos);
-      Two_Pi        : constant Dimensionless := 2.0 * Ada.Numerics.Pi;
-      Theta_Delta   : Dimensionless;
+      Arc : constant Motion_Planner.Helix_Arc :=
+        Motion_Planner.Executed_Helix_Arc (Start_Pos, Finish_Pos, Center, Clockwise);
    begin
-      if Start_Radius <= 0.0 * mm or else abs (Start_Radius - Finish_Radius) > 1.0E-6 * mm then
-         return Linear_XY_Distance (Start_Pos, Finish_Pos);
-      end if;
-
-      if Start_Pos (X_Axis) = Finish_Pos (X_Axis) and then Start_Pos (Y_Axis) = Finish_Pos (Y_Axis) then
-         return Start_Radius * Two_Pi;
-      end if;
-
-      declare
-         Start_X  : constant Dimensionless := (Start_Pos (X_Axis) - Center (X_Axis)) / Start_Radius;
-         Start_Y  : constant Dimensionless := (Start_Pos (Y_Axis) - Center (Y_Axis)) / Start_Radius;
-         Finish_X : constant Dimensionless := (Finish_Pos (X_Axis) - Center (X_Axis)) / Start_Radius;
-         Finish_Y : constant Dimensionless := (Finish_Pos (Y_Axis) - Center (Y_Axis)) / Start_Radius;
-      begin
-         Theta_Delta :=
-           Dimensionless_Math.Arctan
-             (Start_X * Finish_Y - Start_Y * Finish_X, Start_X * Finish_X + Start_Y * Finish_Y);
-      end;
-
-      if Theta_Delta = 0.0 then
-         return Linear_XY_Distance (Start_Pos, Finish_Pos);
-      elsif Clockwise and then Theta_Delta > 0.0 then
-         Theta_Delta := Theta_Delta - Two_Pi;
-      elsif not Clockwise and then Theta_Delta < 0.0 then
-         Theta_Delta := Theta_Delta + Two_Pi;
-      end if;
-      return Start_Radius * abs Theta_Delta;
+      return (if Arc.Is_Arc then Arc.Radius * abs Arc.Theta_Delta else Linear_XY_Distance (Start_Pos, Finish_Pos));
    end Helix_XY_Distance;
 
    procedure Validate_Extrusion_Limits
@@ -359,12 +432,14 @@ package body Prunt.Default_Modules.Motion is
          when Millimeter_Units_Mode => 1.0 * mm,
          when Inch_Units_Mode       => 25.4 * mm);
 
-   function Position_Report (Prefix : String; Pos : Position; Units : Linear_Units_Mode) return Virtual_String is
-      Scale : constant Length := Unit_Scale (Units);
-      Unit  : constant String :=
-        (case Units is
+   function Position_Report (Prefix : String; Pos : Position; State : Motion_State) return Virtual_String is
+      Scale   : constant Length := Unit_Scale (State.Units);
+      Unit    : constant String :=
+        (case State.Units is
            when Millimeter_Units_Mode => "mm",
            when Inch_Units_Mode       => "in");
+      E_Scale : constant Length := (if State.Volumetric_Enabled then (Scale / mm)**3 * mm else Scale);
+      E_Unit  : constant String := (if State.Volumetric_Enabled then Unit & "^3" else Unit);
    begin
       return
         +(Prefix
@@ -381,9 +456,9 @@ package body Prunt.Default_Modules.Motion is
           & " "
           & Unit
           & ", E:"
-          & Trimmed_Image (Pos (E_Axis) / Scale)
+          & Trimmed_Image (Pos (E_Axis) / E_Scale)
           & " "
-          & Unit);
+          & E_Unit);
    end Position_Report;
 
    function To_Current_Units_Length (Value : Dimensionless; Units : Linear_Units_Mode) return Length
@@ -593,8 +668,47 @@ package body Prunt.Default_Modules.Motion is
    end Bounds_Checked_Position;
 
    function Park_Position
-     (Config : User_Config_Pause_Park; Pause_Position : Position; Params : Motion_Planner.Kinematic_Parameters)
-      return Position is
+     (Config         : User_Config_Pause_Park;
+      Pause_Position : Position;
+      Params         : Motion_Planner.Kinematic_Parameters;
+      Homed          : Homed_Axis_Flags) return Position
+   is
+      function Checked_Target
+        (Target             : Position;
+         Behavior           : User_Config_Pause_Park_Out_Of_Bounds_Behavior;
+         Target_Description : String) return Position;
+      --  Check or clip the homed axes of Target and return it with every unhomed axis at its pause coordinate.
+
+      function Checked_Target
+        (Target             : Position;
+         Behavior           : User_Config_Pause_Park_Out_Of_Bounds_Behavior;
+         Target_Description : String) return Position
+      is
+         use type Motion_Planner.Workspace_Bounds_Kind;
+
+         Rectangular : constant Boolean := Params.Bounds.Kind = Motion_Planner.Rectangular_Workspace;
+         Check_Pos   : Position := Target;
+         Result      : Position;
+      begin
+         --  An unhomed axis may be at a coordinate outside the workspace, for example before G28, and that is not
+         --  where the machine is. As homing does, check the homed axes as if each unhomed axis were inside it.
+         for Axis in Axis_Name when not Homed (Axis) loop
+            Check_Pos (Axis) :=
+              (case Axis is
+                 when X_Axis => (if Rectangular then Params.Bounds.Lower_X else 0.0 * mm),
+                 when Y_Axis => (if Rectangular then Params.Bounds.Lower_Y else 0.0 * mm),
+                 when Z_Axis => Params.Bounds.Lower_Z,
+                 when E_Axis => Params.Bounds.Lower_E);
+         end loop;
+
+         Result := Bounds_Checked_Position (Check_Pos, Behavior, Target_Description, Params);
+
+         for Axis in Axis_Name when not Homed (Axis) loop
+            Result (Axis) := Pause_Position (Axis);
+         end loop;
+
+         return Result;
+      end Checked_Target;
    begin
       case Config.Kind is
          when Relative_Park_Move =>
@@ -602,7 +716,7 @@ package body Prunt.Default_Modules.Motion is
                Move : constant User_Config_Pause_Park_Relative_Park_Move := Config.Relative_Park_Move;
             begin
                return
-                 Bounds_Checked_Position
+                 Checked_Target
                    (Target             =>
                       Pause_Position
                       + Position_Offset'
@@ -611,8 +725,7 @@ package body Prunt.Default_Modules.Motion is
                            Z_Axis => Move.Z_Offset,
                            E_Axis => Move.E_Offset),
                     Behavior           => Move.Out_Of_Bounds_Behavior,
-                    Target_Description => "Relative pause park target",
-                    Params             => Params);
+                    Target_Description => "Relative pause park target");
             end;
 
          when Absolute_Park_Move =>
@@ -637,11 +750,10 @@ package body Prunt.Default_Modules.Motion is
                end case;
 
                return
-                 Bounds_Checked_Position
+                 Checked_Target
                    (Target             => Target,
                     Behavior           => Move.Out_Of_Bounds_Behavior,
-                    Target_Description => "Absolute pause park target",
-                    Params             => Params);
+                    Target_Description => "Absolute pause park target");
             end;
 
          when No_Park_Move       =>
@@ -901,6 +1013,122 @@ package body Prunt.Default_Modules.Motion is
          pragma Annotate (Xcov, Exempt_Off);
       end Queue_Stored_Position_Update;
 
+      procedure Rebase_E (Planner : Planner_Interface'Class; Current : in out Position) is
+         Removed : constant Length := Current (E_Axis);
+      begin
+         Current (E_Axis) := 0.0 * mm;
+         if not Planner.Next_Move_Starts_From_Stop then
+            --  The reset stops the machine anyway. Ending the moves first gives it a corner of its own, so its offset
+            --  is not committed once the last move's corner has run while the reset, which the planner can leave to a
+            --  later block when that move reaches the block's corner limit, has not.
+            Planner.Flush;
+         end if;
+         --  The machine stops where it already is. As for a pause, an unhomed axis may be outside the workspace there,
+         --  and the planner's check would stop the machine.
+         Planner.Flush_And_Reset_Position (Current, Ignore_Bounds => True);
+         --  The state is anchored at the reset's corner, so a cancellation keeps the old offset exactly when it stops
+         --  the machine in the old coordinates.
+         Planned_State.G92_Offset (E_Axis) := Planned_State.G92_Offset (E_Axis) + Removed;
+         Maybe_Queue_Planned_State (Planner);
+      end Rebase_E;
+
+      procedure Rebase_E_At_Stop (Planner : Planner_Interface'Class) is
+         Current : Position := Planner.Get_Last_Position;
+      begin
+         --  Written as a negated comparison so that a NaN coordinate is left alone.
+         if not (abs Current (E_Axis) >= E_Rebase_Threshold)
+           or else not Planner.Next_Move_Starts_From_Stop
+           or else Planner.Cancellation_Is_Active
+           or else not E_Rebasing_Allowed (Planner.Get_Last_Kinematic_Parameters)
+         then
+            return;
+         end if;
+
+         Catch_Up_Planner_State (Planner.Get_Last_Executed_Corner_ID);
+         if not Pending_States.Can_Enqueue
+                  (Pending_State_Snapshot'(Anchor_ID => Planner.Get_State_Anchor_Corner_ID, State => Planned_State))
+         then
+            return;
+         end if;
+
+         Rebase_E (Planner, Current);
+         pragma Unreferenced (Current);
+      end Rebase_E_At_Stop;
+
+      procedure Add_E_Limited_Corner
+        (Planner : Planner_Interface'Class; Current : in out Position; Target : Position; Feedrate : Velocity)
+      is
+         Start      : constant Position := Current;
+         Plan       : constant E_Rebase_Plan :=
+           Plan_E_Rebase (Start (E_Axis), Target (E_Axis), Planner.Get_Last_Kinematic_Parameters);
+         Previous_E : Length := Start (E_Axis);
+      begin
+         --  Input queued during a cancellation is discarded, so the move is not split for resets that are dropped.
+         if Plan.Resets = 0 or else Planner.Cancellation_Is_Active then
+            Add_Corner_If_Moved (Planner, Current, Target, Feedrate);
+            return;
+         end if;
+
+         for Piece in 1 .. Plan.Pieces loop
+            declare
+               Piece_End : Position := Linear_Piece_End (Start, Target, Piece, Plan.Pieces);
+               E_Change  : constant Length := Piece_End (E_Axis) - Previous_E;
+            begin
+               Previous_E := Piece_End (E_Axis);
+               if Plan.Pieces = 1 or else Current (E_Axis) /= 0.0 * mm then
+                  Rebase_E (Planner, Current);
+               end if;
+               Piece_End (E_Axis) := Current (E_Axis) + E_Change;
+               Add_Corner_If_Moved (Planner, Current, Piece_End, Feedrate);
+            end;
+         end loop;
+      end Add_E_Limited_Corner;
+
+      procedure Add_E_Limited_Helix
+        (Planner   : Planner_Interface'Class;
+         Current   : in out Position;
+         Target    : Position;
+         Center    : Position;
+         Clockwise : Boolean;
+         Feedrate  : Velocity)
+      is
+         Start      : constant Position := Current;
+         Plan       : constant E_Rebase_Plan :=
+           Plan_E_Rebase (Start (E_Axis), Target (E_Axis), Planner.Get_Last_Kinematic_Parameters);
+         Arc        : constant Motion_Planner.Helix_Arc :=
+           Motion_Planner.Executed_Helix_Arc (Start, Target, Center, Clockwise);
+         Previous_E : Length := Start (E_Axis);
+      begin
+         if Plan.Resets = 0 or else Planner.Cancellation_Is_Active then
+            Planner.Add_Helix (Center => Center, Pos => Target, Clockwise => Clockwise, Feedrate => Feedrate);
+            Current := Target;
+            return;
+         end if;
+
+         for Piece in 1 .. Plan.Pieces loop
+            declare
+               Piece_End : Position :=
+                 (if Arc.Is_Arc
+                  then Helix_Piece_End (Start, Target, Center, Arc, Piece, Plan.Pieces)
+                  else Linear_Piece_End (Start, Target, Piece, Plan.Pieces));
+               E_Change  : constant Length := Piece_End (E_Axis) - Previous_E;
+            begin
+               Previous_E := Piece_End (E_Axis);
+               if Plan.Pieces = 1 or else Current (E_Axis) /= 0.0 * mm then
+                  Rebase_E (Planner, Current);
+               end if;
+               Piece_End (E_Axis) := Current (E_Axis) + E_Change;
+               if Arc.Is_Arc then
+                  Planner.Add_Helix (Center => Center, Pos => Piece_End, Clockwise => Clockwise, Feedrate => Feedrate);
+                  Current := Piece_End;
+               else
+                  --  Pieces of a line could be classified as arcs, so queue the line the planner would execute.
+                  Add_Corner_If_Moved (Planner, Current, Piece_End, Feedrate);
+               end if;
+            end;
+         end loop;
+      end Add_E_Limited_Helix;
+
       procedure Handle_Cancel
         (Executed_Corner_ID      : Planner_Corner_ID;
          Cancellation_Barrier_ID : Planner_Corner_ID;
@@ -939,35 +1167,52 @@ package body Prunt.Default_Modules.Motion is
          Command_Feedrate           : Velocity := Planned_State.Feedrate;
          Persistent_Feedrate_Change : Boolean := False;
 
-         procedure Perform_Firmware_Retract (Retracting : Boolean);
-         --  Performs a firmware retract converted from an E-only move. This is different from G10/G11 since the
-         --  logical E position needs to be updated.
+         procedure Firmware_Retract_Corners (Retracting : Boolean; First, Second : out Position);
+         --  Set First and Second to the corners of a firmware retract converted from an E-only move, in the order
+         --  they are queued. A corner equal to the one before it is not queued.
 
-         procedure Perform_Firmware_Retract (Retracting : Boolean) is
-            Target : Position := Physical_Position;
+         procedure Perform_Firmware_Retract (Retracting : Boolean; First, Second : Position);
+         --  Performs a firmware retract converted from an E-only move, through the corners given by
+         --  Firmware_Retract_Corners. This is different from G10/G11 since the logical E position needs to be updated.
+
+         procedure Firmware_Retract_Corners (Retracting : Boolean; First, Second : out Position) is
          begin
-            if Retracting then
-               Target (E_Axis) := Target (E_Axis) - Planned_State.Retract_Length * Planned_State.Flow_Scale;
-               Add_Corner_If_Moved (Planner, Physical_Position, Target, Planned_State.Retract_Feedrate);
+            First := Physical_Position;
 
+            if Retracting then
+               First (E_Axis) := First (E_Axis) - Planned_State.Retract_Length * Planned_State.Flow_Scale;
+               Second := First;
                if Planned_State.Retract_Z_Lift > 0.0 * mm then
-                  Target := Physical_Position;
-                  Target (Z_Axis) := Target (Z_Axis) + Planned_State.Retract_Z_Lift;
-                  Add_Corner_If_Moved (Planner, Physical_Position, Target, Planned_State.Retract_Feedrate);
-                  Planned_State.Current_Z_Hop := Planned_State.Retract_Z_Lift;
+                  Second (Z_Axis) := Second (Z_Axis) + Planned_State.Retract_Z_Lift;
                end if;
             else
-               if Planned_State.Current_Z_Hop /= 0.0 * mm then
-                  Target (Z_Axis) := Target (Z_Axis) - Planned_State.Current_Z_Hop;
-                  Add_Corner_If_Moved (Planner, Physical_Position, Target, Planned_State.Recover_Feedrate);
-                  Planned_State.Current_Z_Hop := 0.0 * mm;
-               end if;
-
-               Target := Physical_Position;
-               Target (E_Axis) :=
-                 Target (E_Axis)
+               First (Z_Axis) := First (Z_Axis) - Planned_State.Current_Z_Hop;
+               Second := First;
+               Second (E_Axis) :=
+                 Second (E_Axis)
                  + (Planned_State.Retract_Length + Planned_State.Recover_Extra_Length) * Planned_State.Flow_Scale;
-               Add_Corner_If_Moved (Planner, Physical_Position, Target, Planned_State.Recover_Feedrate);
+            end if;
+         end Firmware_Retract_Corners;
+
+         procedure Perform_Firmware_Retract (Retracting : Boolean; First, Second : Position) is
+            Feedrate : constant Velocity :=
+              (if Retracting then Planned_State.Retract_Feedrate else Planned_State.Recover_Feedrate);
+         begin
+            --  Only the retraction's first corner and the recovery's second corner change E, so only they can reset
+            --  it.
+            if Retracting then
+               Add_E_Limited_Corner (Planner, Physical_Position, First, Feedrate);
+               Add_Corner_If_Moved
+                 (Planner, Physical_Position, [Second with delta E_Axis => Physical_Position (E_Axis)], Feedrate);
+            else
+               Add_Corner_If_Moved (Planner, Physical_Position, First, Feedrate);
+               Add_E_Limited_Corner (Planner, Physical_Position, Second, Feedrate);
+            end if;
+
+            if not Retracting then
+               Planned_State.Current_Z_Hop := 0.0 * mm;
+            elsif Planned_State.Retract_Z_Lift > 0.0 * mm then
+               Planned_State.Current_Z_Hop := Planned_State.Retract_Z_Lift;
             end if;
 
             Planned_State.Is_Retracted := Retracting;
@@ -1020,6 +1265,8 @@ package body Prunt.Default_Modules.Motion is
             declare
                E_Delta : constant Length :=
                  (Target_Logical (E_Axis) - Logical_Position (E_Axis)) * Volumetric_Multiplier (Planned_State);
+               First   : Position;
+               Second  : Position;
             begin
                if abs E_Delta >= Config.Motion_Gcode.Auto_Retract_Min_Length
                  and then abs E_Delta <= Config.Motion_Gcode.Auto_Retract_Max_Length
@@ -1027,6 +1274,15 @@ package body Prunt.Default_Modules.Motion is
                    ((E_Delta < 0.0 * mm and then not Planned_State.Is_Retracted)
                     or else (E_Delta > 0.0 * mm and then Planned_State.Is_Retracted))
                then
+                  --  The Z lift can take a retract above the workspace. A recover lowers Z by the lift, which takes it
+                  --  below the workspace if a move made while retracted ended less than the lift above Lower_Z.
+                  Firmware_Retract_Corners (E_Delta < 0.0 * mm, First, Second);
+                  declare
+                     Params : constant Motion_Planner.Kinematic_Parameters := Planner.Get_Last_Kinematic_Parameters;
+                  begin
+                     Validate_Corner_If_Moved (Physical_Position, First, Params);
+                     Validate_Corner_If_Moved (First, Second, Params);
+                  end;
                   Validate_Extrusion_Limits
                     (Config.Excessive_Extrusion_Prevention,
                      (if E_Delta < 0.0 * mm
@@ -1039,11 +1295,21 @@ package body Prunt.Default_Modules.Motion is
                       then -Planned_State.Retract_Length
                       else Planned_State.Retract_Length + Planned_State.Recover_Extra_Length)
                      * Planned_State.Flow_Scale);
+                  declare
+                     E_Target : constant Position := (if E_Delta < 0.0 * mm then First else Second);
+                     Plan     : constant E_Rebase_Plan :=
+                       Plan_E_Rebase
+                         (Physical_Position (E_Axis), E_Target (E_Axis), Planner.Get_Last_Kinematic_Parameters);
+                  begin
+                     if Plan.Resets > 0 then
+                        Ensure_Can_Queue_Planned_State (Planner, Pending_Snapshots => 2 + Plan.Resets);
+                     end if;
+                  end;
                   if Persistent_Feedrate_Change then
                      Planned_State.Feedrate := Command_Feedrate;
                      Maybe_Queue_Planned_State (Planner);
                   end if;
-                  Perform_Firmware_Retract (Retracting => E_Delta < 0.0 * mm);
+                  Perform_Firmware_Retract (E_Delta < 0.0 * mm, First, Second);
                   Planned_State.G92_Offset (E_Axis) := Target_Logical (E_Axis) - Physical_Position (E_Axis);
                   Maybe_Queue_Planned_State (Planner);
                   return;
@@ -1062,6 +1328,7 @@ package body Prunt.Default_Modules.Motion is
              * Planned_State.Flow_Scale;
 
          Target_Physical (Z_Axis) := Target_Physical (Z_Axis) + Planned_State.Current_Z_Hop;
+         Validate_Corner_If_Moved (Physical_Position, Target_Physical, Planner.Get_Last_Kinematic_Parameters);
          if Config.Excessive_Extrusion_Prevention.Extrusion_Only.Kind = Enabled
            or else Config.Excessive_Extrusion_Prevention.Extrusion_To_XY_Ratio.Kind = Enabled
          then
@@ -1072,14 +1339,26 @@ package body Prunt.Default_Modules.Motion is
          end if;
          Planner.Validate_Extrusion (Target_Physical (E_Axis) - Physical_Position (E_Axis));
 
+         declare
+            Params : constant Motion_Planner.Kinematic_Parameters := Planner.Get_Last_Kinematic_Parameters;
+            Plan   : constant E_Rebase_Plan :=
+              Plan_E_Rebase (Physical_Position (E_Axis), Target_Physical (E_Axis), Params);
+         begin
+            for Piece in 1 .. Plan.Pieces - 1 loop
+               Validate_Position (Linear_Piece_End (Physical_Position, Target_Physical, Piece, Plan.Pieces), Params);
+            end loop;
+
+            if Plan.Resets > 0 then
+               Ensure_Can_Queue_Planned_State (Planner, Pending_Snapshots => 2 + Plan.Resets);
+            end if;
+         end;
+
          if Persistent_Feedrate_Change then
             Planned_State.Feedrate := Command_Feedrate;
             Maybe_Queue_Planned_State (Planner);
          end if;
 
-         Planned_State.G92_Offset (E_Axis) := Target_Logical (E_Axis) - Target_Physical (E_Axis);
-
-         Add_Corner_If_Moved
+         Add_E_Limited_Corner
            (Planner,
             Physical_Position,
             Target_Physical,
@@ -1087,8 +1366,9 @@ package body Prunt.Default_Modules.Motion is
               (if Rapid and then not F.Present
                then Velocity'Last
                else Command_Feedrate * Planned_State.Feedrate_Scale));
+         --  Physical_Position is now Target_Physical in the coordinates after any E reset.
+         Planned_State.G92_Offset (E_Axis) := Target_Logical (E_Axis) - Physical_Position (E_Axis);
          Maybe_Queue_Planned_State (Planner);
-         pragma Unreferenced (Physical_Position);
       end Execute_Linear_Move;
 
       procedure Execute_Arc_Move
@@ -1117,8 +1397,6 @@ package body Prunt.Default_Modules.Motion is
          Use_Linear_Fallback        : Boolean := False;
          function Hypot (DX, DY : Length) return Length;
 
-         procedure Validate_Position (Pos : Position; Params : Motion_Planner.Kinematic_Parameters);
-
          procedure Validate_Helix_Travel
            (Start_Pos, Finish_Pos, Center : Position;
             Clockwise                     : Boolean;
@@ -1128,34 +1406,6 @@ package body Prunt.Default_Modules.Motion is
          begin
             return Dimensionless_Math.Sqrt ((DX / mm)**2 + (DY / mm)**2) * mm;
          end Hypot;
-
-         procedure Validate_Position (Pos : Position; Params : Motion_Planner.Kinematic_Parameters) is
-            procedure Validate_Interval (Axis : Axis_Name; Lower, Upper : Length);
-
-            procedure Validate_Interval (Axis : Axis_Name; Lower, Upper : Length) is
-            begin
-               if Pos (Axis) < Lower or else Pos (Axis) > Upper then
-                  raise Gcode_Bad_Inputs_Error
-                    with "Move is out of bounds (" & Axis'Image & " = " & Pos (Axis)'Image & ").";
-               end if;
-            end Validate_Interval;
-         begin
-            Validate_Interval (Z_Axis, Params.Bounds.Lower_Z, Params.Bounds.Upper_Z);
-            Validate_Interval (E_Axis, Params.Bounds.Lower_E, Params.Bounds.Upper_E);
-
-            case Params.Bounds.Kind is
-               when Motion_Planner.Rectangular_Workspace =>
-                  Validate_Interval (X_Axis, Params.Bounds.Lower_X, Params.Bounds.Upper_X);
-                  Validate_Interval (Y_Axis, Params.Bounds.Lower_Y, Params.Bounds.Upper_Y);
-
-               when Motion_Planner.Circular_Workspace    =>
-                  null;
-            end case;
-
-            if not Motion_Planner.XY_Position_Is_In_Bounds (Pos, Params) then
-               raise Gcode_Bad_Inputs_Error with "Move is outside the configured XY workspace.";
-            end if;
-         end Validate_Position;
 
          procedure Validate_Helix_Travel
            (Start_Pos, Finish_Pos, Center : Position;
@@ -1271,15 +1521,14 @@ package body Prunt.Default_Modules.Motion is
             Start_DY      : constant Length := Physical_Position (Y_Axis) - Center_Physical (Y_Axis);
             Finish_DX     : constant Length := Target_Physical (X_Axis) - Center_Physical (X_Axis);
             Finish_DY     : constant Length := Target_Physical (Y_Axis) - Center_Physical (Y_Axis);
-            Start_Radius  : constant Length := Hypot (Start_DX, Start_DY);
-            Finish_Radius : constant Length := Hypot (Finish_DX, Finish_DY);
+            Start_Radius  : constant Length := Motion_Planner.Helix_Radius (Physical_Position, Center_Physical);
+            Finish_Radius : constant Length := Motion_Planner.Helix_Radius (Target_Physical, Center_Physical);
             XY_Chord      : constant Length :=
               Hypot
                 (Target_Physical (X_Axis) - Physical_Position (X_Axis),
                  Target_Physical (Y_Axis) - Physical_Position (Y_Axis));
             Cross         : constant Area := Start_DX * Finish_DY - Start_DY * Finish_DX;
             Dot           : constant Area := Start_DX * Finish_DX + Start_DY * Finish_DY;
-            Tolerance     : constant Length := 1.0E-6 * mm;
          begin
             Use_Linear_Fallback :=
               XY_Chord > 0.0 * mm
@@ -1287,7 +1536,9 @@ package body Prunt.Default_Modules.Motion is
 
             if Start_Radius <= 0.0 * mm then
                raise Gcode_Bad_Inputs_Error with "G2/G3 radius must be non-zero.";
-            elsif not Use_Linear_Fallback and then abs (Start_Radius - Finish_Radius) > Tolerance then
+            elsif not Use_Linear_Fallback
+              and then abs (Start_Radius - Finish_Radius) > Motion_Planner.Helix_Radius_Tolerance
+            then
                --  Marlin derives the arc angle from the destination without requiring it to lie on the starting
                --  circle, then makes its final segment reach the requested destination. Keep Prunt's true-helix
                --  primitive circular by projecting the endpoint to that angle, followed by a radial correction.
@@ -1326,26 +1577,76 @@ package body Prunt.Default_Modules.Motion is
                 else Helix_XY_Distance (Physical_Position, Arc_Target_Physical, Center_Physical, Clockwise)));
          end if;
          Planner.Validate_Extrusion (Target_Physical (E_Axis) - Physical_Position (E_Axis));
+
+         declare
+            Params : constant Motion_Planner.Kinematic_Parameters := Planner.Get_Last_Kinematic_Parameters;
+            Plan   : constant E_Rebase_Plan :=
+              Plan_E_Rebase (Physical_Position (E_Axis), Target_Physical (E_Axis), Params);
+            Arc    : constant Motion_Planner.Helix_Arc :=
+              Motion_Planner.Executed_Helix_Arc (Physical_Position, Arc_Target_Physical, Center_Physical, Clockwise);
+         begin
+            --  A split move's pieces are rounded, so check each one as the planner will, since its own check stops the
+            --  machine. A helix that the planner executes as a line is split as that line.
+            if Plan.Pieces > 1 then
+               for Piece in 1 .. Plan.Pieces loop
+                  if Use_Linear_Fallback or else not Arc.Is_Arc then
+                     Validate_Position
+                       (Linear_Piece_End
+                          (Physical_Position,
+                           (if Use_Linear_Fallback then Target_Physical else Arc_Target_Physical),
+                           Piece,
+                           Plan.Pieces),
+                        Params);
+                  else
+                     Validate_Helix_Travel
+                       ((if Piece = 1
+                         then Physical_Position
+                         else
+                           Helix_Piece_End
+                             (Physical_Position, Arc_Target_Physical, Center_Physical, Arc, Piece - 1, Plan.Pieces)),
+                        Helix_Piece_End
+                          (Physical_Position, Arc_Target_Physical, Center_Physical, Arc, Piece, Plan.Pieces),
+                        Center_Physical,
+                        Clockwise,
+                        Params);
+                  end if;
+               end loop;
+            end if;
+
+            if Plan.Resets > 0 then
+               Ensure_Can_Queue_Planned_State (Planner, Pending_Snapshots => 2 + Plan.Resets);
+            end if;
+         end;
+
          Commit_Persistent_Feedrate_Change;
 
-         if Use_Linear_Fallback then
-            --  Queue an explicit line rather than relying on the helix radius tolerance, which could turn a tiny
-            --  radial displacement into an unintended full circle.
-            Planner.Add_Corner (Pos => Target_Physical, Feedrate => Command_Feedrate * Planned_State.Feedrate_Scale);
-         else
-            Planner.Add_Helix
-              (Center    => Center_Physical,
-               Pos       => Arc_Target_Physical,
-               Clockwise => Clockwise,
-               Feedrate  => Command_Feedrate * Planned_State.Feedrate_Scale);
+         declare
+            Current : Position := Physical_Position;
+         begin
+            if Use_Linear_Fallback then
+               --  Queue an explicit line rather than relying on the helix radius tolerance, which could turn a tiny
+               --  radial displacement into an unintended full circle.
+               Add_E_Limited_Corner
+                 (Planner, Current, Target_Physical, Command_Feedrate * Planned_State.Feedrate_Scale);
+            else
+               Add_E_Limited_Helix
+                 (Planner,
+                  Current,
+                  Arc_Target_Physical,
+                  Center_Physical,
+                  Clockwise,
+                  Command_Feedrate * Planned_State.Feedrate_Scale);
 
-            if Needs_Endpoint_Correction then
-               Planner.Add_Corner
-                 (Pos => Target_Physical, Feedrate => Command_Feedrate * Planned_State.Feedrate_Scale);
+               if Needs_Endpoint_Correction then
+                  --  The correction is radial, so it keeps the E that the helix ended at.
+                  Current := [Target_Physical with delta E_Axis => Current (E_Axis)];
+                  Planner.Add_Corner (Pos => Current, Feedrate => Command_Feedrate * Planned_State.Feedrate_Scale);
+               end if;
             end if;
-         end if;
 
-         Planned_State.G92_Offset (E_Axis) := Target_Logical (E_Axis) - Target_Physical (E_Axis);
+            --  Current is now Target_Physical in the coordinates after any E reset.
+            Planned_State.G92_Offset (E_Axis) := Target_Logical (E_Axis) - Current (E_Axis);
+         end;
          Maybe_Queue_Planned_State (Planner);
       end Execute_Arc_Move;
 
@@ -1365,19 +1666,37 @@ package body Prunt.Default_Modules.Motion is
               Logical_Position_From_Physical
                 (Physical_Position, Planned_State.G92_Offset, Planned_State.Current_Z_Hop);
             Target            : Position := Physical_Position;
+            Lift_Target       : Position;
          begin
             Target (E_Axis) := Target (E_Axis) - Planned_State.Retract_Length * Planned_State.Flow_Scale;
-            Planner.Validate_Extrusion (Target (E_Axis) - Physical_Position (E_Axis));
-            if Target /= Physical_Position or else Planned_State.Retract_Z_Lift > 0.0 * mm then
-               Ensure_Can_Queue_Planned_State (Planner);
+            Lift_Target := Target;
+            if Planned_State.Retract_Z_Lift > 0.0 * mm then
+               Lift_Target (Z_Axis) := Lift_Target (Z_Axis) + Planned_State.Retract_Z_Lift;
             end if;
 
-            Add_Corner_If_Moved (Planner, Physical_Position, Target, Planned_State.Retract_Feedrate);
+            declare
+               Params : constant Motion_Planner.Kinematic_Parameters := Planner.Get_Last_Kinematic_Parameters;
+            begin
+               Validate_Corner_If_Moved (Physical_Position, Target, Params);
+               Validate_Corner_If_Moved (Target, Lift_Target, Params);
+               Planner.Validate_Extrusion (Target (E_Axis) - Physical_Position (E_Axis));
+               if Target /= Physical_Position or else Planned_State.Retract_Z_Lift > 0.0 * mm then
+                  Ensure_Can_Queue_Planned_State
+                    (Planner,
+                     Pending_Snapshots =>
+                       1 + Plan_E_Rebase (Physical_Position (E_Axis), Target (E_Axis), Params).Resets);
+               end if;
+            end;
+
+            Add_E_Limited_Corner (Planner, Physical_Position, Target, Planned_State.Retract_Feedrate);
 
             if Planned_State.Retract_Z_Lift > 0.0 * mm then
-               Target := Physical_Position;
-               Target (Z_Axis) := Target (Z_Axis) + Planned_State.Retract_Z_Lift;
-               Add_Corner_If_Moved (Planner, Physical_Position, Target, Velocity'Last);
+               --  The lift keeps the E that the retraction ended at, which an E reset may have moved.
+               Add_Corner_If_Moved
+                 (Planner,
+                  Physical_Position,
+                  [Lift_Target with delta E_Axis => Physical_Position (E_Axis)],
+                  Velocity'Last);
                Planned_State.Current_Z_Hop := Planned_State.Retract_Z_Lift;
             end if;
 
@@ -1398,30 +1717,37 @@ package body Prunt.Default_Modules.Motion is
             Logical_Position  : constant Position :=
               Logical_Position_From_Physical
                 (Physical_Position, Planned_State.G92_Offset, Planned_State.Current_Z_Hop);
-            Target            : Position := Physical_Position;
+            Z_Target          : Position := Physical_Position;
+            Target            : Position;
             E_Delta           : constant Length :=
               (Planned_State.Retract_Length + Planned_State.Recover_Extra_Length) * Planned_State.Flow_Scale;
          begin
-            Validate_Extrusion_Limits (Config.Excessive_Extrusion_Prevention, E_Delta, 0.0 * mm);
-            Planner.Validate_Extrusion (E_Delta);
-            if Planned_State.Current_Z_Hop /= 0.0 * mm or else E_Delta /= 0.0 * mm then
-               Ensure_Can_Queue_Planned_State (Planner);
-            end if;
+            Z_Target (Z_Axis) := Z_Target (Z_Axis) - Planned_State.Current_Z_Hop;
+            Target := Z_Target;
+            Target (E_Axis) := Target (E_Axis) + E_Delta;
+
+            --  Lowering Z by the lift takes it below the workspace if a move made while retracted ended less than the
+            --  lift above Lower_Z.
+            declare
+               Params : constant Motion_Planner.Kinematic_Parameters := Planner.Get_Last_Kinematic_Parameters;
+            begin
+               Validate_Corner_If_Moved (Physical_Position, Z_Target, Params);
+               Validate_Corner_If_Moved (Z_Target, Target, Params);
+               Validate_Extrusion_Limits (Config.Excessive_Extrusion_Prevention, E_Delta, 0.0 * mm);
+               Planner.Validate_Extrusion (E_Delta);
+               if Planned_State.Current_Z_Hop /= 0.0 * mm or else E_Delta /= 0.0 * mm then
+                  Ensure_Can_Queue_Planned_State
+                    (Planner,
+                     Pending_Snapshots => 1 + Plan_E_Rebase (Z_Target (E_Axis), Target (E_Axis), Params).Resets);
+               end if;
+            end;
 
             if Planned_State.Current_Z_Hop /= 0.0 * mm then
-               declare
-                  Z_Target : Position := Physical_Position;
-               begin
-                  Z_Target (Z_Axis) := Z_Target (Z_Axis) - Planned_State.Current_Z_Hop;
-                  Add_Corner_If_Moved (Planner, Physical_Position, Z_Target, Velocity'Last);
-               end;
-
+               Add_Corner_If_Moved (Planner, Physical_Position, Z_Target, Velocity'Last);
                Planned_State.Current_Z_Hop := 0.0 * mm;
             end if;
 
-            Target := Physical_Position;
-            Target (E_Axis) := Target (E_Axis) + E_Delta;
-            Add_Corner_If_Moved (Planner, Physical_Position, Target, Planned_State.Recover_Feedrate);
+            Add_E_Limited_Corner (Planner, Physical_Position, Target, Planned_State.Recover_Feedrate);
 
             Planned_State.Is_Retracted := False;
             Planned_State.G92_Offset (E_Axis) := Logical_Position (E_Axis) - Physical_Position (E_Axis);
@@ -1446,13 +1772,17 @@ package body Prunt.Default_Modules.Motion is
            (case S.Kind is
               when Gcode_No_Value_Present => 0,
               when Gcode_Value_Present    => S.Value);
+         Saved : Position := Planner.Get_Last_Position;
       begin
+         --  G61 restores E logically without moving the extruder, so E is saved as the logical position. Saving the
+         --  physical E would lose the G92 offset, which is nonzero after G92 E, flow scaling or volumetric moves.
+         Saved (E_Axis) := Saved (E_Axis) + Planned_State.G92_Offset (E_Axis);
          Queue_Stored_Position_Update
            (Planner,
             (Kind           => Save_Stored_Position,
              Anchor_ID      => 0,
              Saved_Slot     => Slot,
-             Saved_Position => Planner.Get_Last_Position));
+             Saved_Position => Saved));
       end Execute_Save_Current_Position;
 
       procedure Execute_Delete_Stored_Position (Planner : Planner_Interface'Class; D : Gcode_Integer_Or_No_Value) is
@@ -1543,6 +1873,8 @@ package body Prunt.Default_Modules.Motion is
          end if;
 
          Target_Physical (Z_Axis) := Target_Physical (Z_Axis) + Planned_State.Current_Z_Hop;
+         --  Offsets can move a restored axis outside the workspace.
+         Validate_Corner_If_Moved (Physical_Position, Target_Physical, Planner.Get_Last_Kinematic_Parameters);
          Planner.Validate_Extrusion (Target_Physical (E_Axis) - Physical_Position (E_Axis));
 
          Ensure_Can_Queue_Planned_State (Planner);
@@ -1757,7 +2089,7 @@ package body Prunt.Default_Modules.Motion is
                end if;
                Result.Append
                  (Position_Report
-                    ("Slot " & Slot'Image & ": ", Planned_Stored_Positions (Slot).Pos, Planned_State.Units));
+                    ("Slot " & Slot'Image & ": ", Planned_Stored_Positions (Slot).Pos, Planned_State));
                Any := True;
             end if;
          end loop;
@@ -1830,23 +2162,33 @@ package body Prunt.Default_Modules.Motion is
       begin
          if Config.Pause_Park.Kind in Relative_Park_Move | Absolute_Park_Move then
             declare
-               Target  : constant Position :=
-                 Park_Position (Config.Pause_Park, Pause_Position, Planner.Get_Last_Kinematic_Parameters);
-               Feed    : constant Velocity := Park_Feedrate (Config.Pause_Park);
-               Current : Position := Pause_Position;
-               Next    : Position := Current;
+               Params        : constant Motion_Planner.Kinematic_Parameters := Planner.Get_Last_Kinematic_Parameters;
+               Target        : constant Position :=
+                 Park_Position
+                   (Config.Pause_Park,
+                    Pause_Position,
+                    Params,
+                    Homed => [for Axis in Axis_Name => Planner.Axis_Is_Homed (Axis)]);
+               --  An unhomed axis stays at its pause coordinate, which may be outside the workspace. Every park corner
+               --  is then outside it too, and the planner's check would stop the machine, so skip that check. The
+               --  corners combine pause coordinates, where the machine already is, with the target's, which
+               --  Park_Position checked.
+               Ignore_Bounds : constant Boolean := not Motion_Planner.Position_Is_In_Bounds (Pause_Position, Params);
+               Feed          : constant Velocity := Park_Feedrate (Config.Pause_Park);
+               Current       : Position := Pause_Position;
+               Next          : Position := Current;
             begin
                Validate_Extrusion_Limits
                  (Config.Excessive_Extrusion_Prevention, Target (E_Axis) - Current (E_Axis), 0.0 * mm);
                Next (E_Axis) := Target (E_Axis);
-               Add_Corner_If_Moved (Planner, Current, Next, Feed);
+               Add_Corner_If_Moved (Planner, Current, Next, Feed, Ignore_Bounds);
 
                Next := Current;
                Next (Z_Axis) := Target (Z_Axis);
-               Add_Corner_If_Moved (Planner, Current, Next, Feed);
+               Add_Corner_If_Moved (Planner, Current, Next, Feed, Ignore_Bounds);
 
                Next := Target;
-               Add_Corner_If_Moved (Planner, Current, Next, Feed);
+               Add_Corner_If_Moved (Planner, Current, Next, Feed, Ignore_Bounds);
             end;
          end if;
       end Handle_Pause;
@@ -1856,23 +2198,26 @@ package body Prunt.Default_Modules.Motion is
       begin
          if Config.Pause_Park.Kind in Relative_Park_Move | Absolute_Park_Move then
             declare
-               Feed    : constant Velocity := Park_Return_Feedrate (Config.Pause_Park);
-               Current : Position := Planner.Get_Last_Position;
-               Next    : Position := Current;
+               --  As for the park, an unhomed axis stays at its pause coordinate, which may be outside the workspace.
+               Ignore_Bounds : constant Boolean :=
+                 not Motion_Planner.Position_Is_In_Bounds (Pause_Position, Planner.Get_Last_Kinematic_Parameters);
+               Feed          : constant Velocity := Park_Return_Feedrate (Config.Pause_Park);
+               Current       : Position := Planner.Get_Last_Position;
+               Next          : Position := Current;
             begin
                Validate_Extrusion_Limits
                  (Config.Excessive_Extrusion_Prevention, Pause_Position (E_Axis) - Current (E_Axis), 0.0 * mm);
                Next (X_Axis) := Pause_Position (X_Axis);
                Next (Y_Axis) := Pause_Position (Y_Axis);
-               Add_Corner_If_Moved (Planner, Current, Next, Feed);
+               Add_Corner_If_Moved (Planner, Current, Next, Feed, Ignore_Bounds);
 
                Next := Current;
                Next (Z_Axis) := Pause_Position (Z_Axis);
-               Add_Corner_If_Moved (Planner, Current, Next, Feed);
+               Add_Corner_If_Moved (Planner, Current, Next, Feed, Ignore_Bounds);
 
                Next := Current;
                Next (E_Axis) := Pause_Position (E_Axis);
-               Add_Corner_If_Moved (Planner, Current, Next, Feed);
+               Add_Corner_If_Moved (Planner, Current, Next, Feed, Ignore_Bounds);
             end;
          end if;
 
@@ -1893,6 +2238,8 @@ package body Prunt.Default_Modules.Motion is
    is
       pragma Unreferenced (This);
    begin
+      --  Reset E while the machine is stopped, if it is, before the move adds to it.
+      Module_Instance (Self_Ref.Get.Element.all).Rebase_E_At_Stop (Planner);
       Module_Instance (Self_Ref.Get.Element.all).Execute_Linear_Move
         (Planner => Planner, X => X, Y => Y, Z => Z, E => E, F => F, Rapid => True);
       --  We need to bypass the usual enqueue/execute separation since we have state that needs to be fed into the
@@ -1911,6 +2258,8 @@ package body Prunt.Default_Modules.Motion is
    is
       pragma Unreferenced (This);
    begin
+      --  Reset E while the machine is stopped, if it is, before the move adds to it.
+      Module_Instance (Self_Ref.Get.Element.all).Rebase_E_At_Stop (Planner);
       Module_Instance (Self_Ref.Get.Element.all).Execute_Linear_Move
         (Planner => Planner, X => X, Y => Y, Z => Z, E => E, F => F, Rapid => False);
       --  We need to bypass the usual enqueue/execute separation since we have state that needs to be fed into the
@@ -1931,6 +2280,8 @@ package body Prunt.Default_Modules.Motion is
    is
       pragma Unreferenced (This);
    begin
+      --  Reset E while the machine is stopped, if it is, before the move adds to it.
+      Module_Instance (Self_Ref.Get.Element.all).Rebase_E_At_Stop (Planner);
       Module_Instance (Self_Ref.Get.Element.all).Execute_Arc_Move
         (Planner     => Planner,
          X           => X,
@@ -1960,6 +2311,8 @@ package body Prunt.Default_Modules.Motion is
    is
       pragma Unreferenced (This);
    begin
+      --  Reset E while the machine is stopped, if it is, before the move adds to it.
+      Module_Instance (Self_Ref.Get.Element.all).Rebase_E_At_Stop (Planner);
       Module_Instance (Self_Ref.Get.Element.all).Execute_Arc_Move
         (Planner     => Planner,
          X           => X,
@@ -1990,6 +2343,8 @@ package body Prunt.Default_Modules.Motion is
    is
       pragma Unreferenced (This);
    begin
+      --  Reset E while the machine is stopped, if it is, before the move adds to it.
+      Module_Instance (Self_Ref.Get.Element.all).Rebase_E_At_Stop (Planner);
       Module_Instance (Self_Ref.Get.Element.all).Execute_Arc_Move
         (Planner     => Planner,
          X           => X,
@@ -2019,6 +2374,8 @@ package body Prunt.Default_Modules.Motion is
    is
       pragma Unreferenced (This);
    begin
+      --  Reset E while the machine is stopped, if it is, before the move adds to it.
+      Module_Instance (Self_Ref.Get.Element.all).Rebase_E_At_Stop (Planner);
       Module_Instance (Self_Ref.Get.Element.all).Execute_Arc_Move
         (Planner     => Planner,
          X           => X,
@@ -2043,6 +2400,8 @@ package body Prunt.Default_Modules.Motion is
    is
       pragma Unreferenced (This);
    begin
+      --  Reset E while the machine is stopped, if it is, before the move adds to it.
+      Module_Instance (Self_Ref.Get.Element.all).Rebase_E_At_Stop (Planner);
       Module_Instance (Self_Ref.Get.Element.all).Execute_Retract (Planner => Planner, S => S);
       --  We need to bypass the usual enqueue/execute separation since we have state that needs to be fed into the
       --  planner. Other modules should normally not do this.
@@ -2055,6 +2414,8 @@ package body Prunt.Default_Modules.Motion is
    is
       pragma Unreferenced (This);
    begin
+      --  Reset E while the machine is stopped, if it is, before the move adds to it.
+      Module_Instance (Self_Ref.Get.Element.all).Rebase_E_At_Stop (Planner);
       Module_Instance (Self_Ref.Get.Element.all).Execute_Recover (Planner);
       --  We need to bypass the usual enqueue/execute separation since we have state that needs to be fed into the
       --  planner. Other modules should normally not do this.
@@ -2155,6 +2516,8 @@ package body Prunt.Default_Modules.Motion is
    is
       pragma Unreferenced (This);
    begin
+      --  Reset E while the machine is stopped, if it is, before the move adds to it.
+      Module_Instance (Self_Ref.Get.Element.all).Rebase_E_At_Stop (Planner);
       Module_Instance (Self_Ref.Get.Element.all).Execute_Return_To_Saved_Position
         (Planner => Planner, F => F, S => S, X => X, Y => Y, Z => Z, E => E);
       --  We need to bypass the usual enqueue/execute separation since we have state that needs to be fed into the

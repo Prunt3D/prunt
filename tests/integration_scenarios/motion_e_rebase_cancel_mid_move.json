@@ -1,0 +1,25 @@
+{
+  "description": "Extrude 1050 mm, then start a 100 mm extrusion at the same feedrate with a separate command, which first resets the machine's E to zero at the stop and moves the 1050 mm into the E G92 offset. Cancel half a second into that extrusion, about 40 mm in. The reset has executed but the extrusion has not finished, so the cancellation must keep the offset queued with the reset rather than the one queued with the move: an absolute move to E1250 then ends at reported E 200, with the motor at the logical 1250. The second command keeps the feedrate so that no feedrate change queues the moved offset at the reset by itself.",
+  "config": {},
+  "actions": [
+    { "kind": "submit_gcode", "command": "G28" },
+    { "kind": "wait_idle", "timeout_s": 5.0 },
+    { "kind": "submit_gcode", "command": "G1 E1050 F4800" },
+    { "kind": "wait_for_motion", "timeout_s": 10.0 },
+    { "kind": "wait_idle", "timeout_s": 30.0 },
+    { "kind": "submit_gcode", "command": "G1 E1150" },
+    { "kind": "wait_for_motion", "timeout_s": 10.0 },
+    { "kind": "advance_by_s", "duration_s": 0.5 },
+    { "kind": "cancel_at_s", "time_s": 0.0 },
+    { "kind": "wait_idle", "timeout_s": 10.0 },
+    { "kind": "submit_gcode", "command": "G1 E1250" },
+    { "kind": "wait_for_motion", "timeout_s": 10.0 },
+    { "kind": "wait_idle", "timeout_s": 30.0 }
+  ],
+  "expect": {
+    "final_position": { "X": 0.0, "Y": 0.0, "Z": 0.0, "E": 200.0 },
+    "final_position_offset": { "X": 0.0, "Y": 0.0, "Z": 0.0, "E": -1050.0 },
+    "position_tolerance": 0.05,
+    "event_counts": { "cancel": 2 }
+  }
+}

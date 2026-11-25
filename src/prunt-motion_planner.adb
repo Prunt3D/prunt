@@ -147,26 +147,68 @@ package body Prunt.Motion_Planner is
         and then XY_Position_Is_In_Bounds (Pos, Params);
    end Position_Is_In_Bounds;
 
+   function Helix_Radius (Pos, Center : Position) return Length is
+      DX : constant Length := Pos (X_Axis) - Center (X_Axis);
+      DY : constant Length := Pos (Y_Axis) - Center (Y_Axis);
+   begin
+      return (DX**2 + DY**2)**0.5;
+   end Helix_Radius;
+
+   function Executed_Helix_Arc (Start_Pos, Finish_Pos, Center : Position; Clockwise : Boolean) return Helix_Arc is
+      Two_Pi        : constant Dimensionless := 2.0 * Ada.Numerics.Pi;
+      Start_DX      : constant Length := Start_Pos (X_Axis) - Center (X_Axis);
+      Start_DY      : constant Length := Start_Pos (Y_Axis) - Center (Y_Axis);
+      Finish_DX     : constant Length := Finish_Pos (X_Axis) - Center (X_Axis);
+      Finish_DY     : constant Length := Finish_Pos (Y_Axis) - Center (Y_Axis);
+      Start_Radius  : constant Length := Helix_Radius (Start_Pos, Center);
+      Finish_Radius : constant Length := Helix_Radius (Finish_Pos, Center);
+      Theta_Delta   : Dimensionless;
+   begin
+      if Start_Radius <= 0.0 * mm or else abs (Start_Radius - Finish_Radius) > Helix_Radius_Tolerance then
+         return (Is_Arc => False);
+      end if;
+
+      if Start_DX = Finish_DX and then Start_DY = Finish_DY then
+         Theta_Delta := (if Clockwise then -Two_Pi else Two_Pi);
+      else
+         declare
+            Offset_Scale : constant Length :=
+              Length'Max (abs Start_DX, Length'Max (abs Start_DY, Length'Max (abs Finish_DX, abs Finish_DY)));
+            Start_X      : constant Dimensionless := Start_DX / Offset_Scale;
+            Start_Y      : constant Dimensionless := Start_DY / Offset_Scale;
+            Finish_X     : constant Dimensionless := Finish_DX / Offset_Scale;
+            Finish_Y     : constant Dimensionless := Finish_DY / Offset_Scale;
+            Cross        : constant Dimensionless := Start_X * Finish_Y - Start_Y * Finish_X;
+            Dot          : constant Dimensionless := Start_X * Finish_X + Start_Y * Finish_Y;
+         begin
+            --  Deriving the relative phase directly avoids subtracting two nearly equal absolute angles.
+            Theta_Delta := Dimensionless_Math.Arctan (Cross, Dot);
+         end;
+
+         if Theta_Delta = 0.0 then
+            --  Distinct radial points do not define a circular sweep. Falling back to their chord is safer than
+            --  interpreting an angle that rounded to zero as a complete revolution.
+            return (Is_Arc => False);
+         elsif Clockwise and then Theta_Delta > 0.0 then
+            Theta_Delta := Theta_Delta - Two_Pi;
+         elsif not Clockwise and then Theta_Delta < 0.0 then
+            Theta_Delta := Theta_Delta + Two_Pi;
+         end if;
+      end if;
+
+      return
+        (Is_Arc      => True,
+         Radius      => Start_Radius,
+         Theta_Start => Dimensionless_Math.Arctan (Start_DY / mm, Start_DX / mm),
+         Theta_Delta => Theta_Delta);
+   end Executed_Helix_Arc;
+
    function Helix_Is_In_Bounds
      (Start_Pos, Finish_Pos, Center : Position; Clockwise : Boolean; Params : Kinematic_Parameters) return Boolean
    is
-      Two_Pi           : constant Dimensionless := 2.0 * Ada.Numerics.Pi;
-      Radius_Tolerance : constant Length := 1.0E-6 * mm;
-
-      function Hypot (X, Y : Length) return Length;
+      Two_Pi : constant Dimensionless := 2.0 * Ada.Numerics.Pi;
 
       function Phase_Is_On_Arc (Phase, Theta_Start, Theta_Delta : Dimensionless) return Boolean;
-
-      function Hypot (X, Y : Length) return Length is
-         DX    : constant Dimensionless := X / mm;
-         DY    : constant Dimensionless := Y / mm;
-         Scale : constant Dimensionless := Dimensionless'Max (abs DX, abs DY);
-      begin
-         if Scale = 0.0 then
-            return 0.0 * mm;
-         end if;
-         return Scale * Dimensionless_Math.Sqrt ((DX / Scale)**2 + (DY / Scale)**2) * mm;
-      end Hypot;
 
       function Phase_Is_On_Arc (Phase, Theta_Start, Theta_Delta : Dimensionless) return Boolean is
          Progress  : Dimensionless := (if Theta_Delta > 0.0 then Phase - Theta_Start else Theta_Start - Phase);
@@ -181,30 +223,15 @@ package body Prunt.Motion_Planner is
          end if;
          return Progress <= Magnitude + Tolerance;
       end Phase_Is_On_Arc;
-
-      Start_DX      : constant Length := Start_Pos (X_Axis) - Center (X_Axis);
-      Start_DY      : constant Length := Start_Pos (Y_Axis) - Center (Y_Axis);
-      Finish_DX     : constant Length := Finish_Pos (X_Axis) - Center (X_Axis);
-      Finish_DY     : constant Length := Finish_Pos (Y_Axis) - Center (Y_Axis);
-      Start_Radius  : constant Length := Hypot (Start_DX, Start_DY);
-      Finish_Radius : constant Length := Hypot (Finish_DX, Finish_DY);
    begin
       if not Position_Is_In_Bounds (Start_Pos, Params) or else not Position_Is_In_Bounds (Finish_Pos, Params) then
          return False;
       end if;
 
-      --  Radius-zero and materially mismatched arcs are executed as lines. Both supported XY workspaces are convex,
-      --  and Z/E are affine, so the endpoint checks enclose the complete fallback path.
-      if Start_Radius <= 0.0 * mm or else abs (Start_Radius - Finish_Radius) > Radius_Tolerance then
-         return True;
-      end if;
-
       declare
-         Theta_Start   : constant Dimensionless := Dimensionless_Math.Arctan (Start_DY / mm, Start_DX / mm);
-         Offset_Scale  : constant Length :=
-           Length'Max (abs Start_DX, Length'Max (abs Start_DY, Length'Max (abs Finish_DX, abs Finish_DY)));
-         Coincident_XY : constant Boolean := Start_DX = Finish_DX and then Start_DY = Finish_DY;
-         Theta_Delta   : Dimensionless := 0.0;
+         --  Classify exactly as the planner does. A separately rounded radius mismatch could accept the line fallback
+         --  below for a move that the planner executes as an arc far outside the endpoints' bounding box.
+         Arc : constant Helix_Arc := Executed_Helix_Arc (Start_Pos, Finish_Pos, Center, Clockwise);
 
          function Point_Is_In_Bounds (Phase : Dimensionless) return Boolean;
 
@@ -213,35 +240,18 @@ package body Prunt.Motion_Planner is
          function Point_Is_In_Bounds (Phase : Dimensionless) return Boolean is
             Pos : Position := Start_Pos;
          begin
-            Pos (X_Axis) := Center (X_Axis) + Start_Radius * Dimensionless_Math.Cos (Phase);
-            Pos (Y_Axis) := Center (Y_Axis) + Start_Radius * Dimensionless_Math.Sin (Phase);
+            Pos (X_Axis) := Center (X_Axis) + Dimensionless_Math.Cos (Phase) * Arc.Radius;
+            Pos (Y_Axis) := Center (Y_Axis) + Dimensionless_Math.Sin (Phase) * Arc.Radius;
             return Position_Is_In_Bounds (Pos, Params);
          end Point_Is_In_Bounds;
 
          function Candidate_Passes (Phase : Dimensionless) return Boolean
-         is (not Phase_Is_On_Arc (Phase, Theta_Start, Theta_Delta) or else Point_Is_In_Bounds (Phase));
+         is (not Phase_Is_On_Arc (Phase, Arc.Theta_Start, Arc.Theta_Delta) or else Point_Is_In_Bounds (Phase));
       begin
-         if Coincident_XY then
-            Theta_Delta := (if Clockwise then -Two_Pi else Two_Pi);
-         else
-            declare
-               Start_X  : constant Dimensionless := Start_DX / Offset_Scale;
-               Start_Y  : constant Dimensionless := Start_DY / Offset_Scale;
-               Finish_X : constant Dimensionless := Finish_DX / Offset_Scale;
-               Finish_Y : constant Dimensionless := Finish_DY / Offset_Scale;
-               Cross    : constant Dimensionless := Start_X * Finish_Y - Start_Y * Finish_X;
-               Dot      : constant Dimensionless := Start_X * Finish_X + Start_Y * Finish_Y;
-            begin
-               Theta_Delta := Dimensionless_Math.Arctan (Cross, Dot);
-            end;
-
-            if Theta_Delta = 0.0 then
-               return True;
-            elsif Clockwise and then Theta_Delta > 0.0 then
-               Theta_Delta := Theta_Delta - Two_Pi;
-            elsif not Clockwise and then Theta_Delta < 0.0 then
-               Theta_Delta := Theta_Delta + Two_Pi;
-            end if;
+         --  Primitives without an arc are executed as lines. Both supported XY workspaces are convex, and Z/E are
+         --  affine, so the endpoint checks enclose the complete fallback path.
+         if not Arc.Is_Arc then
+            return True;
          end if;
 
          case Params.Bounds.Kind is
@@ -264,18 +274,18 @@ package body Prunt.Motion_Planner is
                end if;
          end case;
 
-         --  Within the accepted radius tolerance, the executed primitive uses Start_Radius rather than the requested
+         --  Within Helix_Radius_Tolerance, the executed primitive uses the start radius rather than the requested
          --  finish radius. Check that projected endpoint explicitly.
-         if Finish_Radius <= 0.0 * mm then
-            return False;
-         end if;
-
          declare
-            Pos   : Position := Finish_Pos;
-            Scale : constant Dimensionless := Start_Radius / Finish_Radius;
+            Finish_Radius : constant Length := Helix_Radius (Finish_Pos, Center);
+            Pos           : Position := Finish_Pos;
          begin
-            Pos (X_Axis) := Center (X_Axis) + Scale * Finish_DX;
-            Pos (Y_Axis) := Center (Y_Axis) + Scale * Finish_DY;
+            if Finish_Radius <= 0.0 * mm then
+               return False;
+            end if;
+
+            Pos (X_Axis) := Center (X_Axis) + Arc.Radius / Finish_Radius * (Finish_Pos (X_Axis) - Center (X_Axis));
+            Pos (Y_Axis) := Center (Y_Axis) + Arc.Radius / Finish_Radius * (Finish_Pos (Y_Axis) - Center (Y_Axis));
             return Position_Is_In_Bounds (Pos, Params);
          end;
       end;

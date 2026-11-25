@@ -2708,6 +2708,38 @@ package body Prunt.Motion_Planner.Test is
                 Clockwise => False,
                 Params    => Params),
          "full circle should be checked between its coincident endpoints");
+
+      --  The radii of these endpoints differ by just under Helix_Radius_Tolerance as the planner rounds them, but by
+      --  just over it when each radius is computed from offsets scaled to their larger component. The planner
+      --  executes an arc reaching beyond both endpoints, so the bounds check must not accept the line fallback.
+      Params.Bounds :=
+        (Kind    => Rectangular_Workspace,
+         Lower_Z => -100.0 * mm,
+         Upper_Z => 100.0 * mm,
+         Lower_E => -100.0 * mm,
+         Upper_E => 100.0 * mm,
+         Lower_X => -83.0 * mm,
+         Upper_X => 83.0 * mm,
+         Lower_Y => -43.0 * mm,
+         Upper_Y => 43.0 * mm);
+      declare
+         Start  : constant Position :=
+           [X_Axis => 82.78537619843344 * mm, Y_Axis => 41.93548554555017 * mm, others => 0.0 * mm];
+         Finish : constant Position :=
+           [X_Axis => -82.28881189318571 * mm, Y_Axis => -42.90169091151138 * mm, others => 0.0 * mm];
+         Center : constant Position := [others => 0.0 * mm];
+         Arc    : constant Helix_Arc := Executed_Helix_Arc (Start, Finish, Center, Clockwise => False);
+      begin
+         T.Assert
+           (Position_Is_In_Bounds (Start, Params) and then Position_Is_In_Bounds (Finish, Params),
+            "near-tolerance arc endpoints should be in bounds");
+         T.Assert
+           (Arc.Is_Arc and then abs (Arc.Radius - 92.80088070841353 * mm) < 1.0E-9 * mm,
+            "near-tolerance radius mismatch should be executed as an arc");
+         T.Assert
+           (not Helix_Is_In_Bounds (Start, Finish, Center, Clockwise => False, Params => Params),
+            "near-tolerance arc leaving the workspace should be out of bounds");
+      end;
    end Test_Workspace_Bounds;
 
    procedure Test_Mixed_Derivative_Time_Scale (T : in out Trendy_Test.Operation'Class) is

@@ -246,6 +246,33 @@ package Prunt.Motion_Planner is
    function Position_Is_In_Bounds (Pos : Position; Params : Kinematic_Parameters) return Boolean;
    --  Return whether every component is within the workspace.
 
+   Helix_Radius_Tolerance : constant Length := 1.0E-6 * mm;
+   --  The largest difference between the start and finish radii of a helix primitive that is still executed as an arc.
+
+   function Helix_Radius (Pos, Center : Position) return Length;
+   --  Return the XY distance from Center to Pos, rounded exactly as the planner rounds helix radii.
+
+   type Helix_Arc (Is_Arc : Boolean := False) is record
+      case Is_Arc is
+         when False =>
+            null;
+
+         when True =>
+            Radius      : Length := 0.0 * mm;
+            Theta_Start : Dimensionless := 0.0;
+            Theta_Delta : Dimensionless := 0.0;
+      end case;
+   end record;
+   --  The XY circle followed by a helix primitive: Radius about the primitive's centre, starting at phase Theta_Start
+   --  and sweeping Theta_Delta radians, which is negative when clockwise.
+
+   function Executed_Helix_Arc (Start_Pos, Finish_Pos, Center : Position; Clockwise : Boolean) return Helix_Arc;
+   --  Return the arc that the planner executes for a helix primitive from Start_Pos to Finish_Pos about Center, or a
+   --  result without an arc when the planner executes it as the line between its endpoints instead: when Start_Pos is
+   --  on Center, when the radii differ by more than Helix_Radius_Tolerance, or when distinct endpoints span no angle.
+   --  The planner and every check of a helix classify it through this function, so a check can never accept a line
+   --  that the planner executes as an arc.
+
    function Helix_Is_In_Bounds
      (Start_Pos, Finish_Pos, Center : Position; Clockwise : Boolean; Params : Kinematic_Parameters) return Boolean;
    --  Return whether the complete executed helix is inside the configured position limits. If the supplied geometry

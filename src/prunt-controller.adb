@@ -336,6 +336,7 @@ package body Prunt.Controller is
       procedure Reset is
       begin
          Last_Position := [others => 0.0 * mm];
+         Starts_From_Stop := True;
          Last_Kinematic_Parameters := (others => <>);
          Homed_Axes := [others => False];
          Homing_Update_Generations := [for Axis in Axis_Name => Homing_Update_Generations (Axis) + 1];
@@ -361,6 +362,16 @@ package body Prunt.Controller is
       begin
          Last_Position := Pos;
       end Set_Last_Position;
+
+      function Next_Move_Starts_From_Stop return Boolean is
+      begin
+         return Starts_From_Stop;
+      end Next_Move_Starts_From_Stop;
+
+      procedure Set_Next_Move_Starts_From_Stop (Value : Boolean) is
+      begin
+         Starts_From_Stop := Value;
+      end Set_Next_Move_Starts_From_Stop;
 
       procedure Set_Last_Kinematic_Parameters (Params : Motion_Planner.Kinematic_Parameters) is
       begin
@@ -431,6 +442,18 @@ package body Prunt.Controller is
             return Pause_Planner_State.Get_Last_Position;
       end case;
    end Get_Last_Position;
+
+   overriding
+   function Next_Move_Starts_From_Stop (This : Planner_Wrapper) return Boolean is
+   begin
+      case This.Target is
+         when Primary_Planner_Target =>
+            return Primary_Planner_State.Next_Move_Starts_From_Stop;
+
+         when Pause_Planner_Target   =>
+            return False;
+      end case;
+   end Next_Move_Starts_From_Stop;
 
    overriding
    function Get_Last_Kinematic_Parameters (This : Planner_Wrapper) return Motion_Planner.Kinematic_Parameters is
@@ -691,6 +714,7 @@ package body Prunt.Controller is
             My_Motion_Planner.Enqueue_Move
               (Pos => Pos, Feedrate => Feedrate, Dwell_After => Dwell_After, Ignore_Bounds => Ignore_Bounds);
             Primary_Planner_State.Set_Last_Position (Pos);
+            Primary_Planner_State.Set_Next_Move_Starts_From_Stop (False);
 
          when Pause_Planner_Target   =>
             My_Pause_Motion_Planner.Enqueue_Move
@@ -734,6 +758,7 @@ package body Prunt.Controller is
             My_Motion_Planner.Enqueue_Helix
               (Pos => Pos, Center => Center, Clockwise => Clockwise, Feedrate => Feedrate, Dwell_After => Dwell_After);
             Primary_Planner_State.Set_Last_Position (Pos);
+            Primary_Planner_State.Set_Next_Move_Starts_From_Stop (False);
 
          when Pause_Planner_Target   =>
             My_Pause_Motion_Planner.Enqueue_Helix
@@ -803,7 +828,9 @@ package body Prunt.Controller is
    begin
       case This.Target is
          when Primary_Planner_Target =>
+            --  Data from this wrapper is never the default, so the block always ends stopped.
             My_Motion_Planner.Enqueue_Flush (Build_Block_End_Data (This, Extra_Data));
+            Primary_Planner_State.Set_Next_Move_Starts_From_Stop (True);
 
          when Pause_Planner_Target   =>
             My_Pause_Motion_Planner.Enqueue_Flush (Build_Block_End_Data (This, Extra_Data));
@@ -827,7 +854,12 @@ package body Prunt.Controller is
            (Nested_Data => Extra_Block_Resetting_Data_Holders.To_Holder (Extra_Data),
             Setup       => (Stop_Conditions => Stop_Conditions, Maximum_Loop_Count => Maximum_Loop_Count));
       begin
-         return My_Motion_Planner.Enqueue_Homing_Flush (Build_Block_End_Data (This, Loop_Data));
+         return
+            Offset : constant Position_Offset :=
+              My_Motion_Planner.Enqueue_Homing_Flush (Build_Block_End_Data (This, Loop_Data))
+         do
+            Primary_Planner_State.Set_Next_Move_Starts_From_Stop (True);
+         end return;
       end;
    end Flush_Loop_Move;
 
@@ -858,7 +890,12 @@ package body Prunt.Controller is
                Maximum_Loop_Count => Maximum_Loop_Count),
             Motor       => Motor);
       begin
-         return My_Motion_Planner.Enqueue_Homing_Flush (Build_Block_End_Data (This, Loop_Data));
+         return
+            Offset : constant Position_Offset :=
+              My_Motion_Planner.Enqueue_Homing_Flush (Build_Block_End_Data (This, Loop_Data))
+         do
+            Primary_Planner_State.Set_Next_Move_Starts_From_Stop (True);
+         end return;
       end;
    end Flush_Motor_Loop_Move;
 
@@ -882,6 +919,7 @@ package body Prunt.Controller is
            (This,
             Motor_Move_Block_End_Data'
               (Nested_Data => Extra_Block_Resetting_Data_Holders.To_Holder (Extra_Data), Motor => Motor)));
+      Primary_Planner_State.Set_Next_Move_Starts_From_Stop (True);
    end Flush_Motor_Move;
 
    overriding
@@ -893,6 +931,7 @@ package body Prunt.Controller is
 
       My_Motion_Planner.Resolve_Homing_Position (Stopped_Position);
       Primary_Planner_State.Set_Last_Position (Stopped_Position);
+      Primary_Planner_State.Set_Next_Move_Starts_From_Stop (True);
    end Resolve_Homing_Move;
 
    procedure Flush_Final_Interactive_Command (This : Planner_Wrapper) is
@@ -903,6 +942,7 @@ package body Prunt.Controller is
 
       My_Motion_Planner.Enqueue_Flush
         (Build_Block_End_Data (This, Extra_Block_Resetting_Data'(null record), Final => True));
+      Primary_Planner_State.Set_Next_Move_Starts_From_Stop (True);
    end Flush_Final_Interactive_Command;
 
    overriding
@@ -919,6 +959,7 @@ package body Prunt.Controller is
             My_Motion_Planner.Enqueue_Flush_And_Change_Kinematic_Parameters
               (Build_Block_End_Data (This, Extra_Data), Limited_Params);
             Primary_Planner_State.Set_Last_Kinematic_Parameters (Limited_Params);
+            Primary_Planner_State.Set_Next_Move_Starts_From_Stop (True);
 
          when Pause_Planner_Target   =>
             My_Pause_Motion_Planner.Enqueue_Flush_And_Change_Kinematic_Parameters
@@ -964,6 +1005,7 @@ package body Prunt.Controller is
             My_Motion_Planner.Enqueue_Flush_And_Reset_Position
               (Data => Build_Block_End_Data (This, Extra_Data), Pos => New_Position, Ignore_Bounds => Ignore_Bounds);
             Primary_Planner_State.Set_Last_Position (New_Position);
+            Primary_Planner_State.Set_Next_Move_Starts_From_Stop (True);
 
          when Pause_Planner_Target   =>
             My_Pause_Motion_Planner.Enqueue_Flush_And_Reset_Position
@@ -2364,6 +2406,7 @@ package body Prunt.Controller is
            (Params, Current_Kinematic_Transform, Start_Position => Current_Position, Reset_Command_Index => False);
 
          Primary_Planner_State.Set_Last_Position (Current_Position);
+         Primary_Planner_State.Set_Next_Move_Starts_From_Stop (True);
          Pause_Planner_State.Set_Last_Position (Current_Position);
          Pause_Default_State.Set_Last_Position (Current_Position);
          Reset_Position (Transforms.To_Motor_Position (Current_Position, Current_Kinematic_Transform));
@@ -2440,7 +2483,9 @@ package body Prunt.Controller is
       Pause_Planner.Flush_And_Change_Kinematic_Parameters (Params);
       --  Caps sent during an earlier pause must not carry over to this one.
       Pause_Planner.Change_Move_Limits (Motion_Planner.No_Motion_Limits);
-      Pause_Planner.Flush_And_Reset_Position (Pause_Position);
+      --  The machine is already at Pause_Position, so this reset does not move. An unhomed axis may be at a coordinate
+      --  outside the workspace, for example before G28, and the planner's workspace check would stop the machine.
+      Pause_Planner.Flush_And_Reset_Position (Pause_Position, Ignore_Bounds => True);
 
       Pause_Handler_Instances.Snapshot (Handlers);
 

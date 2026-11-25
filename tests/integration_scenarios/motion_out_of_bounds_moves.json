@@ -1,0 +1,63 @@
+{
+  "description": "Reject G0/G1 moves, firmware retracts and recovers, and G61 restores whose physical target is outside the workspace, as direct commands and from a file, while keeping the processor alive. These used to reach the planner's bounds check, whose error stopped the machine. At Z299.8 the G10 and automatic retract lifts would reach Z300.3, above the harness workspace, and the recovers after G1 Z-0.3 would lower Z to -0.3. A rejected retract must queue none of its corners, which the final E checks.",
+  "config": {},
+  "actions": [
+    { "kind": "submit_gcode", "command": "G28" },
+    { "kind": "submit_gcode", "command": "G21" },
+    { "kind": "submit_gcode", "command": "G90" },
+    { "kind": "submit_gcode", "command": "M82" },
+    { "kind": "submit_gcode", "command": "M207 S1 F600 Z0.5" },
+    { "kind": "submit_gcode", "command": "M208 S0 F300" },
+    { "kind": "submit_gcode", "command": "G1 X10 Y10 F6000" },
+    { "kind": "submit_gcode", "command": "G1 X301 F6000" },
+    { "kind": "submit_gcode", "command": "G0 Y-1" },
+    { "kind": "submit_gcode", "command": "G1 Z301 F600" },
+    { "kind": "submit_gcode", "command": "G91" },
+    { "kind": "submit_gcode", "command": "G1 X-11 F6000" },
+    { "kind": "submit_gcode", "command": "G90" },
+    { "kind": "submit_gcode", "command": "G1 Z299.8 F6000" },
+    { "kind": "submit_gcode", "command": "G10" },
+    { "kind": "submit_gcode", "command": "M209 S1" },
+    { "kind": "submit_gcode", "command": "M83" },
+    { "kind": "submit_gcode", "command": "G1 E-1" },
+    { "kind": "submit_gcode", "command": "M209 S0" },
+    { "kind": "submit_gcode", "command": "M82" },
+    { "kind": "submit_gcode", "command": "G1 Z10 F6000" },
+    { "kind": "submit_gcode", "command": "G10" },
+    { "kind": "submit_gcode", "command": "G1 Z299.8 F6000" },
+    { "kind": "submit_gcode", "command": "G1 Z-0.3 F6000" },
+    { "kind": "submit_gcode", "command": "G11" },
+    { "kind": "submit_gcode", "command": "G1 Z5 F6000" },
+    { "kind": "submit_gcode", "command": "G11" },
+    { "kind": "submit_gcode", "command": "M209 S1" },
+    { "kind": "submit_gcode", "command": "M83" },
+    { "kind": "submit_gcode", "command": "G1 E-1" },
+    { "kind": "submit_gcode", "command": "G1 Z-0.3 F6000" },
+    { "kind": "submit_gcode", "command": "G1 E1" },
+    { "kind": "submit_gcode", "command": "G1 Z5 F6000" },
+    { "kind": "submit_gcode", "command": "G1 E1" },
+    { "kind": "submit_gcode", "command": "M209 S0" },
+    { "kind": "submit_gcode", "command": "M82" },
+    { "kind": "submit_gcode", "command": "G60 S0" },
+    { "kind": "submit_gcode", "command": "G61 S0 X300 F6000" },
+    {
+      "kind": "submit_gcode_file",
+      "commands": [
+        "G1 X20 F6000",
+        "G1 X400 F6000",
+        "G1 X30 F6000"
+      ]
+    },
+    { "kind": "submit_gcode", "command": "G1 X5 Y5 Z1 F6000" },
+    { "kind": "wait_for_motion", "timeout_s": 60.0 },
+    { "kind": "wait_idle", "timeout_s": 30.0 }
+  ],
+  "expect": {
+    "final_position": { "X": 5.0, "Y": 5.0, "Z": 1.0, "E": 0.0 },
+    "position_tolerance": 0.05,
+    "max_position": { "X": 20.05, "Y": 10.05, "Z": 299.85 },
+    "sample_position_reaches": { "Z": 299.75 },
+    "sample_position_drops_below": { "E": -0.95 },
+    "min_samples": 1
+  }
+}

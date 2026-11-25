@@ -1,0 +1,43 @@
+{
+  "description": "Pause and resume before G28 with a Y workspace that excludes the startup coordinate 0, then home and move. The pause plan resets the planner to the pause position, where unhomed Y is still outside the workspace, and that must not stop the machine.",
+  "config": {
+    "Kinematics": {
+      "Kinematics": {
+        "Workspace_Bounds": {
+          "Kind": {
+            "Children": {
+              "Rectangular": { "Lower_Y": 5.0 }
+            }
+          }
+        }
+      }
+    },
+    "Homing": {
+      "Homing": {
+        "Axes": {
+          "X_AXIS": { "Move_To_After": 5.0 },
+          "Y_AXIS": { "Move_To_After": 10.0 }
+        }
+      }
+    }
+  },
+  "actions": [
+    { "kind": "pause", "timeout_s": 8.0 },
+    { "kind": "resume", "timeout_s": 8.0 },
+    { "kind": "submit_gcode", "command": "G28" },
+    { "kind": "submit_gcode", "command": "G1 X10 Y20 F600" },
+    { "kind": "wait_idle", "timeout_s": 5.0 }
+  ],
+  "expect": {
+    "final_position": { "X": 10.0, "Y": 20.0, "Z": 0.0, "E": 0.0 },
+    "position_tolerance": 0.05,
+    "min_samples": 1,
+    "event_counts": { "pause": 4 },
+    "event_order": [
+      { "kind": "pause", "label": "pause_requested" },
+      { "kind": "pause", "label": "paused" },
+      { "kind": "pause", "label": "resume_requested" },
+      { "kind": "pause", "label": "resumed" }
+    ]
+  }
+}

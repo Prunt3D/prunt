@@ -28,23 +28,40 @@ package body Prunt.Default_Modules.Motion.Test is
 
    type Command_Lines is array (Positive range <>) of Virtual_String;
 
+   procedure Test_E_Rebasing (T : in out Trendy_Test.Operation'Class);
    procedure Test_Excessive_Extrusion_Arcs (T : in out Trendy_Test.Operation'Class);
    procedure Test_Excessive_Extrusion_Defaults_And_Limits (T : in out Trendy_Test.Operation'Class);
    procedure Test_Excessive_Extrusion_Linear_Moves (T : in out Trendy_Test.Operation'Class);
    procedure Test_Excessive_Extrusion_Recovery_And_Pause (T : in out Trendy_Test.Operation'Class);
+   procedure Test_Near_Tolerance_Arc_Bounds (T : in out Trendy_Test.Operation'Class);
+   procedure Test_Park_Position_Keeps_Unhomed_Axes (T : in out Trendy_Test.Operation'Class);
+   procedure Test_Saved_Position_Restores_Logical_E (T : in out Trendy_Test.Operation'Class);
    procedure Test_Volumetric_Arcs_And_Guards (T : in out Trendy_Test.Operation'Class);
    procedure Test_Volumetric_Inch_Units_And_Retract (T : in out Trendy_Test.Operation'Class);
    procedure Test_Volumetric_Linear_Moves (T : in out Trendy_Test.Operation'Class);
    procedure Test_Volumetric_Settings (T : in out Trendy_Test.Operation'Class);
    procedure Test_Volumetric_State_And_Config (T : in out Trendy_Test.Operation'Class);
+   procedure Test_Workspace_Bounds (T : in out Trendy_Test.Operation'Class);
 
    type Mock_Planner_Data is record
-      Pos      : Position := [others => 0.0 * mm];
-      Count    : Planner_Corner_ID := 0;
-      Helices  : Natural := 0;
-      Feedrate : Velocity := 0.0 * mm / s;
-      Executed : Planner_Corner_ID := Planner_Corner_ID'Last;
-      Report   : Virtual_String;
+      Pos              : Position := [others => 0.0 * mm];
+      Count            : Planner_Corner_ID := 0;
+      Helices          : Natural := 0;
+      Feedrate         : Velocity := 0.0 * mm / s;
+      Executed         : Planner_Corner_ID := Planner_Corner_ID'Last;
+      Report           : Virtual_String;
+      Bounds           : Motion_Planner.Workspace_Bounds :=
+        (Kind                        => Motion_Planner.Rectangular_Workspace,
+         Lower_X | Lower_Y | Lower_Z => -1000.0 * mm,
+         Upper_X | Upper_Y | Upper_Z => 1000.0 * mm,
+         Lower_E                     => -1.0E100 * mm,
+         Upper_E                     => 1.0E100 * mm);
+      Starts_From_Stop : Boolean := False;
+      Resets           : Natural := 0;
+      Moving_Resets    : Natural := 0;
+      --  The resets queued straight after a move, which share its corner.
+      Largest_E        : Length := 0.0 * mm;
+      --  The largest E coordinate magnitude of any queued corner.
    end record;
 
    type Mock_Planner is new Planner_Interface with record
@@ -55,14 +72,11 @@ package body Prunt.Default_Modules.Motion.Test is
    function Get_Last_Position (This : Mock_Planner) return Position
    is (This.Data.Pos);
    overriding
+   function Next_Move_Starts_From_Stop (This : Mock_Planner) return Boolean
+   is (This.Data.Starts_From_Stop);
+   overriding
    function Get_Last_Kinematic_Parameters (This : Mock_Planner) return Motion_Planner.Kinematic_Parameters
-   is ((Bounds =>
-          (Kind                        => Motion_Planner.Rectangular_Workspace,
-           Lower_X | Lower_Y | Lower_Z => -1000.0 * mm,
-           Upper_X | Upper_Y | Upper_Z => 1000.0 * mm,
-           Lower_E                     => -1.0E100 * mm,
-           Upper_E                     => 1.0E100 * mm),
-        others => <>));
+   is ((Bounds => This.Data.Bounds, others => <>));
    overriding
    function Get_State_Anchor_Corner_ID (This : Mock_Planner) return Planner_Corner_ID
    is (This.Data.Count);
@@ -119,8 +133,24 @@ package body Prunt.Default_Modules.Motion.Test is
      (This          : Mock_Planner;
       New_Position  : Position;
       Extra_Data    : Extra_Block_Resetting_Data'Class := Extra_Block_Resetting_Data'(null record);
+      Ignore_Bounds : Boolean := False);
+
+   overriding
+   procedure Flush_And_Reset_Position
+     (This          : Mock_Planner;
+      New_Position  : Position;
+      Extra_Data    : Extra_Block_Resetting_Data'Class := Extra_Block_Resetting_Data'(null record);
       Ignore_Bounds : Boolean := False)
-   is null;
+   is
+      pragma Unreferenced (Extra_Data, Ignore_Bounds);
+   begin
+      if not This.Data.Starts_From_Stop then
+         This.Data.Moving_Resets := @ + 1;
+      end if;
+      This.Data.Pos := New_Position;
+      This.Data.Resets := @ + 1;
+      This.Data.Starts_From_Stop := True;
+   end Flush_And_Reset_Position;
 
    overriding
    procedure Add_Corner
@@ -136,6 +166,8 @@ package body Prunt.Default_Modules.Motion.Test is
       This.Data.Pos := Pos;
       This.Data.Count := @ + 1;
       This.Data.Feedrate := Feedrate;
+      This.Data.Starts_From_Stop := False;
+      This.Data.Largest_E := Length'Max (@, abs Pos (E_Axis));
    end Add_Corner;
 
    overriding
@@ -214,6 +246,7 @@ package body Prunt.Default_Modules.Motion.Test is
       if Extra_Data in Motion_Report_Event then
          This.Data.Report := Motion_Report_Event (Extra_Data).Message;
       end if;
+      This.Data.Starts_From_Stop := True;
    end Flush;
 
    function Linear_Rejected
@@ -243,6 +276,125 @@ package body Prunt.Default_Modules.Motion.Test is
       when Error : Gcode_Bad_Inputs_Error =>
          return Ada.Strings.Fixed.Index (Ada.Exceptions.Exception_Message (Error), "Excessive extrusion") /= 0;
    end Linear_Rejected;
+
+   procedure Test_E_Rebasing (T : in out Trendy_Test.Operation'Class) is
+      Device   : constant Module := (My_Modules.Module with null record);
+      Status   : constant Status_Manager.Status_Data_Collection :=
+        Status_Manager.Build_Collection (["Motion" => Device.Status_Schema]);
+      Settings : User_Config;
+      Data     : aliased Mock_Planner_Data;
+      Planner  : constant Mock_Planner := (Data => Data'Unchecked_Access);
+      Instance : My_Modules.Module_Instance_Shared_Pointers.Ref;
+
+      procedure Start (Pos : Position; Starts_From_Stop : Boolean);
+
+      procedure Run (Line : String);
+
+      function Rejected (Line : String) return Boolean;
+
+      function Near (Left, Right : Length) return Boolean
+      is (abs (Left - Right) <= 1.0E-6 * mm);
+
+      procedure Start (Pos : Position; Starts_From_Stop : Boolean) is
+      begin
+         Data := (Pos => Pos, Starts_From_Stop => Starts_From_Stop, others => <>);
+         Instance := Create_Instance (Settings, Status.Get_Emitter ("Motion"));
+      end Start;
+
+      procedure Run (Line : String) is
+      begin
+         Dispatch_Command (Instance, Planner, +Line);
+      end Run;
+
+      function Rejected (Line : String) return Boolean is
+      begin
+         Run (Line);
+         return False;
+      exception
+         when Gcode_Bad_Inputs_Error =>
+            return True;
+      end Rejected;
+   begin
+      T.Register;
+
+      T.Assert (Plan_E_Rebase (0.0 * mm, E_Rebase_Limit, Planner.Get_Last_Kinematic_Parameters) = (1, 0));
+      T.Assert (Plan_E_Rebase (1.0 * mm, E_Rebase_Limit + 1.0 * mm, Planner.Get_Last_Kinematic_Parameters) = (1, 1));
+      T.Assert (Plan_E_Rebase (0.0 * mm, -3.0 * E_Rebase_Limit, Planner.Get_Last_Kinematic_Parameters) = (3, 2));
+      T.Assert (Plan_E_Rebase (1.0 * mm, 3.0 * E_Rebase_Limit, Planner.Get_Last_Kinematic_Parameters) = (3, 3));
+
+      --  A motion command that starts from a stop resets E once it is far enough from zero. The offset takes up the
+      --  removed E, so the logical E position does not change.
+      Start ([E_Axis => 1500.0 * mm, others => 0.0 * mm], Starts_From_Stop => True);
+      Run ("G92 E10");
+      Run ("G1 E20");
+      T.Assert (Data.Resets = 1, "a move from a stop resets E");
+      T.Assert (Near (Data.Pos (E_Axis), 10.0 * mm), "the reset keeps the logical E position");
+      Run ("G1 E20");
+      T.Assert (Data.Count = 1, "the logical E position is unchanged after the reset");
+
+      Start ([E_Axis => 999.0 * mm, others => 0.0 * mm], Starts_From_Stop => True);
+      Run ("G1 E1000");
+      T.Assert (Data.Resets = 0, "E below the threshold is left alone");
+
+      Start ([E_Axis => 1500.0 * mm, others => 0.0 * mm], Starts_From_Stop => False);
+      Run ("G1 E1501");
+      T.Assert (Data.Resets = 0 and then Near (Data.Pos (E_Axis), 1501.0 * mm), "a moving machine is not reset");
+
+      Start ([E_Axis => 1500.0 * mm, others => 0.0 * mm], Starts_From_Stop => True);
+      Data.Bounds.Lower_E := -1.0E9 * mm;
+      Data.Bounds.Upper_E := 1.0E9 * mm;
+      Run ("G1 E1501");
+      T.Assert (Data.Resets = 0 and then Near (Data.Pos (E_Axis), 1501.0 * mm), "a bounded E is never reset");
+      T.Assert (Plan_E_Rebase (0.0 * mm, 2.0 * E_Rebase_Limit, Planner.Get_Last_Kinematic_Parameters) = (1, 0));
+
+      --  A move that would take E beyond the limit stops to reset it first.
+      Start ([E_Axis => 400_000.0 * mm, others => 0.0 * mm], Starts_From_Stop => False);
+      Run ("M83");
+      Run ("G1 E200000");
+      T.Assert (Data.Resets = 1 and then Data.Count = 1, "a move leaving the limit is reset first");
+      T.Assert (Data.Moving_Resets = 0, "the moves before a reset are flushed so that it has a corner of its own");
+      T.Assert (Near (Data.Pos (E_Axis), 200_000.0 * mm));
+
+      --  A move that changes E by more than the limit is split, with a reset before every piece away from zero.
+      Start ([others => 0.0 * mm], Starts_From_Stop => False);
+      Run ("M83");
+      Run ("G1 X30 E1200000");
+      T.Assert (Data.Count = 3 and then Data.Resets = 2, "a long move is split into three pieces");
+      T.Assert (Data.Moving_Resets = 0, "every piece is flushed before the reset after it");
+      T.Assert (Data.Largest_E <= E_Rebase_Limit, "no piece leaves the limit");
+      T.Assert (Near (Data.Pos (X_Axis), 30.0 * mm) and then Near (Data.Pos (E_Axis), 400_000.0 * mm));
+      Run ("M82");
+      Run ("G1 E1200000");
+      T.Assert (Near (Data.Pos (E_Axis), 400_000.0 * mm), "the split move keeps the logical E position");
+
+      Start ([X_Axis => 10.0 * mm, others => 0.0 * mm], Starts_From_Stop => False);
+      Run ("M83");
+      Run ("G2 X10 Y0 I-10 E1200000");
+      T.Assert (Data.Helices = 3 and then Data.Resets = 2, "a long full circle is split into three arcs");
+      T.Assert (Data.Largest_E <= E_Rebase_Limit, "no arc leaves the limit");
+      T.Assert (Near (Data.Pos (X_Axis), 10.0 * mm) and then Near (Data.Pos (Y_Axis), 0.0 * mm));
+      T.Assert (Near (Data.Pos (E_Axis), 400_000.0 * mm));
+
+      Start ([others => 0.0 * mm], Starts_From_Stop => False);
+      Run ("M83");
+      T.Assert (Rejected ("G1 E9000000"), "a move needing too many pieces is rejected");
+      T.Assert (Data.Count = 0 and then Data.Resets = 0, "a rejected move queues nothing");
+
+      --  Firmware retraction resets E on the corner that changes it, and the Z lift keeps the reset E.
+      Start ([E_Axis => -499_999.0 * mm, others => 0.0 * mm], Starts_From_Stop => False);
+      Run ("M207 S2 F600 Z1");
+      Run ("G10");
+      T.Assert (Data.Resets = 1, "a retraction leaving the limit is reset first");
+      T.Assert (Data.Pos = Position'[Z_Axis => 1.0 * mm, E_Axis => -2.0 * mm, others => 0.0 * mm]);
+
+      Start ([E_Axis => 499_999.0 * mm, others => 0.0 * mm], Starts_From_Stop => False);
+      Run ("M207 S2 F600");
+      Run ("M208 S5 F600");
+      Run ("G10");
+      Run ("G11");
+      T.Assert (Data.Resets = 1, "a recovery leaving the limit is reset first");
+      T.Assert (Near (Data.Pos (E_Axis), 7.0 * mm));
+   end Test_E_Rebasing;
 
    procedure Test_Excessive_Extrusion_Arcs (T : in out Trendy_Test.Operation'Class) is
       Device     : constant Module := (My_Modules.Module with null record);
@@ -515,6 +667,170 @@ package body Prunt.Default_Modules.Motion.Test is
       T.Assert (Rejected and then Data.Count = 3, "excessive resume extrusion rejects before XY or Z return");
    end Test_Excessive_Extrusion_Recovery_And_Pause;
 
+   procedure Test_Near_Tolerance_Arc_Bounds (T : in out Trendy_Test.Operation'Class) is
+      Device   : constant Module := (My_Modules.Module with null record);
+      Status   : constant Status_Manager.Status_Data_Collection :=
+        Status_Manager.Build_Collection (["Motion" => Device.Status_Schema]);
+      Settings : User_Config;
+      Data     : aliased Mock_Planner_Data;
+      Planner  : constant Mock_Planner := (Data => Data'Unchecked_Access);
+      Instance : My_Modules.Module_Instance_Shared_Pointers.Ref;
+      Missing  : constant Gcode_Optional_Float := (Present => False);
+      Rejected : Boolean := False;
+   begin
+      T.Register;
+      --  The start and finish radii about the origin differ by just under the helix radius tolerance, so the endpoint
+      --  is not projected and the planner executes an arc reaching Y = 92.8 mm and X = -92.8 mm.
+      Data.Pos := [X_Axis => 82.78537619843344 * mm, Y_Axis => 41.93548554555017 * mm, others => 0.0 * mm];
+      Data.Bounds :=
+        (Kind    => Motion_Planner.Rectangular_Workspace,
+         Lower_X => -83.0 * mm,
+         Upper_X => 83.0 * mm,
+         Lower_Y => -43.0 * mm,
+         Upper_Y => 43.0 * mm,
+         Lower_Z => -100.0 * mm,
+         Upper_Z => 100.0 * mm,
+         Lower_E => -100.0 * mm,
+         Upper_E => 100.0 * mm);
+      Instance := Create_Instance (Settings, Status.Get_Emitter ("Motion"));
+      begin
+         Module_Instance (Instance.Get.Element.all).Execute_Arc_Move
+           (Planner,
+            (True, -82.28881189318571),
+            (True, -42.90169091151138),
+            Missing,
+            Missing,
+            (True, 600.0),
+            Clockwise   => False,
+            Offset_Form => True,
+            I           => (True, -82.78537619843344),
+            J           => (True, -41.93548554555017),
+            R           => 0.0);
+      exception
+         when Error : Gcode_Bad_Inputs_Error =>
+            Rejected := Ada.Strings.Fixed.Index (Ada.Exceptions.Exception_Message (Error), "Helix is outside") /= 0;
+      end;
+      T.Assert (Rejected, "an arc executed beyond both in-bounds endpoints is rejected");
+      T.Assert (Data.Count = 0 and then Data.Helices = 0, "the rejected arc queues no motion");
+   end Test_Near_Tolerance_Arc_Bounds;
+   procedure Test_Park_Position_Keeps_Unhomed_Axes (T : in out Trendy_Test.Operation'Class) is
+      Rectangular : constant Motion_Planner.Kinematic_Parameters :=
+        (Bounds =>
+           (Kind                        => Motion_Planner.Rectangular_Workspace,
+            Lower_X | Lower_Z           => 0.0 * mm,
+            Lower_Y                     => 5.0 * mm,
+            Upper_X | Upper_Y | Upper_Z => 300.0 * mm,
+            Lower_E                     => -1.0E100 * mm,
+            Upper_E                     => 1.0E100 * mm),
+         others => <>);
+      Circular    : constant Motion_Planner.Kinematic_Parameters :=
+        (Bounds =>
+           (Kind    => Motion_Planner.Circular_Workspace,
+            Radius  => 100.0 * mm,
+            Lower_Z => 0.0 * mm,
+            Upper_Z => 300.0 * mm,
+            Lower_E => -1.0E100 * mm,
+            Upper_E => 1.0E100 * mm),
+         others => <>);
+      Relative    : constant User_Config_Pause_Park :=
+        (Kind               => Relative_Park_Move,
+         Relative_Park_Move =>
+           (Out_Of_Bounds_Behavior => Error_If_Out_Of_Bounds,
+            X_Offset               => 20.0 * mm,
+            Z_Offset               => 1.0 * mm,
+            E_Offset               => -0.5 * mm,
+            others                 => <>));
+      Absolute    : constant User_Config_Pause_Park :=
+        (Kind               => Absolute_Park_Move,
+         Absolute_Park_Move =>
+           (Out_Of_Bounds_Behavior => Clip_To_Bounds,
+            X_Position             => 0.0 * mm,
+            Y_Position             => 150.0 * mm,
+            Z_Target               => (Kind => Relative_Z_Offset, Z_Offset => 1.0 * mm),
+            others                 => <>));
+      Pause       : constant Position := [X_Axis => 5.0 * mm, others => 0.0 * mm];
+      Rejected    : Boolean := False;
+      Target      : Position;
+   begin
+      T.Register;
+
+      Target := Park_Position (Relative, Pause, Rectangular, [X_Axis | E_Axis => True, others => False]);
+      T.Assert
+        (Target = [X_Axis => 25.0 * mm, Y_Axis => 0.0 * mm, Z_Axis => 0.0 * mm, E_Axis => -0.5 * mm],
+         "unhomed Y and Z keep their pause coordinates, and Y = 0 below the workspace is not an error");
+
+      begin
+         Target := Park_Position (Relative, Pause, Rectangular, [others => True]);
+      exception
+         when Error : others =>
+            Rejected := Ada.Strings.Fixed.Index (Ada.Exceptions.Exception_Message (Error), "(Y_AXIS =") /= 0;
+      end;
+      T.Assert (Rejected, "a homed Y at the same coordinate is still rejected");
+
+      Target :=
+        Park_Position
+          (Absolute, [X_Axis => 500.0 * mm, others => 0.0 * mm], Circular, [X_Axis => False, others => True]);
+      T.Assert
+        (Target (X_Axis) = 500.0 * mm
+         and then Target (Y_Axis) <= 100.0 * mm
+         and then Target (Y_Axis) > 99.999 * mm
+         and then Target (Z_Axis) = 1.0 * mm,
+         "a circular clip moves only the homed axes and treats unhomed X as inside the workspace");
+   end Test_Park_Position_Keeps_Unhomed_Axes;
+
+   procedure Test_Saved_Position_Restores_Logical_E (T : in out Trendy_Test.Operation'Class) is
+      Device   : constant Module := (My_Modules.Module with null record);
+      Status   : constant Status_Manager.Status_Data_Collection :=
+        Status_Manager.Build_Collection (["Motion" => Device.Status_Schema]);
+      Settings : User_Config;
+      Data     : aliased Mock_Planner_Data;
+      Planner  : constant Mock_Planner := (Data => Data'Unchecked_Access);
+      Instance : constant My_Modules.Module_Instance_Shared_Pointers.Ref :=
+        Create_Instance (Settings, Status.Get_Emitter ("Motion"));
+
+      function Report_Ends_With_E (Value : Dimensionless; Unit : String) return Boolean;
+
+      function Report_Ends_With_E (Value : Dimensionless; Unit : String) return Boolean is
+         Report   : constant String := Conversions.To_UTF_8_String (Data.Report);
+         Expected : constant String :=
+           ", E:" & Ada.Strings.Fixed.Trim (Dimensionless'Image (Value), Ada.Strings.Both) & " " & Unit;
+      begin
+         return Report'Length >= Expected'Length and then Ada.Strings.Fixed.Tail (Report, Expected'Length) = Expected;
+      end Report_Ends_With_E;
+   begin
+      T.Register;
+      Dispatch_Command (Instance, Planner, "G92 E100");
+      Dispatch_Command (Instance, Planner, "G1 X10 E110 F600");
+      Dispatch_Command (Instance, Planner, "G60 S1");
+      Dispatch_Command (Instance, Planner, "G60");
+      T.Assert (Report_Ends_With_E (110.0, "mm"), "saved positions report the logical E");
+      Dispatch_Command (Instance, Planner, "G1 X20 E115");
+      Dispatch_Command (Instance, Planner, "G61 S1");
+      T.Assert
+        (Data.Pos = [X_Axis => 10.0 * mm, Y_Axis | Z_Axis => 0.0 * mm, E_Axis => 15.0 * mm],
+         "G61 moves XYZ back without moving E");
+      Dispatch_Command (Instance, Planner, "G1 E110");
+      T.Assert (Data.Pos (E_Axis) = 15.0 * mm, "G61 restores the logical E saved with a G92 E offset");
+
+      Dispatch_Command (Instance, Planner, "G92 E0");
+      Dispatch_Command (Instance, Planner, "G61 S1 E5");
+      Dispatch_Command (Instance, Planner, "G1 E115");
+      T.Assert (Data.Pos (E_Axis) = 15.0 * mm, "G61 E offsets the saved logical E, ignoring later G92 E changes");
+
+      Dispatch_Command (Instance, Planner, "M200 D2");
+      Dispatch_Command (Instance, Planner, "M221 S50");
+      Dispatch_Command (Instance, Planner, "G1 E125");
+      Dispatch_Command (Instance, Planner, "G60 S2");
+      Dispatch_Command (Instance, Planner, "G60");
+      T.Assert (Report_Ends_With_E (125.0, "mm^3"), "saved positions report volumetric E in cubic units");
+      Dispatch_Command (Instance, Planner, "G1 E135");
+      Dispatch_Command (Instance, Planner, "G61 S2 E");
+      Dispatch_Command (Instance, Planner, "G1 E125");
+      T.Assert
+        (abs (Data.Pos (E_Axis) - 15.0 * mm - 10.0 / Ada.Numerics.Pi * mm) < 1.0E-10 * mm,
+         "G61 restores logical volumetric E saved under a flow scale");
+   end Test_Saved_Position_Restores_Logical_E;
+
    procedure Test_Volumetric_Arcs_And_Guards (T : in out Trendy_Test.Operation'Class) is
       Device   : constant Module := (My_Modules.Module with null record);
       Status   : constant Status_Manager.Status_Data_Collection :=
@@ -613,8 +929,9 @@ package body Prunt.Default_Modules.Motion.Test is
       Dispatch_Command (Instance, Planner, "G61 E10");
       Before_Retract := Data.Pos (E_Axis);
       Dispatch_Command (Instance, Planner, "M82");
+      --  The automatic retract and recover leave logical E at 0, so G61 E10 sets it to 10 cubic mm.
       T.Assert
-        (not Linear_Rejected (Instance, Planner, Before_Retract / mm + 10.0),
+        (not Linear_Rejected (Instance, Planner, 10.0),
          "saved-position E offsets use volumetric coordinates without moving E");
       T.Assert (abs (Data.Pos (E_Axis) - Before_Retract) < 1.0E-10 * mm);
    end Test_Volumetric_Inch_Units_And_Retract;
@@ -775,16 +1092,115 @@ package body Prunt.Default_Modules.Motion.Test is
          and then Settings.Motion_Gcode.Default_Filament_Diameter = 4.0 * mm);
    end Test_Volumetric_State_And_Config;
 
+   procedure Test_Workspace_Bounds (T : in out Trendy_Test.Operation'Class) is
+      Device   : constant Module := (My_Modules.Module with null record);
+      Status   : constant Status_Manager.Status_Data_Collection :=
+        Status_Manager.Build_Collection (["Motion" => Device.Status_Schema]);
+      Settings : User_Config;
+      Data     : aliased Mock_Planner_Data;
+      Planner  : constant Mock_Planner := (Data => Data'Unchecked_Access);
+      Instance : My_Modules.Module_Instance_Shared_Pointers.Ref;
+      Params   : Motion_Planner.Kinematic_Parameters := Planner.Get_Last_Kinematic_Parameters;
+      Queued   : Planner_Corner_ID;
+      Origin   : constant Position := [others => 0.0 * mm];
+
+      function Position_Rejected (Pos : Position) return Boolean;
+
+      function Rejected (Line : Virtual_String) return Boolean;
+
+      function Position_Rejected (Pos : Position) return Boolean is
+      begin
+         Validate_Position (Pos, Params);
+         return False;
+      exception
+         when Gcode_Bad_Inputs_Error =>
+            return True;
+      end Position_Rejected;
+
+      function Rejected (Line : Virtual_String) return Boolean is
+      begin
+         Dispatch_Command (Instance, Planner, Line);
+         return False;
+      exception
+         when Gcode_Bad_Inputs_Error =>
+            return True;
+      end Rejected;
+   begin
+      T.Register;
+      --  The mock workspace is -1000 .. 1000 mm on X, Y and Z.
+      T.Assert (not Position_Rejected ([X_Axis | Y_Axis | Z_Axis => 1000.0 * mm, E_Axis => 0.0 * mm]));
+      T.Assert (not Position_Rejected ([X_Axis | Y_Axis | Z_Axis => -1000.0 * mm, E_Axis => 0.0 * mm]));
+      for Axis in X_Axis .. Z_Axis loop
+         T.Assert (Position_Rejected ([Origin with delta Axis => 1000.1 * mm]), Axis'Image & " above");
+         T.Assert (Position_Rejected ([Origin with delta Axis => -1000.1 * mm]), Axis'Image & " below");
+      end loop;
+      Params.Bounds :=
+        (Kind    => Motion_Planner.Circular_Workspace,
+         Radius  => 10.0 * mm,
+         Lower_Z => 0.0 * mm,
+         Upper_Z => 10.0 * mm,
+         Lower_E => -1.0 * mm,
+         Upper_E => 1.0 * mm);
+      T.Assert (not Position_Rejected ([X_Axis | Y_Axis => 7.0 * mm, others => 0.0 * mm]));
+      T.Assert (Position_Rejected ([X_Axis | Y_Axis => 7.1 * mm, others => 0.0 * mm]), "circular XY");
+      T.Assert (Position_Rejected ([E_Axis => -1.1 * mm, others => 0.0 * mm]), "E bounds");
+
+      Instance := Create_Instance (Settings, Status.Get_Emitter ("Motion"));
+      T.Assert (Rejected ("G1 X1001 F123"));
+      T.Assert (Rejected ("G0 Y-1001"));
+      T.Assert (Data.Count = 0, "rejected moves queue no motion");
+      T.Assert (not Rejected ("G1 X1"));
+      T.Assert (Data.Feedrate = Settings.Motion_Gcode.Default_G1_Feedrate, "a rejected move keeps the old feedrate");
+
+      --  As for an unhomed axis left outside the workspace.
+      Data.Pos (Y_Axis) := -2000.0 * mm;
+      T.Assert (not Rejected ("G1 F1200"), "a line that does not move is not checked");
+      T.Assert (Rejected ("G1 X2"), "every axis of the target is checked");
+      Data.Pos (Y_Axis) := 0.0 * mm;
+
+      T.Assert (not Rejected ("M207 S1 F600 Z0.5"));
+      T.Assert (not Rejected ("M208 S0 F300"));
+      T.Assert (not Rejected ("G1 Z999.8"));
+      Queued := Data.Count;
+      T.Assert (Rejected ("G10"), "the retract lift is checked");
+      T.Assert (not Rejected ("M209 S1"));
+      T.Assert (Rejected ("G1 E-1"), "the automatic retract lift is checked");
+      T.Assert (Data.Count = Queued, "rejected retracts queue none of their corners");
+
+      T.Assert (not Rejected ("G1 Z0"));
+      T.Assert (not Rejected ("G10"));
+      T.Assert (Data.Pos (Z_Axis) = 0.5 * mm and then Data.Pos (E_Axis) = -1.0 * mm);
+      T.Assert (Rejected ("G1 Z999.8"), "moves include the retract lift");
+      T.Assert (not Rejected ("G1 Z-1000.2"));
+      Queued := Data.Count;
+      T.Assert (Rejected ("G11"), "the recover drop is checked");
+      T.Assert (Rejected ("G1 E1"), "the automatic recover drop is checked");
+      T.Assert (Data.Count = Queued, "rejected recovers queue none of their corners");
+      T.Assert (not Rejected ("G1 Z0"));
+      T.Assert (not Rejected ("G11"));
+      T.Assert (Data.Pos = [X_Axis => 1.0 * mm, Y_Axis | Z_Axis | E_Axis => 0.0 * mm]);
+
+      T.Assert (not Rejected ("G60 S0"));
+      Queued := Data.Count;
+      T.Assert (Rejected ("G61 S0 X1000 F600"), "restore offsets are checked");
+      T.Assert (Data.Count = Queued);
+   end Test_Workspace_Bounds;
+
    function All_Tests return Trendy_Test.Test_Group
    is (Trendy_Test.Test_Group'
-         [Test_Excessive_Extrusion_Defaults_And_Limits'Unrestricted_Access,
+         [Test_E_Rebasing'Unrestricted_Access,
+          Test_Excessive_Extrusion_Defaults_And_Limits'Unrestricted_Access,
           Test_Excessive_Extrusion_Linear_Moves'Unrestricted_Access,
           Test_Excessive_Extrusion_Arcs'Unrestricted_Access,
           Test_Excessive_Extrusion_Recovery_And_Pause'Unrestricted_Access,
+          Test_Near_Tolerance_Arc_Bounds'Unrestricted_Access,
+          Test_Park_Position_Keeps_Unhomed_Axes'Unrestricted_Access,
+          Test_Saved_Position_Restores_Logical_E'Unrestricted_Access,
           Test_Volumetric_Arcs_And_Guards'Unrestricted_Access,
           Test_Volumetric_Inch_Units_And_Retract'Unrestricted_Access,
           Test_Volumetric_Linear_Moves'Unrestricted_Access,
           Test_Volumetric_Settings'Unrestricted_Access,
-          Test_Volumetric_State_And_Config'Unrestricted_Access]);
+          Test_Volumetric_State_And_Config'Unrestricted_Access,
+          Test_Workspace_Bounds'Unrestricted_Access]);
 
 end Prunt.Default_Modules.Motion.Test;

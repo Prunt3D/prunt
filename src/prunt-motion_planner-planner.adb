@@ -741,71 +741,30 @@ package body Prunt.Motion_Planner.Planner is
       end if;
 
       declare
-         Start_Offset  : constant Position_Offset := Start_Point - Primitive.Center;
-         End_Offset    : constant Position_Offset := End_Point - Primitive.Center;
-         Start_Radius  : constant Length := (Start_Offset (X_Axis)**2 + Start_Offset (Y_Axis)**2)**0.5;
-         End_Radius    : constant Length := (End_Offset (X_Axis)**2 + End_Offset (Y_Axis)**2)**0.5;
-         Theta_Start   : constant Dimensionless :=
-           Dimensionless_Math.Arctan (Start_Offset (Y_Axis) / mm, Start_Offset (X_Axis) / mm);
-         Two_Pi        : constant Dimensionless := 2.0 * Ada.Numerics.Pi;
-         Offset_Scale  : constant Length :=
-           Length'Max
-             (abs Start_Offset (X_Axis),
-              Length'Max (abs Start_Offset (Y_Axis), Length'Max (abs End_Offset (X_Axis), abs End_Offset (Y_Axis))));
-         Coincident_XY : constant Boolean :=
-           Start_Offset (X_Axis) = End_Offset (X_Axis) and then Start_Offset (Y_Axis) = End_Offset (Y_Axis);
-         Theta_Delta   : Dimensionless := 0.0;
-         Axial_Delta   : Position_Offset := Offset;
+         Arc         : constant Helix_Arc :=
+           Executed_Helix_Arc (Start_Point, End_Point, Primitive.Center, Primitive.Clockwise);
+         Axial_Delta : Position_Offset := Offset;
       begin
-         if Start_Radius <= 0.0 * mm or else abs (Start_Radius - End_Radius) > 1.0E-6 * mm then
+         if not Arc.Is_Arc then
             return
               (Kind      => Line_Primitive_Kind,
                Length    => abs Offset,
                Direction => (if abs Offset > 0.0 * mm then Offset / abs Offset else [others => 0.0]));
          end if;
 
-         if Coincident_XY then
-            Theta_Delta := (if Primitive.Clockwise then -Two_Pi else Two_Pi);
-         else
-            declare
-               Start_X : constant Dimensionless := Start_Offset (X_Axis) / Offset_Scale;
-               Start_Y : constant Dimensionless := Start_Offset (Y_Axis) / Offset_Scale;
-               End_X   : constant Dimensionless := End_Offset (X_Axis) / Offset_Scale;
-               End_Y   : constant Dimensionless := End_Offset (Y_Axis) / Offset_Scale;
-               Cross   : constant Dimensionless := Start_X * End_Y - Start_Y * End_X;
-               Dot     : constant Dimensionless := Start_X * End_X + Start_Y * End_Y;
-            begin
-               --  Deriving the relative phase directly avoids subtracting two nearly equal absolute angles.
-               Theta_Delta := Dimensionless_Math.Arctan (Cross, Dot);
-            end;
-
-            if Theta_Delta = 0.0 then
-               --  Distinct radial points do not define a circular sweep. Falling back to their chord is safer than
-               --  interpreting an angle that rounded to zero as a complete revolution.
-               return
-                 (Kind      => Line_Primitive_Kind,
-                  Length    => abs Offset,
-                  Direction => (if abs Offset > 0.0 * mm then Offset / abs Offset else [others => 0.0]));
-            elsif Primitive.Clockwise and then Theta_Delta > 0.0 then
-               Theta_Delta := Theta_Delta - Two_Pi;
-            elsif not Primitive.Clockwise and then Theta_Delta < 0.0 then
-               Theta_Delta := Theta_Delta + Two_Pi;
-            end if;
-         end if;
-
          Axial_Delta (X_Axis) := 0.0 * mm;
          Axial_Delta (Y_Axis) := 0.0 * mm;
 
          declare
-            Axial_Per_Phase   : constant Position_Offset := Axial_Delta * (1.0 / Theta_Delta);
-            Length_Per_Radian : constant Length := (Start_Radius**2 + (abs Axial_Per_Phase)**2)**0.5;
+            Axial_Per_Phase   : constant Position_Offset := Axial_Delta * (1.0 / Arc.Theta_Delta);
+            Length_Per_Radian : constant Length := (Arc.Radius**2 + (abs Axial_Per_Phase)**2)**0.5;
          begin
             return
               (Kind              => Helix_Primitive_Kind,
-               Length            => Length_Per_Radian * abs Theta_Delta,
-               Radius            => Start_Radius,
-               Theta_Start       => Theta_Start,
-               Theta_Delta       => Theta_Delta,
+               Length            => Length_Per_Radian * abs Arc.Theta_Delta,
+               Radius            => Arc.Radius,
+               Theta_Start       => Arc.Theta_Start,
+               Theta_Delta       => Arc.Theta_Delta,
                Axial_Per_Phase   => Axial_Per_Phase,
                Length_Per_Radian => Length_Per_Radian);
          end;
