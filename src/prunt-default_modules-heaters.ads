@@ -325,20 +325,43 @@ private
 
    type Heater_Target_Status_Setters is array (Heater_Name) of Status_Manager.Lock_Free_Dimensionless_Setter;
 
+   type Atomic_Temperature is new Temperature with Atomic, Volatile;
+
+   type Target_Generation is mod 2**64;
+   --  Counts the targets recorded for a heater as current.
+
+   type Atomic_Target_Generation is new Target_Generation with Atomic, Volatile;
+
+   type Atomic_Heater_Target_Array is array (Heater_Name) of Atomic_Temperature;
+
+   type Atomic_Heater_Generation_Array is array (Heater_Name) of Atomic_Target_Generation;
+
+   type Atomic_Heater_Targets is record
+      Values      : Atomic_Heater_Target_Array;
+      Generations : Atomic_Heater_Generation_Array;
+   end record;
+   --  The target last applied to each heater's hardware, and the count of targets recorded for it. The step generator
+   --  writes these while moving, so they are not part of the module's protected state. The record is there because a
+   --  generic formal type can not be matched by an array with atomic components.
+
+   package Atomic_Heater_Target_Pointers is new Limited_Shared_Pointers (Atomic_Heater_Targets);
+
    type Heater_Target_Command is new Extra_Corner_Data with record
-      Module_Instance_Ref : My_Modules.Module_Instance_Shared_Pointers.Ref;
-      Heater              : Heater_Name;
-      Target_Status       : Status_Manager.Lock_Free_Dimensionless_Setter;
-      Target              : Temperature;
+      Current_Targets : Atomic_Heater_Target_Pointers.Ref;
+      Heater          : Heater_Name;
+      Target_Status   : Status_Manager.Lock_Free_Dimensionless_Setter;
+      Target          : Temperature;
    end record;
 
    overriding
    procedure Process (This : Heater_Target_Command; Last_Command_Index : Command_Index);
-   --  Set the given heater to the given temperature and update the status value. This does not wait for the
-   --  temperature to be reached.
+   --  Set the given heater to the given temperature, update the status value, and record the target as the heater's
+   --  current target. This does not wait for the temperature to be reached. The step generator calls this while
+   --  moving, so it must not make protected calls.
 
    type Heater_Temperature_Wait is new Extra_Block_Resetting_Data with record
       Module_Instance_Ref             : My_Modules.Module_Instance_Shared_Pointers.Ref;
+      Current_Targets                 : Atomic_Heater_Target_Pointers.Ref;
       Heater                          : Heater_Name;
       Target_Status                   : Status_Manager.Lock_Free_Dimensionless_Setter;
       Thermistors_Module_Instance_Ref : My_Modules.Module_Instance_Shared_Pointers.Ref;
@@ -363,16 +386,24 @@ private
 
    type Heater_Target_Array is array (Heater_Name) of Temperature;
 
-   type Target_Generation is mod 2**64;
-   --  Counts the targets recorded for a heater as current.
-
-   type Heater_Target_Generation_Array is array (Heater_Name) of Target_Generation;
-
    type Recorded_Heater_Target is record
       Target     : Temperature;
       Generation : Target_Generation;
    end record;
    --  A heater's current target and the count of current targets recorded for it so far.
+
+   procedure Set_Current_Target
+     (Targets : Atomic_Heater_Target_Pointers.Ref; Heater : Heater_Name; Target : Temperature);
+   --  Record Target as the current target of Heater and count it. Lock-free. It writes the target before the count,
+   --  and the step generator and the module's protected operations both call it, so two calls at once can count one
+   --  target.
+
+   function Get_Current_Targets (Targets : Atomic_Heater_Target_Pointers.Ref) return Heater_Target_Array;
+   --  Lock-free. Each element is read atomically, but the array as a whole is not a single snapshot.
+
+   function Get_Recorded_Target
+     (Targets : Atomic_Heater_Target_Pointers.Ref; Heater : Heater_Name) return Recorded_Heater_Target;
+   --  Lock-free. Reads the count before the target, so the target is at least as new as the count.
 
    procedure Set_Hotend_Temperature
      (Self_Ref : My_Modules.Module_Instance_Shared_Pointers.Ref;
@@ -588,9 +619,6 @@ private
 
       function Build_Target_Command (Heater : Heater_Name; Target : Temperature) return Heater_Target_Command;
 
-      procedure Record_Heater_Target (Heater : Heater_Name; Target : Temperature);
-      --  Record a queued target that has been set on the hardware as the current target.
-
       procedure Record_Planned_Target (Heater : Heater_Name; Target : Temperature);
       --  Called by G-code handlers only after successfully queuing a target. Pause/resume commands leave the primary
       --  planned targets unchanged; execution updates Current_Targets separately.
@@ -666,8 +694,8 @@ private
       Thermistors_Module_Instance_Ref      : My_Modules.Module_Instance_Shared_Pointers.Ref;
       Blocking_Tracker_Module_Instance_Ref : My_Modules.Module_Instance_Shared_Pointers.Ref;
       Target_Status_Setters                : Heater_Target_Status_Setters;
-      Current_Targets                      : Heater_Target_Array := [others => 0.0 * celsius];
-      Current_Target_Generations           : Heater_Target_Generation_Array := [others => 0];
+      Current_Targets                      : Atomic_Heater_Target_Pointers.Ref;
+      --  Shared with the queued target commands, which update it when executed. Set by Initialize.
       Planned_Targets                      : Heater_Target_Array := [others => 0.0 * celsius];
       Pause_Targets                        : Heater_Target_Array := [others => 0.0 * celsius];
       Pause_Targets_Valid                  : Boolean := False;

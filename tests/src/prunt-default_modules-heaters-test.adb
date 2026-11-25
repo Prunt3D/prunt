@@ -312,6 +312,7 @@ package body Prunt.Default_Modules.Heaters.Test is
       function Create_Sensor return My_Modules.Module_Instance_Parent'Class;
       function Create_Heater return My_Modules.Module_Instance_Parent'Class;
       procedure Queue_Target (Value : Temperature);
+      procedure Execute_Target (Value : Temperature);
       procedure Queue_Wait (Value : Temperature);
       procedure Expect_Rejection;
 
@@ -337,6 +338,12 @@ package body Prunt.Default_Modules.Heaters.Test is
       begin
          Set_Hotend_Temperature (Heater_Ref, Planner, Value / celsius);
       end Queue_Target;
+
+      procedure Execute_Target (Value : Temperature) is
+      begin
+         --  As the step generator does when it reaches the corner a target command was queued on.
+         Process (Module_Instance (Heater_Ref.Get.Element.all).Build_Target_Command (H, Value), 0);
+      end Execute_Target;
 
       procedure Queue_Wait (Value : Temperature) is
       begin
@@ -426,11 +433,11 @@ package body Prunt.Default_Modules.Heaters.Test is
          Planner.Reject_Queue := False;
          Queue_Target (200.0 * celsius);
          Instance.Validate_Extrusion_Setpoints;
-         Instance.Record_Heater_Target (H, 0.0 * celsius);
+         Execute_Target (0.0 * celsius);
          Instance.Validate_Extrusion_Setpoints;
          --  An earlier command executing must not overwrite a newer queued M104 target.
          Queue_Target (150.0 * celsius);
-         Instance.Record_Heater_Target (H, 200.0 * celsius);
+         Execute_Target (200.0 * celsius);
          Expect_Rejection;
          Queue_Target (170.0 * celsius);
          Instance.Validate_Extrusion_Setpoints;
@@ -442,7 +449,7 @@ package body Prunt.Default_Modules.Heaters.Test is
          Instance.Handle_Cancel (0, 0, [others => 0.0 * mm]);
          Instance.Validate_Extrusion_Setpoints;
          --  Cancelling the queued low target restores the applied 200 C target.
-         Instance.Record_Heater_Target (H, 0.0 * celsius);
+         Execute_Target (0.0 * celsius);
          Queue_Target (200.0 * celsius);
          Instance.Handle_Cancel (0, 0, [others => 0.0 * mm]);
          Expect_Rejection;
@@ -451,10 +458,10 @@ package body Prunt.Default_Modules.Heaters.Test is
          --  pause target applied by the pause plan stays on the hardware and must be what later lines are checked
          --  against, not the target saved before the pause.
          Queue_Target (200.0 * celsius);
-         Instance.Record_Heater_Target (H, 200.0 * celsius);
+         Execute_Target (200.0 * celsius);
          Instance.Validate_Extrusion_Setpoints;
          Instance.Handle_Pause (Planner, Mock_Pause_Context'(null record));
-         Instance.Record_Heater_Target (H, 0.0 * celsius);
+         Execute_Target (0.0 * celsius);
          Instance.Validate_Extrusion_Setpoints;
          Instance.Handle_Cancel (0, 0, [others => 0.0 * mm]);
          Expect_Rejection;
@@ -783,18 +790,10 @@ package body Prunt.Default_Modules.Heaters.Test is
       end Create_Heater;
 
       procedure Set_Queued_Target is
-         Target_Status : Status_Manager.Lock_Free_Dimensionless_Setter;
+         Command : constant Heater_Target_Command :=
+           Module_Instance (Heater_Ref.Get.Element.all).Build_Target_Command (H, 200.0 * celsius);
       begin
-         Module_Instance (Heater_Ref.Get.Element.all).Prepare_Live_Target (H, 200.0 * celsius, Target_Status);
-         declare
-            Command : constant Heater_Target_Command :=
-              (Module_Instance_Ref => Heater_Ref,
-               Heater              => H,
-               Target_Status       => Target_Status,
-               Target              => 200.0 * celsius);
-         begin
-            Command.Process (0);
-         end;
+         Command.Process (0);
       end Set_Queued_Target;
    begin
       --  Sequential, as the hardware target and its hook are shared by every heater test.

@@ -19,6 +19,7 @@
 
 with Ada.Exceptions;
 with Ada.Exceptions.Is_Null_Occurrence;
+with Ada.Strings.Fixed;
 with Ada.Task_Identification;
 with Ada.Task_Termination;
 with System.Assertions;
@@ -31,6 +32,12 @@ package body Prunt.Exception_Occurrence_Holders.Test is
    Test_Exception  : exception;
    Other_Exception : exception;
 
+   Degree_Sign : constant String := Character'Val (16#C2#) & Character'Val (16#B0#);
+   --  UTF-8 for U+00B0. A literal would be one Latin-1 character in a source compiled with -gnatW8.
+
+   Replacement : constant String := Character'Val (16#EF#) & Character'Val (16#BF#) & Character'Val (16#BD#);
+   --  UTF-8 for U+FFFD.
+
    procedure Raise_And_Save (Occurrence : out Ada.Exceptions.Exception_Occurrence; Ex : Ada.Exceptions.Exception_Id) is
    begin
       Ada.Exceptions.Raise_Exception (Ex);
@@ -38,6 +45,24 @@ package body Prunt.Exception_Occurrence_Holders.Test is
       when E : others =>
          Ada.Exceptions.Save_Occurrence (Occurrence, E);
    end Raise_And_Save;
+
+   procedure Raise_With_Message (Occurrence : out Ada.Exceptions.Exception_Occurrence; Message : String) is
+   begin
+      raise Test_Exception with Message;
+   exception
+      when E : others =>
+         Ada.Exceptions.Save_Occurrence (Occurrence, E);
+   end Raise_With_Message;
+
+   function Raises_On_Conversion (Item : String) return Boolean is
+      Ignored : Virtual_String;
+   begin
+      Ignored := Conversions.To_Virtual_String (Item);
+      return False;
+   exception
+      when Constraint_Error =>
+         return True;
+   end Raises_On_Conversion;
 
    procedure Test_Enter_When_Fatal_Set (T : in out Trendy_Test.Operation'Class) is
    begin
@@ -73,6 +98,70 @@ package body Prunt.Exception_Occurrence_Holders.Test is
          end select;
       end;
    end Test_Enter_When_Fatal_Set;
+
+   procedure Test_Exception_Information_Text_Keeps_Well_Formed (T : in out Trendy_Test.Operation'Class) is
+   begin
+      T.Register;
+
+      Occurrence : Ada.Exceptions.Exception_Occurrence;
+
+      Raise_With_Message (Occurrence, "Hotend at 300" & Degree_Sign & "C");
+
+      T.Assert
+        (Exception_Information_Text (Occurrence)
+         = Conversions.To_Virtual_String (Ada.Exceptions.Exception_Information (Occurrence)),
+         "Well-formed text is converted unchanged");
+   end Test_Exception_Information_Text_Keeps_Well_Formed;
+
+   procedure Test_Exception_Information_Text_Replaces_Ill_Formed (T : in out Trendy_Test.Operation'Class) is
+   begin
+      T.Register;
+
+      Occurrence : Ada.Exceptions.Exception_Occurrence;
+
+      Raise_With_Message
+        (Occurrence,
+         "Raw " & Character'Val (16#FF#) & " byte, lone lead " & Character'Val (16#C2#) & ", kept " & Degree_Sign);
+
+      T.Assert
+        (Raises_On_Conversion (Ada.Exceptions.Exception_Information (Occurrence)),
+         "The information is ill-formed UTF-8");
+
+      declare
+         Text : constant String := Conversions.To_UTF_8_String (Exception_Information_Text (Occurrence));
+      begin
+         T.Assert
+           (Ada.Strings.Fixed.Index
+              (Text, "Raw " & Replacement & " byte, lone lead " & Replacement & ", kept " & Degree_Sign)
+            > 0,
+            "Each ill-formed sequence is replaced and the rest is kept: " & Text);
+      end;
+   end Test_Exception_Information_Text_Replaces_Ill_Formed;
+
+   procedure Test_Exception_Information_Text_Truncated_Character (T : in out Trendy_Test.Operation'Class) is
+      use Ada.Strings.Fixed;
+   begin
+      T.Register;
+
+      Occurrence : Ada.Exceptions.Exception_Occurrence;
+
+      Raise_With_Message (Occurrence, "a" & 150 * Degree_Sign);
+
+      T.Assert
+        (Ada.Exceptions.Exception_Message (Occurrence) = "a" & 99 * Degree_Sign & Character'Val (16#C2#),
+         "The runtime cuts the 301-byte message to 200 bytes, inside a character");
+      T.Assert
+        (Raises_On_Conversion (Ada.Exceptions.Exception_Information (Occurrence)),
+         "The information is ill-formed UTF-8");
+
+      declare
+         Text : constant String := Conversions.To_UTF_8_String (Exception_Information_Text (Occurrence));
+      begin
+         T.Assert
+           (Index (Text, "a" & 99 * Degree_Sign & Replacement & ASCII.LF) > 0,
+            "The cut character is replaced: " & Text);
+      end;
+   end Test_Exception_Information_Text_Truncated_Character;
 
    procedure Test_Get_Blocks_Until_Set (T : in out Trendy_Test.Operation'Class) is
    begin
@@ -489,6 +578,9 @@ package body Prunt.Exception_Occurrence_Holders.Test is
    begin
       return
         [Test_Enter_When_Fatal_Set'Access,
+         Test_Exception_Information_Text_Keeps_Well_Formed'Access,
+         Test_Exception_Information_Text_Replaces_Ill_Formed'Access,
+         Test_Exception_Information_Text_Truncated_Character'Access,
          Test_Get_Blocks_Until_Set'Access,
          Test_Get_Snapshot_When_Empty'Access,
          Test_Get_Snapshot_When_Set'Access,

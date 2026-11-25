@@ -1993,7 +1993,7 @@ package body Prunt.Web_Server is
          return
            "{""Message"":"
            & Conversions.To_UTF_8_String
-               (JSON.Escape_String (Conversions.To_Virtual_String (Ada.Exceptions.Exception_Information (Occurrence))))
+               (JSON.Escape_String (Exception_Occurrence_Holders.Exception_Information_Text (Occurrence)))
            & ",""Fatal"":"
            & (if Is_Fatal then "true" else "false")
            & "}";

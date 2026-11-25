@@ -20,6 +20,7 @@
 with Ada.Characters.Latin_1;
 with Ada.Exceptions;
 with Ada.Real_Time; use Ada.Real_Time;
+with Ada.Strings.Unbounded;
 with GNATCOLL.JSON; use GNATCOLL.JSON;
 with Prunt.Curl;
 with Util.Http.Clients;
@@ -28,6 +29,65 @@ with VSS.Strings.Conversions;
 package body Prunt.Update_Checker is
 
    pragma Extensions_Allowed (On);
+
+   function To_Log_Text (Item : String) return Virtual_String;
+   --  Return the UTF-8 String Item as a Virtual_String when it is well-formed, and otherwise Item with each byte
+   --  outside ASCII written as a \xHH escape. An exception message can hold raw bytes of the response, such as the
+   --  byte that GNATCOLL.JSON names in "unexpected character", so it can not be converted directly.
+
+   procedure Fetch_Latest_Release (Update_Available : out Boolean; Update_URL : out Virtual_String);
+   --  Ask GitHub for the latest release of Details.Repository. Update_Available is True when its tag is not
+   --  Details.Expected_Tag, and Update_URL is the address of its page.
+
+   function To_Log_Text (Item : String) return Virtual_String is
+   begin
+      return Conversions.To_Virtual_String (Item);
+   exception
+      when Constraint_Error =>
+         --  VSS raises this for ill-formed UTF-8, in every build profile.
+         declare
+            Hex_Digits : constant String (1 .. 16) := "0123456789ABCDEF";
+            Escaped    : Ada.Strings.Unbounded.Unbounded_String;
+         begin
+            for C of Item loop
+               if Character'Pos (C) < 16#80# then
+                  Ada.Strings.Unbounded.Append (Escaped, C);
+               else
+                  Ada.Strings.Unbounded.Append
+                    (Escaped,
+                     "\x" & Hex_Digits (Character'Pos (C) / 16 + 1) & Hex_Digits (Character'Pos (C) mod 16 + 1));
+               end if;
+            end loop;
+
+            return Conversions.To_Virtual_String (Ada.Strings.Unbounded.To_String (Escaped));
+         end;
+   end To_Log_Text;
+
+   procedure Fetch_Latest_Release (Update_Available : out Boolean; Update_URL : out Virtual_String) is
+      Client   : Util.Http.Clients.Client;
+      Response : Util.Http.Clients.Response;
+   begin
+      --  libcurl has no transfer timeout by default, so a connection that stalls after the request is sent would block
+      --  the Checker task forever and its retry would never run.
+      Client.Set_Timeout (30.0);
+      Client.Add_Header ("User-Agent", "Prunt3D");
+      --  Get puts the reply in Response, and the request state it leaves in Client is not needed.
+      pragma Warnings (Off, "*modified by call, but value might not be referenced");
+      Client.Get
+        ("https://api.github.com/repos/" & Conversions.To_UTF_8_String (Details.Repository) & "/releases/latest",
+         Response);
+      pragma Warnings (On, "*modified by call, but value might not be referenced");
+
+      declare
+         Response_JSON : constant JSON_Value := Read (Response.Get_Body);
+      begin
+         Update_Available :=
+           Conversions.To_UTF_8_String (Details.Expected_Tag) /= String'(Get (Response_JSON, "tag_name"));
+         --  The JSON reader does not check that strings are UTF-8, so this conversion can raise. It is done here so
+         --  that it raises in the retry handler of Checker and not in a caller of Get_Update_URL.
+         Update_URL := Conversions.To_Virtual_String (String'(Get (Response_JSON, "html_url")));
+      end;
+   end Fetch_Latest_Release;
 
    task body Checker is
    begin
@@ -46,38 +106,29 @@ package body Prunt.Update_Checker is
             loop
                declare
                   Next_Check_Time : constant Ada.Real_Time.Time := Clock + Minutes (24 * 60);
-                  Client          : Util.Http.Clients.Client;
-                  Response        : Util.Http.Clients.Response;
+                  Latest_Is_New   : Boolean;
+                  Latest_URL      : Virtual_String;
                begin
-                  Client.Add_Header ("User-Agent", "Prunt3D");
-                  Client.Get
-                    ("https://api.github.com/repos/"
-                     & Conversions.To_UTF_8_String (Details.Repository)
-                     & "/releases/latest",
-                     Response);
+                  --  The HTTP client is declared in Fetch_Latest_Release, and not here, because the handler below
+                  --  does not cover the declarative part of its block and creating a client raises when
+                  --  curl_easy_init fails.
+                  Fetch_Latest_Release (Latest_Is_New, Latest_URL);
 
-                  declare
-                     Response_Body       : constant String := Response.Get_Body;
-                     Response_JSON       : constant JSON_Value := Read (Response_Body);
-                     Current_Release_URL : constant String := Get (Response_JSON, "html_url");
-                     Current_Release_Tag : constant String := Get (Response_JSON, "tag_name");
-                  begin
-                     while Clock < Next_Check_Time loop
-                        select
-                           accept Get_Update_URL (Update_Available : out Boolean; Update_URL : out Virtual_String) do
-                              Update_Available :=
-                                Conversions.To_UTF_8_String (Details.Expected_Tag) /= Current_Release_Tag;
-                              Update_URL := Conversions.To_Virtual_String (Current_Release_URL);
-                           end Get_Update_URL;
-                        or
-                           delay until Next_Check_Time;
-                        end select;
-                     end loop;
-                  end;
+                  while Clock < Next_Check_Time loop
+                     select
+                        accept Get_Update_URL (Update_Available : out Boolean; Update_URL : out Virtual_String) do
+                           Update_Available := Latest_Is_New;
+                           Update_URL := Latest_URL;
+                        end Get_Update_URL;
+                     or
+                        delay until Next_Check_Time;
+                     end select;
+                  end loop;
                exception
                   when E : others =>
+                     --  A raise in here would end the task, and the controller treats that as fatal.
                      My_Logger.Log
-                       (Conversions.To_Virtual_String
+                       (To_Log_Text
                           ("Exception in update checker, retrying in 60 minutes:"
                            & Ada.Characters.Latin_1.CR
                            & Ada.Characters.Latin_1.LF

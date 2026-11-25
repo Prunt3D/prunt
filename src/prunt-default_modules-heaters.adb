@@ -43,23 +43,24 @@ package body Prunt.Default_Modules.Heaters is
    --  Held by Set_Live_Heater_Target, so that live requests set targets one at a time.
 
    procedure Write_Queued_Target
-     (Instance_Ref  : My_Modules.Module_Instance_Shared_Pointers.Ref;
-      Heater        : Heater_Name;
-      Target        : Temperature;
-      Target_Status : Status_Manager.Lock_Free_Dimensionless_Setter);
+     (Current_Targets : Atomic_Heater_Target_Pointers.Ref;
+      Heater          : Heater_Name;
+      Target          : Temperature;
+      Target_Status   : Status_Manager.Lock_Free_Dimensionless_Setter);
    --  Set Target on the hardware and the status and record it as the current target, for the step generator. This
    --  does not wait, as it can run while the machine is moving.
 
    procedure Write_Queued_Target
-     (Instance_Ref  : My_Modules.Module_Instance_Shared_Pointers.Ref;
-      Heater        : Heater_Name;
-      Target        : Temperature;
-      Target_Status : Status_Manager.Lock_Free_Dimensionless_Setter) is
+     (Current_Targets : Atomic_Heater_Target_Pointers.Ref;
+      Heater          : Heater_Name;
+      Target          : Temperature;
+      Target_Status   : Status_Manager.Lock_Free_Dimensionless_Setter) is
    begin
       Queued_Write_In_Progress (Heater) := True;
       Heater_Hardware (Heater).Set_Temperature (Heater, Target);
       Target_Status.Set_Value (Target / celsius);
-      Module_Instance (Instance_Ref.Get.Element.all).Record_Heater_Target (Heater, Target);
+      --  Not through the module's lock, which G-code handlers hold while they call into the thermistors module.
+      Set_Current_Target (Current_Targets, Heater, Target);
       Queued_Write_In_Progress (Heater) := False;
    exception
       when others =>
@@ -169,11 +170,35 @@ package body Prunt.Default_Modules.Heaters is
       return Result;
    end Status_Schema;
 
+   procedure Set_Current_Target
+     (Targets : Atomic_Heater_Target_Pointers.Ref; Heater : Heater_Name; Target : Temperature) is
+   begin
+      Targets.Get.Values (Heater) := Atomic_Temperature (Target);
+      Targets.Get.Generations (Heater) := Targets.Get.Generations (Heater) + 1;
+   end Set_Current_Target;
+
+   function Get_Current_Targets (Targets : Atomic_Heater_Target_Pointers.Ref) return Heater_Target_Array is
+   begin
+      return Result : Heater_Target_Array do
+         for H in Heater_Name loop
+            Result (H) := Temperature (Targets.Get.Values (H));
+         end loop;
+      end return;
+   end Get_Current_Targets;
+
+   function Get_Recorded_Target
+     (Targets : Atomic_Heater_Target_Pointers.Ref; Heater : Heater_Name) return Recorded_Heater_Target
+   is
+      Generation : constant Target_Generation := Target_Generation (Targets.Get.Generations (Heater));
+   begin
+      return (Target => Temperature (Targets.Get.Values (Heater)), Generation => Generation);
+   end Get_Recorded_Target;
+
    overriding
    procedure Process (This : Heater_Target_Command; Last_Command_Index : Command_Index) is
       pragma Unreferenced (Last_Command_Index);
    begin
-      Write_Queued_Target (This.Module_Instance_Ref, This.Heater, This.Target, This.Target_Status);
+      Write_Queued_Target (This.Current_Targets, This.Heater, This.Target, This.Target_Status);
    end Process;
 
    overriding
@@ -188,7 +213,7 @@ package body Prunt.Default_Modules.Heaters is
 
       procedure Set_Target (Value : Temperature) is
       begin
-         Write_Queued_Target (This.Module_Instance_Ref, This.Heater, Value, This.Target_Status);
+         Write_Queued_Target (This.Current_Targets, This.Heater, Value, This.Target_Status);
       end Set_Target;
    begin
 
@@ -556,6 +581,7 @@ package body Prunt.Default_Modules.Heaters is
       is
          function Make_Monitor return Extrusion_Temperature_Monitor_Wrapper;
          function Make_Current_Reporter return Current_Reporter_Wrapper;
+         function Make_Current_Targets return Atomic_Heater_Targets;
 
          function Make_Monitor return Extrusion_Temperature_Monitor_Wrapper is
          begin
@@ -566,8 +592,14 @@ package body Prunt.Default_Modules.Heaters is
          begin
             return Result : Current_Reporter_Wrapper;
          end Make_Current_Reporter;
+
+         function Make_Current_Targets return Atomic_Heater_Targets is
+         begin
+            return (Values => [others => Atomic_Temperature (0.0 * celsius)], Generations => [others => 0]);
+         end Make_Current_Targets;
       begin
          Config := Config_In;
+         Current_Targets.Set (Make_Current_Targets'Access);
          if (for some H in Heater_Name =>
                Config.Heaters (H).Kind = Enabled and then Config.Heaters (H).Cold_Extrusion_Prevention.Kind = Enabled)
          then
@@ -615,7 +647,7 @@ package body Prunt.Default_Modules.Heaters is
                    else Config.Heaters (H).Thermistor));
                Heater_Hardware (H).Set_Temperature (H, Min_Temp);
                Target_Status_Setters (H).Set_Value (Min_Temp / celsius);
-               Current_Targets (H) := Min_Temp;
+               Set_Current_Target (Current_Targets, H, Min_Temp);
                Planned_Targets (H) := Min_Temp;
             end;
          end loop;
@@ -672,24 +704,15 @@ package body Prunt.Default_Modules.Heaters is
       end Handle_Resume;
 
       function Build_Target_Command (Heater : Heater_Name; Target : Temperature) return Heater_Target_Command is
-         Self_Ref_Strong : My_Modules.Module_Instance_Shared_Pointers.Ref;
-
          Junk : Dummy_Type := Validate_Target (Heater, Target);
       begin
-         Self_Ref_Strong.Set (Self_Ref);
          return
            Heater_Target_Command'
-             (Module_Instance_Ref => Self_Ref_Strong,
-              Heater              => Heater,
-              Target_Status       => Target_Status_Setters (Heater),
-              Target              => Target);
+             (Current_Targets => Current_Targets,
+              Heater          => Heater,
+              Target_Status   => Target_Status_Setters (Heater),
+              Target          => Target);
       end Build_Target_Command;
-
-      procedure Record_Heater_Target (Heater : Heater_Name; Target : Temperature) is
-      begin
-         Current_Targets (Heater) := Target;
-         Current_Target_Generations (Heater) := @ + 1;
-      end Record_Heater_Target;
 
       procedure Record_Planned_Target (Heater : Heater_Name; Target : Temperature) is
       begin
@@ -709,8 +732,7 @@ package body Prunt.Default_Modules.Heaters is
       procedure Record_Live_Target (Heater : Heater_Name; Target : Temperature; Recorded : out Recorded_Heater_Target)
       is
       begin
-         Current_Targets (Heater) := Target;
-         Current_Target_Generations (Heater) := @ + 1;
+         Set_Current_Target (Current_Targets, Heater, Target);
          Planned_Targets (Heater) := Target;
          if Pause_Targets_Valid then
             Pause_Targets (Heater) := Target;
@@ -720,7 +742,7 @@ package body Prunt.Default_Modules.Heaters is
 
       function Recorded_Target (Heater : Heater_Name) return Recorded_Heater_Target is
       begin
-         return (Target => Current_Targets (Heater), Generation => Current_Target_Generations (Heater));
+         return Get_Recorded_Target (Current_Targets, Heater);
       end Recorded_Target;
 
       procedure Validate_Extrusion_Setpoints is
@@ -754,7 +776,7 @@ package body Prunt.Default_Modules.Heaters is
          --  cancellation barrier. Cancelling always pauses first and then resets the step generator, which abandons
          --  the pause cycle without running Handle_Resume, so any pause override stays on the hardware and the targets
          --  saved before it are never restored.
-         Planned_Targets := Current_Targets;
+         Planned_Targets := Get_Current_Targets (Current_Targets);
          Clear_Pause_Targets;
       end Handle_Cancel;
 
@@ -767,13 +789,15 @@ package body Prunt.Default_Modules.Heaters is
          pragma Unreferenced (Planner);
       begin
          Planned_Targets := Heaters_Estimation_State (State).Targets;
-         Current_Targets := Planned_Targets;
+         for H in Heater_Name loop
+            Set_Current_Target (Current_Targets, H, Planned_Targets (H));
+         end loop;
          Pause_Targets_Valid := False;
       end Restore_Estimation_State;
 
       procedure Save_Pause_Targets is
       begin
-         Pause_Targets := Current_Targets;
+         Pause_Targets := Get_Current_Targets (Current_Targets);
          Pause_Targets_Valid := True;
       end Save_Pause_Targets;
 
@@ -806,6 +830,7 @@ package body Prunt.Default_Modules.Heaters is
          return
            Heater_Temperature_Wait'
              (Module_Instance_Ref             => Self_Ref_Strong,
+              Current_Targets                 => Current_Targets,
               Heater                          => Heater,
               Target_Status                   => Target_Status_Setters (Heater),
               Thermistors_Module_Instance_Ref => Thermistors_Module_Instance_Ref,

@@ -92,6 +92,7 @@ with Prunt.Step_Generator_Timing_Test;
 with Prunt.Thermistors.Test;
 with Prunt.Motion_Planner.Trajectory.Test;
 with Prunt.TMC2240_Test_UART;
+with Prunt.Update_Checker_Test;
 with Prunt.UTF_8_Text_IO.Test;
 with Prunt.Wizards.Test;
 with Prunt.Worker_Release_Test_Support;
@@ -648,6 +649,7 @@ begin
    Trendy_Test.Register (Prunt.Step_Generator_Timing_Test.All_Tests);
    Trendy_Test.Register (Prunt.Thermistors.Test.All_Tests);
    Trendy_Test.Register (Prunt.Motion_Planner.Trajectory.Test.All_Tests);
+   Trendy_Test.Register (Prunt.Update_Checker_Test.All_Tests);
    Trendy_Test.Register (Prunt.UTF_8_Text_IO.Test.All_Tests);
 
    if Is_Xcov_Dump then
