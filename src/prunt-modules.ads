@@ -25,6 +25,7 @@ with Prunt.Gcode_Arguments;
 with Prunt.Limited_Shared_Pointers;
 with Prunt.Module_Types; use Prunt.Module_Types;
 with Prunt.Status_Manager;
+with Prunt.Wizards;
 
 generic
    type Motor_Name is (<>);
@@ -170,6 +171,30 @@ package Prunt.Modules is
    --
    --  Config_Data values share the underlying module configuration state, so copies may be kept after this function
    --  returns to be used in g-code commands.
+
+   type Wizard_Provider is synchronized interface;
+   --  For a module instance that offers setup wizards.
+
+   function Wizard_Declarations (This : Wizard_Provider) return Prunt.Wizards.Wizard_Declaration_Vectors.Vector
+   is abstract;
+   --  Return the wizards that this instance offers. The instance's configuration decides them, so the parameter
+   --  options can be limited to the values that make sense for it.
+
+   function Wizard_Availability
+     (This : Wizard_Provider; Wizard : Virtual_String; Parameters : Prunt.Wizards.Wizard_Parameters)
+      return Virtual_String
+   is abstract;
+   --  Return why Wizard cannot run with Parameters now, or an empty string if it can. Called from the web server, so
+   --  it must not wait.
+
+   function Create_Wizard_Run
+     (This       : Wizard_Provider;
+      Self_Ref   : Module_Instance_Shared_Pointers.Ref;
+      Wizard     : Virtual_String;
+      Parameters : Prunt.Wizards.Wizard_Parameters) return Prunt.Wizards.Wizard_Run'Class
+   is abstract;
+   --  Return a run of Wizard with Parameters, which Wizard_Availability has just accepted. Self_Ref refers to This.
+   --  The run is carried out later on the wizard task.
 
    type Motor_Selection is array (Motor_Name) of Boolean;
 

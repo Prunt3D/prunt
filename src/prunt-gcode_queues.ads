@@ -100,17 +100,34 @@ package Prunt.Gcode_Queues is
    --  Immutable origin information captured when a line is removed from the queue.
 
    protected type Queue is
+      procedure Try_Claim (Reason : Virtual_String; Succeeded : out Boolean);
+      --  Reserve the queue for a producer other than the G-code consumer, such as a setup wizard. Succeeded is False
+      --  if the queue is already claimed, a file, command, control request or estimate is queued or running, or the
+      --  consumer has not called Finish_Item for the last item that Get_Next_Line returned. While the queue is
+      --  claimed, Try_Set_File, Try_Set_Command and Try_Set_Estimate fail, Try_Set_Control returns
+      --  Machine_Control.Queue_Claimed, and Claim_Reason returns Reason. A successful claim therefore leaves the
+      --  consumer with nothing to process until Release_Claim.
+
+      procedure Release_Claim;
+      --  End the claim made by Try_Claim. Cancel_All does not end it.
+
+      function Claim_Reason return Virtual_String;
+      --  Return the reason given to Try_Claim while the queue is claimed, or an empty string.
+
       procedure Try_Set_File (File_Name : Virtual_String; Succeeded : out Boolean);
       --  Set the next file to run as soon as possible. Succeeded is set to False if a file is already enqueued or
-      --  running, or if opening the file raises Name_Error, Use_Error, or Device_Error. Other exceptions propagate.
+      --  running, if the queue is claimed, or if opening the file raises Name_Error, Use_Error, or Device_Error. Other
+      --  exceptions propagate.
       --  The file is also opened a second time for Take_Estimate_Reader, in the same protected action, so that both
       --  readers see the same file even if an upload replaces it later. A failure of that second open only means that
       --  there is no estimate reader.
 
       procedure Try_Set_Estimate (File_Name : Virtual_String; Succeeded : out Boolean);
-      --  Queue a print-time estimate of File_Name and open a reader of it. Succeeded is set to False if a file,
-      --  command, control request or estimate is already queued or running, or if opening the file fails as in
-      --  Try_Set_File.
+      --  Queue a print-time estimate of File_Name and open a reader of it. Succeeded is set to False if a file is
+      --  queued or being read, if a command, control request or estimate is queued, if the queue is claimed, or if
+      --  opening the file fails as in Try_Set_File. The queue only holds a command until Get_Next_Line returns it, and
+      --  an estimate until Take_Pending_Estimate takes its reader, so a caller that must also refuse while either is
+      --  running checks that itself.
       --  Get_Next_Line then returns an Estimate_Item before any file or command queued later.
 
       procedure Take_Pending_Estimate (Reader : in out Line_Reader);
@@ -126,14 +143,20 @@ package Prunt.Gcode_Queues is
       --  Wake any task blocked in Get_Next_Line and have its next call return with Stopped = True.
 
       procedure Reset_Stop_Request;
-      --  Clear an unconsumed stop request between controller runs, after the previous consumer has terminated.
+      --  Clear an unconsumed stop request, and an item that the previous consumer did not finish, between controller
+      --  runs, after the previous consumer has terminated.
+
+      procedure Finish_Item;
+      --  Record that the consumer has finished the item that Get_Next_Line last returned, including every retry of its
+      --  line. Try_Claim fails until then, as the consumer may still queue motion for the item.
 
       procedure Cancel_File;
       --  Cancel the currently enqueued or running file, and close any estimate reader that was not taken.
 
       procedure Try_Set_Command (Command : Virtual_String; Command_ID : Gcode_Command_ID; Succeeded : out Boolean);
-      --  Set a command to run as soon as possible. Will only succeed if no file is enqueued or running and no command
-      --  is enqueued. Command_ID is returned in the immutable source snapshot when the command is dequeued.
+      --  Set a command to run as soon as possible. Will only succeed if no file is enqueued or running, no command is
+      --  enqueued and the queue is not claimed. Command_ID is returned in the immutable source snapshot when the
+      --  command is dequeued.
 
       procedure Cancel_Command;
       --  Cancel the currently enqueued command.
@@ -143,10 +166,10 @@ package Prunt.Gcode_Queues is
          Request_ID : Gcode_Command_ID;
          Result     : out Machine_Control.Submission_Result);
       --  Set a machine control request, a Machine_Control.Idle_Request_Kind, to run as soon as possible. Result is
-      --  Control_Busy if a control request or a command is queued, Gcode_Busy if a file is queued or running, and
-      --  Accepted otherwise. Request_ID is returned in the source snapshot when the request is removed. A file set
-      --  after the request but before it is removed comes after it, and the request is then removed with Beside_File
-      --  set.
+      --  Queue_Claimed if the queue is claimed, Control_Busy if a control request or a command is queued, Gcode_Busy
+      --  if a file is queued or running, and Accepted otherwise. Request_ID is returned in the source snapshot when
+      --  the request is removed. A file set after the request but before it is removed comes after it, and the
+      --  request is then removed with Beside_File set.
 
       procedure Cancel_All;
       --  Cancel all queued or running G-code, including a queued control request, and forget the current file. Every
@@ -179,7 +202,8 @@ package Prunt.Gcode_Queues is
       --  next line of the current file, and then a command. A control request therefore comes before a file that was
       --  set after it was accepted.
       --
-      --  Stopped is set to True when Stop_Waiting has been requested and no line should be processed.
+      --  Stopped is set to True when Stop_Waiting has been requested and no line should be processed. Otherwise the
+      --  consumer calls Finish_Item once it has processed the line.
    private
       procedure Close_Current_File;
       --  Close the current file and its estimate reader if Get_Next_Line has not handed it over.
@@ -202,6 +226,10 @@ package Prunt.Gcode_Queues is
       --  queued while its reader is open.
       Stop_Requested     : Boolean := False;
       Cancellation_Count : Cancellation_Generation := 0;
+      Claimed            : Boolean := False;
+      Current_Claim      : Virtual_String := "";
+      Item_In_Flight     : Boolean := False;
+      --  Whether Get_Next_Line has returned an item that the consumer has not finished, see Finish_Item.
    end Queue;
 
 private

@@ -541,6 +541,10 @@ package body Prunt.Web_Server is
             Reply_JSON (Client, 200, "OK", Get_Status_Values_String, Get);
          elsif Status.File = "gcode-schema" then
             Reply_JSON (Client, 200, "OK", Gcode_JSON_String, Get);
+         elsif Status.File = "wizard/list" then
+            Reply_JSON (Client, 200, "OK", Get_Wizard_List, Get);
+         elsif Status.File = "wizard/state" then
+            Reply_JSON (Client, 200, "OK", Get_Wizard_State, Get);
          elsif Status.File = "update-check" then
             declare
                Update_Available : Boolean;
@@ -855,6 +859,8 @@ package body Prunt.Web_Server is
                      Submit_Gcode_File (+File_Path, Succeeded);
                      if Succeeded then
                         Reply_Text (Client, 204, "No Content", "", True);
+                     elsif not Get_Busy_Reason.Is_Empty then
+                        Reply_Text (Client, 409, "Conflict", Conversions.To_UTF_8_String (Get_Busy_Reason), True);
                      else
                         Reply_Text
                           (Client,
@@ -888,6 +894,8 @@ package body Prunt.Web_Server is
                      Submit_Print_Time_Estimate (+File_Path, Succeeded);
                      if Succeeded then
                         Reply_Text (Client, 204, "No Content", "", True);
+                     elsif not Get_Busy_Reason.Is_Empty then
+                        Reply_Text (Client, 409, "Conflict", Conversions.To_UTF_8_String (Get_Busy_Reason), True);
                      else
                         Reply_Text
                           (Client,
@@ -908,6 +916,8 @@ package body Prunt.Web_Server is
                  (+Post_Bodies.To_String (Client.Content.Post_Content.Content), Succeeded, Command_ID);
                if Succeeded then
                   Reply_JSON (Client, 200, "OK", "{""ID"":""" & Trim (Command_ID'Image) & """}", True);
+               elsif not Get_Busy_Reason.Is_Empty then
+                  Reply_Text (Client, 409, "Conflict", Conversions.To_UTF_8_String (Get_Busy_Reason), True);
                else
                   Reply_Text
                     (Client,
@@ -939,6 +949,33 @@ package body Prunt.Web_Server is
                else
                   Reload_Server;
                   Reply_Text (Client, 204, "No Content", "", True);
+               end if;
+            end;
+         elsif Starts_With (Status.File, "wizard/") then
+            declare
+               Action   : constant String := Status.File (Status.File'First + 7 .. Status.File'Last);
+               Code     : Positive;
+               Response : Virtual_String;
+            begin
+               Handle_Wizard_Request
+                 (Action,
+                  Conversions.To_Virtual_String (Post_Bodies.To_String (Client.Content.Post_Content.Content)),
+                  Code,
+                  Response);
+               if Code = 200 then
+                  Reply_JSON (Client, 200, "OK", Conversions.To_UTF_8_String (Response), True);
+               else
+                  Reply_Text
+                    (Client,
+                     Code,
+                     (case Code is
+                        when 400    => "Bad Request",
+                        when 404    => "Not Found",
+                        when 409    => "Conflict",
+                        when 503    => "Service Unavailable",
+                        when others => "Internal Server Error"),
+                     Conversions.To_UTF_8_String (Response),
+                     True);
                end if;
             end;
          elsif Starts_With (Status.File, "control/") then
@@ -1001,6 +1038,10 @@ package body Prunt.Web_Server is
                               "Can not move, home or switch motors until the machine is idle, with nothing queued "
                               & "or running and not paused.",
                               True);
+
+                        when Queue_Claimed =>
+                           Reply_Text
+                             (Client, 409, "Conflict", Conversions.To_UTF_8_String (Get_Busy_Reason), True);
 
                         when Unavailable  =>
                            Reply_Text
@@ -1286,6 +1327,13 @@ package body Prunt.Web_Server is
          & "}}");
       pragma Warnings (On, "cannot call * before body seen");
    end Publish_Gcode_Command_Update;
+
+   procedure Publish_Wizard_Update (State : Virtual_String) is
+   begin
+      pragma Warnings (Off, "cannot call * before body seen");
+      WebSocket_Receivers.Broadcast ("{""Wizard"":" & Conversions.To_UTF_8_String (State) & "}");
+      pragma Warnings (On, "cannot call * before body seen");
+   end Publish_Wizard_Update;
 
    function Server_Start_Time_JSON (Start_Time : Ada.Real_Time.Time) return String is
    begin

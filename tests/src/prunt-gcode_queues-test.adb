@@ -186,6 +186,89 @@ package body Prunt.Gcode_Queues.Test is
       T.Assert (Q.Get_Current_Command = "", "Current command should be cleared");
    end Test_Command_Queue_Success;
 
+   procedure Test_Claim (T : in out Trendy_Test.Operation'Class) is
+      use type Machine_Control.Submission_Result;
+   begin
+      T.Register;
+
+      Succeeded : Boolean;
+      Filename  : constant String := Prunt.Next_Test_Filename;
+      File      : Mockable.Text_IO.File_Type;
+      Feedrate  : constant Machine_Control.Request := (Kind => Machine_Control.Feedrate_Scale_Request, Scale => 1.5);
+      Result    : Machine_Control.Submission_Result;
+      Q         : Queue;
+      Line      : Virtual_String;
+      Source    : Queue_Item_Source;
+      Item_End  : Boolean;
+      Stopped   : Boolean;
+
+      Mockable.Text_IO.Create (File, Mockable.Text_IO.Out_File, Filename);
+      File.Put_Line ("G1");
+      File.Close;
+
+      Q.Try_Claim ("Calibrating", Succeeded);
+      T.Assert (Succeeded, "An idle queue can be claimed");
+      T.Assert (Q.Claim_Reason = "Calibrating", "The claim keeps its reason");
+
+      Q.Try_Claim ("Another", Succeeded);
+      T.Assert (not Succeeded and then Q.Claim_Reason = "Calibrating", "A claimed queue cannot be claimed again");
+
+      Q.Try_Set_File (+Filename, Succeeded);
+      T.Assert (not Succeeded, "A claimed queue rejects files");
+      Q.Try_Set_Command ("G28", 1, Succeeded);
+      T.Assert (not Succeeded, "A claimed queue rejects commands");
+      Q.Try_Set_Estimate (+Filename, Succeeded);
+      T.Assert (not Succeeded, "A claimed queue rejects estimates");
+      Q.Try_Set_Control (Feedrate, 1, Result);
+      T.Assert (Result = Machine_Control.Queue_Claimed, "A claimed queue rejects even live control requests");
+
+      Q.Cancel_All;
+      T.Assert (Q.Claim_Reason = "Calibrating", "Cancelling does not end a claim");
+
+      Q.Release_Claim;
+      T.Assert (Q.Claim_Reason = "", "A released claim has no reason");
+      Q.Try_Set_Command ("G28", 2, Succeeded);
+      T.Assert (Succeeded, "A released queue accepts commands again");
+
+      Q.Try_Claim ("Calibrating", Succeeded);
+      T.Assert (not Succeeded, "A queue with a command waiting cannot be claimed");
+      Q.Cancel_Command;
+
+      Q.Try_Set_File (+Filename, Succeeded);
+      T.Assert (Succeeded, "A released queue accepts files again");
+      Q.Try_Claim ("Calibrating", Succeeded);
+      T.Assert (not Succeeded, "A queue with a file running cannot be claimed");
+      Q.Cancel_File;
+
+      Q.Try_Set_Control (Feedrate, 3, Result);
+      T.Assert (Result = Machine_Control.Accepted, "A released queue accepts control requests again");
+      Q.Try_Claim ("Calibrating", Succeeded);
+      T.Assert (not Succeeded, "A queue with a control request waiting cannot be claimed");
+      Q.Cancel_All;
+
+      --  The consumer may still queue motion for the last item it took, as when retrying its line, even though the
+      --  queue no longer holds that item.
+      Q.Try_Set_Command ("G28", 4, Succeeded);
+      Q.Get_Next_Line (Line, Source, Item_End, Stopped);
+      T.Assert (Q.Get_Current_Command = "" and then not Stopped, "The command has been taken");
+      Q.Try_Claim ("Calibrating", Succeeded);
+      T.Assert (not Succeeded, "A queue whose consumer has not finished its last item cannot be claimed");
+      Q.Cancel_All;
+      Q.Try_Claim ("Calibrating", Succeeded);
+      T.Assert (not Succeeded, "Cancelling does not finish the consumer's item");
+      Q.Finish_Item;
+      Q.Try_Claim ("Calibrating", Succeeded);
+      T.Assert (Succeeded, "A queue can be claimed once its consumer has finished the item");
+      Q.Release_Claim;
+
+      Q.Try_Set_Command ("G28", 5, Succeeded);
+      Q.Get_Next_Line (Line, Source, Item_End, Stopped);
+      Q.Reset_Stop_Request;
+      Q.Try_Claim ("Calibrating", Succeeded);
+      T.Assert (Succeeded, "An item that a stopped consumer left unfinished is forgotten between runs");
+      Q.Release_Claim;
+   end Test_Claim;
+
    procedure Test_Conflicts (T : in out Trendy_Test.Operation'Class) is
    begin
       T.Register;
@@ -773,6 +856,7 @@ package body Prunt.Gcode_Queues.Test is
          Test_Cancel_Command'Unrestricted_Access,
          Test_Cancel_File'Unrestricted_Access,
          Test_Cancel_File_No_File'Unrestricted_Access,
+         Test_Claim'Unrestricted_Access,
          Test_Command_Queue_Success'Unrestricted_Access,
          Test_Conflicts'Unrestricted_Access,
          Test_Control_Item'Unrestricted_Access,

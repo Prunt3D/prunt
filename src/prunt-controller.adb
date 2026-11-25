@@ -26,6 +26,7 @@ with Ada.Task_Identification;
 with Ada.Task_Termination;
 with Prunt.Cleanup_Exceptions;
 with Prunt.Gcode_Arguments;
+with Prunt.JSON;
 with VSS.Strings.Conversions;
 
 package body Prunt.Controller is
@@ -155,6 +156,7 @@ package body Prunt.Controller is
    protected body Idle_Notification_State is
       procedure Reset is
       begin
+         Hold := False;
          Phase := Active;
          Generation := @ + 1;
          Active_Activity_Count := 0;
@@ -224,6 +226,7 @@ package body Prunt.Controller is
       begin
          Notify :=
            Phase = Active
+           and then not Hold
            and then Active_Activity_Count = 0
            and then Completion.Generation = Generation
            and then Completion.Completion_Serial = Latest_Completion_Serial;
@@ -238,6 +241,21 @@ package body Prunt.Controller is
             Phase := Idle;
          end if;
       end Finish_Idle;
+
+      entry Begin_Hold (Notify : out Boolean) when Phase /= Starting_Idle is
+      begin
+         Hold := True;
+         Notify := Phase = Idle;
+         if Notify then
+            Phase := Ending_Idle;
+         end if;
+      end Begin_Hold;
+
+      procedure End_Hold (Last_Command_Index : Command_Index) is
+      begin
+         Hold := False;
+         Publish_Completion_When_Inactive (Last_Command_Index);
+      end End_Hold;
    end Idle_Notification_State;
 
    protected body Handler_Instances is
@@ -1454,6 +1472,541 @@ package body Prunt.Controller is
       end loop;
    end Handle_Cancellation_Handlers;
 
+   procedure Publish_Wizard_State;
+   --  Broadcast the state of the setup wizard run to every web UI tab.
+
+   protected Wizard_State_Publisher is
+      procedure Publish;
+      --  See Publish_Wizard_State. The request tasks and the wizard task all publish, and a tab shows each state as it
+      --  arrives, so the state is taken and queued in one protected action: a state queued later is never older.
+   end Wizard_State_Publisher;
+
+   protected body Wizard_State_Publisher is
+      procedure Publish is
+      begin
+         My_Web_Server.Publish_Wizard_Update (Get_Wizard_State);
+      end Publish;
+   end Wizard_State_Publisher;
+
+   procedure Publish_Wizard_State is
+   begin
+      Wizard_State_Publisher.Publish;
+   end Publish_Wizard_State;
+
+   function Get_Wizard_State return Virtual_String
+   is (Wizards.Snapshot_JSON (Wizard_Run_State.Snapshot));
+
+   type Wizard_Motion_Done_Event is new Extra_Block_Resetting_Data with record
+      Number : Wizards.Motion_Number;
+   end record;
+   --  Ends a setup wizard's motion once the hardware has executed its block and the block-end handlers before it have
+   --  run.
+
+   overriding
+   procedure Process_After_Block (This : Wizard_Motion_Done_Event; Context : Block_End_Context'Class);
+
+   overriding
+   function Describe_Block_End (This : Wizard_Motion_Done_Event with Unreferenced) return Block_End_Description
+   is ((Reason => "Setup wizard", others => <>));
+
+   overriding
+   procedure Process_After_Block (This : Wizard_Motion_Done_Event; Context : Block_End_Context'Class) is
+   begin
+      --  The block has only been queued, and the hardware may still be running it. The wizard may next ask the user
+      --  about where the machine is, or let them move it, so wait until it has stopped, as the end of an interactive
+      --  command does.
+      Context.Wait_For_Idle;
+      Wizard_Run_State.Motion_Done (This.Number);
+   end Process_After_Block;
+
+   type Controller_Wizard_Context is new Wizards.Wizard_Context with null record;
+   --  How a wizard run reaches the web UI and the primary planner.
+
+   overriding
+   function Ask (This : in out Controller_Wizard_Context; Step : Wizards.Wizard_Step) return Wizards.Wizard_Answer;
+
+   overriding
+   procedure Show_Progress (This : in out Controller_Wizard_Context; Step : Wizards.Wizard_Step);
+
+   overriding
+   procedure Set_Plot_Series
+     (This   : in out Controller_Wizard_Context;
+      Plot   : Virtual_String;
+      Series : Positive;
+      Points : Wizards.Plot_Point_Vectors.Vector);
+
+   overriding
+   procedure Run_Motion (This : in out Controller_Wizard_Context; Motion : Wizards.Wizard_Motion'Class);
+
+   overriding
+   procedure Log (This : in out Controller_Wizard_Context; Message : Virtual_String);
+
+   overriding
+   function Ask (This : in out Controller_Wizard_Context; Step : Wizards.Wizard_Step) return Wizards.Wizard_Answer is
+      pragma Unreferenced (This);
+      Answer        : Wizards.Wizard_Answer;
+      Was_Cancelled : Boolean;
+   begin
+      Wizard_Run_State.Show_Step (Step, Wanting_Answer => True);
+      Publish_Wizard_State;
+      Wizard_Run_State.Wait_For_Answer (Answer, Was_Cancelled);
+      if Was_Cancelled then
+         raise Wizards.Wizard_Cancelled;
+      end if;
+      Publish_Wizard_State;
+      return Answer;
+   end Ask;
+
+   overriding
+   procedure Show_Progress (This : in out Controller_Wizard_Context; Step : Wizards.Wizard_Step) is
+      pragma Unreferenced (This);
+   begin
+      Wizard_Run_State.Show_Step (Step, Wanting_Answer => False);
+      Publish_Wizard_State;
+   end Show_Progress;
+
+   overriding
+   procedure Set_Plot_Series
+     (This   : in out Controller_Wizard_Context;
+      Plot   : Virtual_String;
+      Series : Positive;
+      Points : Wizards.Plot_Point_Vectors.Vector)
+   is
+      pragma Unreferenced (This);
+   begin
+      Wizard_Run_State.Set_Plot_Series (Plot, Series, Points);
+   end Set_Plot_Series;
+
+   overriding
+   procedure Run_Motion (This : in out Controller_Wizard_Context; Motion : Wizards.Wizard_Motion'Class) is
+      pragma Unreferenced (This);
+      Planner       : constant Planner_Wrapper :=
+        (Startup_Mode => False,
+         Target       => Primary_Planner_Target,
+         Source       => (Kind => Internal_Source),
+         Live_Scales  => False);
+      Number        : Wizards.Motion_Number;
+      Was_Cancelled : Boolean;
+   begin
+      if Wizard_Run_State.Is_Cancelled then
+         raise Wizards.Wizard_Cancelled;
+      end if;
+
+      --  As the G-code processor does for a line: wait for planner space outside any module lock, then hold off
+      --  cancellation while queuing, so that a cancellation waits for this motion to be queued or discarded.
+      My_Motion_Planner.Wait_For_Input_Space;
+      select
+         Gcode_Cancellation_Barrier.Start_Line;
+      else
+         raise Wizards.Wizard_Cancelled;
+      end select;
+
+      --  A cancellation may have run to completion since the check above, as it does not wait for a wizard that is
+      --  not queuing. Its request stays until the run ends, so a run that it cancelled queues nothing more.
+      if Wizard_Run_State.Is_Cancelled then
+         Gcode_Cancellation_Barrier.Finish_Line;
+         raise Wizards.Wizard_Cancelled;
+      end if;
+
+      Wizard_Run_State.Begin_Motion (Number);
+      begin
+         Motion.Execute (Planner);
+         Planner.Flush (Wizard_Motion_Done_Event'(Number => Number));
+      exception
+         when others =>
+            --  As for a rejected file line, run what was queued rather than leave it for later motion to start.
+            begin
+               Planner.Flush;
+            exception
+               when others =>
+                  null;
+            end;
+            Gcode_Cancellation_Barrier.Finish_Line;
+            raise;
+      end;
+      Gcode_Cancellation_Barrier.Finish_Line;
+
+      --  A cancellation discards the completion event, and ends this wait instead.
+      Wizard_Run_State.Wait_For_Motion (Was_Cancelled);
+      if Was_Cancelled then
+         raise Wizards.Wizard_Cancelled;
+      end if;
+   end Run_Motion;
+
+   overriding
+   procedure Log (This : in out Controller_Wizard_Context; Message : Virtual_String) is
+      pragma Unreferenced (This);
+   begin
+      My_Logger.Log ("Setup wizard: " & Message);
+   end Log;
+
+   procedure Hold_Idle_Notifications;
+   --  Keep the idle notification receivers, such as the M85 inactivity timer, seeing an active controller.
+
+   procedure Hold_Idle_Notifications is
+      Handlers : Module_Instance_Vectors.Vector;
+      Notify   : Boolean;
+   begin
+      Idle_Notification_State.Begin_Hold (Notify);
+      if Notify then
+         Idle_Notification_Instances.Snapshot (Handlers);
+         for Instance of Handlers loop
+            Idle_Notification_Receiver'Class (Instance.Get.Element.all).Idle_End;
+         end loop;
+      end if;
+      Idle_Notification_State.Finish_Idle_End;
+   exception
+      when others =>
+         Idle_Notification_State.Finish_Idle_End;
+         raise;
+   end Hold_Idle_Notifications;
+
+   protected Wizard_Run_Ending is
+      procedure End_Run (Phase : Wizards.Run_Phase; Message : Virtual_String)
+      with Pre => Phase in Wizards.Finished | Wizards.Failed | Wizards.Cancelled;
+      --  End the active setup wizard run as Phase, with Message, and give the G-code queue back. Doing both in one
+      --  protected action keeps a stop of the wizard task from coming between them, which would leave the queue
+      --  claimed for the next controller run, as End_Abandoned_Wizard_Run then sees no run to end.
+   end Wizard_Run_Ending;
+
+   protected body Wizard_Run_Ending is
+      procedure End_Run (Phase : Wizards.Run_Phase; Message : Virtual_String) is
+      begin
+         Wizard_Run_State.End_Run (Phase, Message);
+         My_Gcode_Queue.Release_Claim;
+      end End_Run;
+   end Wizard_Run_Ending;
+
+   procedure Run_Wizards;
+   --  Carry out each setup wizard run that Handle_Wizard_Request starts, for as long as the controller runs.
+
+   procedure Run_Wizards is
+      Run     : Wizards.Wizard_Run_Holders.Holder;
+      Number  : Wizards.Run_Number;
+      Context : Controller_Wizard_Context;
+   begin
+      loop
+         Wizard_Run_State.Next_Run (Run, Number);
+
+         declare
+            Phase   : Wizards.Run_Phase := Wizards.Finished;
+            Message : Virtual_String;
+         begin
+            --  The queue was claimed for this run only once the G-code processor had finished the last item that it
+            --  took, so this task is the only one queuing primary motion until the claim is released.
+            Hold_Idle_Notifications;
+
+            begin
+               Run.Reference.Run (Context);
+               if Wizard_Run_State.Is_Cancelled then
+                  Phase := Wizards.Cancelled;
+               end if;
+            exception
+               when Wizards.Wizard_Cancelled =>
+                  Phase := Wizards.Cancelled;
+               when E : others =>
+                  Phase := Wizards.Failed;
+                  Message := Conversions.To_Virtual_String (Ada.Exceptions.Exception_Message (E));
+                  My_Logger.Log ("Setup wizard failed: " & Message);
+            end;
+
+            --  A cancellation resets the planners after this run stopped queuing, so let it finish before G-code
+            --  can be queued again.
+            Gcode_Cancellation_Barrier.Wait_Until_Not_Cancelling;
+            Run.Clear;
+            Idle_Notification_State.End_Hold (Last_Command_Executed.Get);
+            Wizard_Run_Ending.End_Run (Phase, Message);
+            Publish_Wizard_State;
+         end;
+      end loop;
+   end Run_Wizards;
+
+   procedure End_Abandoned_Wizard_Run;
+   --  End the wizard task's session, as it stops, together with a run that it left or that was started too late for
+   --  it to take, and give the G-code queue back.
+
+   procedure End_Abandoned_Wizard_Run is
+      Ended_Run : Boolean;
+   begin
+      Wizard_Run_State.Close ("Prunt stopped while the wizard was running.", Ended_Run);
+      if Ended_Run then
+         My_Gcode_Queue.Release_Claim;
+         Publish_Wizard_State;
+      end if;
+   end End_Abandoned_Wizard_Run;
+
+   procedure Find_Wizard
+     (ID          : Virtual_String;
+      Provider    : out My_Modules.Module_Instance_Shared_Pointers.Ref;
+      Declaration : out Wizards.Wizard_Declaration;
+      Found       : out Boolean);
+   --  Find the running module that offers wizard ID.
+
+   procedure Find_Wizard
+     (ID          : Virtual_String;
+      Provider    : out My_Modules.Module_Instance_Shared_Pointers.Ref;
+      Declaration : out Wizards.Wizard_Declaration;
+      Found       : out Boolean)
+   is
+      Handlers : Module_Instance_Vectors.Vector;
+   begin
+      Found := False;
+      Provider := My_Modules.Module_Instance_Shared_Pointers.Null_Ref;
+      Wizard_Provider_Instances.Snapshot (Handlers);
+      for Instance of Handlers loop
+         for D of My_Modules.Wizard_Provider'Class (Instance.Get.Element.all).Wizard_Declarations loop
+            if D.ID = ID then
+               Provider := Instance;
+               Declaration := D;
+               Found := True;
+               return;
+            end if;
+         end loop;
+      end loop;
+   end Find_Wizard;
+
+   function Get_Wizard_List return Virtual_String is
+      Handlers : Module_Instance_Vectors.Vector;
+      Result   : JSON.JSON_Array;
+   begin
+      Wizard_Provider_Instances.Snapshot (Handlers);
+      for Instance of Handlers loop
+         declare
+            Provider : My_Modules.Wizard_Provider'Class renames
+              My_Modules.Wizard_Provider'Class (Instance.Get.Element.all);
+         begin
+            for Declaration of Provider.Wizard_Declarations loop
+               JSON.Append
+                 (Result,
+                  Wizards.Declaration_JSON
+                    (Declaration, Provider.Wizard_Availability (Declaration.ID, Wizards.String_Maps.Empty_Map)));
+            end loop;
+         end;
+      end loop;
+      return JSON.Write (JSON.Create (Result));
+   end Get_Wizard_List;
+
+   procedure Handle_Wizard_Request
+     (Action : String; Request : Virtual_String; Status : out Positive; Response : out Virtual_String)
+   is
+      use type JSON.JSON_Value_Type;
+      use type Wizards.Run_Number;
+      use type Wizards.Runner_Session;
+
+      Parsed : constant JSON.Read_Result := JSON.Read (Request);
+
+      function Field (Name : Virtual_String) return Virtual_String
+      is (if JSON.Has_Field (Parsed.Value, Name)
+            and then JSON.Kind (JSON.Get (Parsed.Value, Name)) = JSON.JSON_String_Type
+          then Virtual_String'(JSON.Get (Parsed.Value, Name))
+          else "");
+      --  Return the string field Name of the request, or an empty string.
+
+      function Run_Field return Wizards.Run_Number;
+      --  Return the run that the request names. Raises Constraint_Error if it names none.
+
+      function Run_Field return Wizards.Run_Number
+      is (Wizards.Run_Number'Value (Conversions.To_UTF_8_String (Field ("Run"))));
+
+      procedure Reply (Code : Positive; Text : Virtual_String);
+
+      procedure Reply (Code : Positive; Text : Virtual_String) is
+      begin
+         Status := Code;
+         Response := Text;
+      end Reply;
+
+      procedure Start;
+      procedure Answer;
+      procedure Cancel;
+      procedure Dismiss;
+
+      procedure Start is
+         ID          : constant Virtual_String := Field ("Wizard");
+         Provider    : My_Modules.Module_Instance_Shared_Pointers.Ref;
+         Declaration : Wizards.Wizard_Declaration;
+         Found       : Boolean;
+         Parameters  : Wizards.Wizard_Parameters;
+         Claimed     : Boolean;
+         Accepted    : Boolean;
+         Number      : Wizards.Run_Number;
+         Session     : constant Wizards.Runner_Session := Wizard_Run_State.Current_Session;
+         --  Taken before the provider is found, so that Begin_Run refuses the run if the wizard task, and the modules
+         --  that it serves, stopped since.
+      begin
+         if Shutdown_In_Progress or else Session = 0 then
+            Reply (503, "Setup wizards can only run while Prunt is running.");
+            return;
+         end if;
+
+         Find_Wizard (ID, Provider, Declaration, Found);
+         if not Found then
+            Reply (404, "No running module offers this setup wizard.");
+            return;
+         end if;
+
+         if JSON.Has_Field (Parsed.Value, "Parameters") then
+            declare
+               Given : constant JSON.JSON_Value := JSON.Get (Parsed.Value, "Parameters");
+
+               procedure Add (Name : Virtual_String; Value : JSON.JSON_Value);
+
+               procedure Add (Name : Virtual_String; Value : JSON.JSON_Value) is
+               begin
+                  if JSON.Kind (Value) = JSON.JSON_String_Type then
+                     Parameters.Include (Name, JSON.Get (Value));
+                  end if;
+               end Add;
+            begin
+               if JSON.Kind (Given) = JSON.JSON_Object_Type then
+                  JSON.Map_JSON_Object (Given, Add'Access);
+               end if;
+            end;
+         end if;
+
+         for Parameter of Declaration.Parameters loop
+            if not Parameters.Contains (Parameter.Name)
+              or else not Parameter.Options.Contains (Parameters (Parameter.Name))
+            then
+               Reply (400, "The wizard needs a valid value for " & Parameter.Name & ".");
+               return;
+            end if;
+         end loop;
+
+         declare
+            Wizard  : My_Modules.Wizard_Provider'Class renames
+              My_Modules.Wizard_Provider'Class (Provider.Get.Element.all);
+            Problem : constant Virtual_String := Wizard.Wizard_Availability (ID, Parameters);
+         begin
+            if not Problem.Is_Empty then
+               Reply (409, Problem);
+               return;
+            end if;
+
+            if Gcode_Cancellation_Barrier.Is_Cancellation_Active then
+               Reply (409, "A cancellation is in progress.");
+               return;
+            end if;
+
+            My_Gcode_Queue.Try_Claim (Declaration.Title & " is running.", Claimed);
+            if not Claimed then
+               Reply
+                 (409,
+                  (if My_Gcode_Queue.Claim_Reason.Is_Empty
+                   then "A setup wizard can not start while G-code is queued or running."
+                   else My_Gcode_Queue.Claim_Reason));
+               return;
+            end if;
+
+            begin
+               Wizard_Run_State.Begin_Run
+                 (Session,
+                  ID,
+                  Declaration.Title,
+                  Parameters,
+                  Wizard.Create_Wizard_Run (Provider, ID, Parameters),
+                  Number,
+                  Accepted);
+            exception
+               when others =>
+                  My_Gcode_Queue.Release_Claim;
+                  raise;
+            end;
+
+            if not Accepted then
+               My_Gcode_Queue.Release_Claim;
+               if Wizard_Run_State.Current_Session = Session then
+                  Reply (409, "Another setup wizard is running.");
+               else
+                  Reply (503, "Setup wizards can only run while Prunt is running.");
+               end if;
+               return;
+            end if;
+         end;
+
+         Publish_Wizard_State;
+         Reply
+           (200,
+            "{""Run"":"""
+            & Conversions.To_Virtual_String (Ada.Strings.Fixed.Trim (Number'Image, Ada.Strings.Both))
+            & """}");
+      end Start;
+
+      procedure Answer is
+         Result : Wizards.Answer_Result;
+      begin
+         Wizard_Run_State.Submit_Answer
+           (Run_Field,
+            Wizards.Step_Number'Value (Conversions.To_UTF_8_String (Field ("Sequence"))),
+            Wizards.Parse_Answer
+              (Field ("Action"),
+               (if JSON.Has_Field (Parsed.Value, "Values") then JSON.Get (Parsed.Value, "Values") else JSON.Create)),
+            Result);
+
+         case Result is
+            when Wizards.Answer_Accepted       =>
+               Reply (200, "{}");
+
+            when Wizards.Answer_Stale          =>
+               Reply (409, "This step is no longer shown. The page will show the current one.");
+
+            when Wizards.Answer_Not_Wanted     =>
+               Reply (409, "This step has already been answered.");
+
+            when Wizards.Answer_Unknown_Action =>
+               Reply (400, "This step does not offer that action.");
+         end case;
+      end Answer;
+
+      procedure Cancel is
+         Snapshot  : constant Wizards.Run_Snapshot := Wizard_Run_State.Snapshot;
+         Succeeded : Boolean;
+      begin
+         if Snapshot.Run /= Run_Field or else Snapshot.Phase not in Wizards.Active_Run_Phase then
+            Reply (409, "This setup wizard is not running.");
+            return;
+         end if;
+
+         Cancel_Gcode (Succeeded);
+         if Succeeded then
+            Reply (200, "{}");
+         else
+            Reply (409, "The setup wizard could not be cancelled.");
+         end if;
+      end Cancel;
+
+      procedure Dismiss is
+         Accepted : Boolean;
+      begin
+         Wizard_Run_State.Dismiss (Run_Field, Accepted);
+         if Accepted then
+            Publish_Wizard_State;
+            Reply (200, "{}");
+         else
+            Reply (409, "Only a setup wizard that has ended can be dismissed.");
+         end if;
+      end Dismiss;
+   begin
+      if not Parsed.Success or else JSON.Kind (Parsed.Value) /= JSON.JSON_Object_Type then
+         Reply (400, "The request is not a JSON object.");
+      elsif Action = "start" then
+         Start;
+      elsif Action = "answer" then
+         Answer;
+      elsif Action = "cancel" then
+         Cancel;
+      elsif Action = "dismiss" then
+         Dismiss;
+      else
+         Reply (404, "Unknown setup wizard request.");
+      end if;
+   exception
+      when Constraint_Error =>
+         Reply (400, "The request names no valid run or step.");
+      when E : Wizards.Wizard_Answer_Error =>
+         Reply (400, Conversions.To_Virtual_String (Ada.Exceptions.Exception_Message (E)));
+   end Handle_Wizard_Request;
+
    procedure Run is
       Active_Module_Instances : Module_Instance_Maps.Map := [];
       Motion_Idle_Confirmed   : Boolean := True;
@@ -1704,6 +2257,12 @@ package body Prunt.Controller is
                       Active_Module_Instances
                       when Instance.Get.Element.all in Idle_Notification_Receiver'Class =>
                     Instance]);
+            Wizard_Provider_Instances.Load
+              (Module_Instance_Vectors.Vector'
+                 [for Instance of
+                      Active_Module_Instances
+                      when Instance.Get.Element.all in My_Modules.Wizard_Provider'Class =>
+                    Instance]);
             Live_Control_Instances.Load
               (Module_Instance_Vectors.Vector'
                  [for Instance of
@@ -1757,6 +2316,7 @@ package body Prunt.Controller is
          Config_Save_Preparer_Instances.Clear;
          Cancellation_Handler_Instances.Clear;
          Idle_Notification_Instances.Clear;
+         Wizard_Provider_Instances.Clear;
          Live_Control_Instances.Clear;
          while not Active_Module_Instances.Is_Empty loop
             begin
@@ -1913,7 +2473,7 @@ package body Prunt.Controller is
                Target       => Primary_Planner_Target,
                Source       =>
                  (case Queue_Source.Kind is
-                    when Gcode_Queues.Command_Item =>
+                    when Gcode_Queues.Command_Item                           =>
                       (Kind => Interactive_Source, Command_ID => Queue_Source.Command_ID),
                     when Gcode_Queues.Control_Item =>
                       (Kind => Interactive_Source, Command_ID => Queue_Source.Request_ID),
@@ -2033,6 +2593,9 @@ package body Prunt.Controller is
             begin
                Process_Next_Gcode_Item (Stopped);
                exit when Stopped;
+               --  Only now, when this task has stopped queuing for the item, even between retries of its line, may a
+               --  setup wizard claim the queue and take over the primary planner.
+               My_Gcode_Queue.Finish_Item;
             end;
          end loop;
       end Process_Gcode_Queue;
@@ -2142,6 +2705,32 @@ package body Prunt.Controller is
                task Gcode_Processor;
                task Idle_Notification_Worker;
                task Planner_State_Catch_Up;
+               task Wizard_Runner;
+
+               task body Wizard_Runner is
+               begin
+                  Wizard_Run_State.Open;
+                  select
+                     Catch_Up_Stop.Wait_Until_Stopped;
+                  then abort
+                     Run_Wizards;
+                  end select;
+                  --  As for the G-code processor: a run stopped while queuing motion, such as while waiting for
+                  --  planner space, leaves its line processing, and a cancellation in the next controller run would
+                  --  wait for that line for good.
+                  Gcode_Cancellation_Barrier.Finish_Line;
+                  End_Abandoned_Wizard_Run;
+               exception
+                  when E : others =>
+                     My_Logger.Log
+                       (Conversions.To_Virtual_String
+                          ("Prunt controller fatal error in setup wizard task: "
+                           & Ada.Exceptions.Exception_Information (E)));
+                     Exception_Occurrence_Holder.all.Set_Fatal
+                       (Ada.Task_Termination.Unhandled_Exception, Ada.Task_Identification.Current_Task, E);
+                     --  Take no more runs.
+                     End_Abandoned_Wizard_Run;
+               end Wizard_Runner;
 
                task body Gcode_Processor is
                begin
@@ -2944,6 +3533,17 @@ package body Prunt.Controller is
          Succeeded := False;
          return;
       end select;
+
+      --  A setup wizard waiting for an answer or for its motion ends now. One queuing motion leaves the barrier as the
+      --  G-code processor does below.
+      declare
+         Run_Was_Active : Boolean;
+      begin
+         Wizard_Run_State.Request_Cancel (Run_Was_Active);
+         if Run_Was_Active then
+            Publish_Wizard_State;
+         end if;
+      end;
 
       --  The G-code processor may be waiting for space in the primary planner's queue, or for a homing move to be
       --  planned or executed, and neither happens once the step generator is paused. Its current line is being

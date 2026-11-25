@@ -89,6 +89,7 @@ with Prunt.Thermistors.Test;
 with Prunt.Motion_Planner.Trajectory.Test;
 with Prunt.TMC2240_Test_UART;
 with Prunt.UTF_8_Text_IO.Test;
+with Prunt.Wizards.Test;
 with Prunt.Worker_Release_Test_Support;
 with Trendy_Test.Reports;
 
@@ -551,6 +552,7 @@ begin
    Trendy_Test.Register (Input_Switches_Module_Test.All_Tests);
    Trendy_Test.Register (Homing_Test.All_Tests);
    Trendy_Test.Register (No_Input_Switch_Homing_Test.All_Tests);
+   Trendy_Test.Register (Prunt.Wizards.Test.All_Tests);
    Trendy_Test.Register (Moving_Averages_Float_Test.All_Tests);
    Trendy_Test.Register (Moving_Averages_Long_Float_Test.All_Tests);
    Trendy_Test.Register (Prunt.Bounded_Indefinite_Queues_Test.All_Tests);

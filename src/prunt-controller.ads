@@ -70,6 +70,7 @@ private with Prunt.Smart_Plugs;
 private with Prunt.Step_Generator;
 private with Prunt.Update_Checker;
 private with Prunt.Web_Server;
+private with Prunt.Wizards;
 
 generic
    with package Generic_Types is new Controller_Generic_Types (<>);
@@ -939,6 +940,20 @@ private
 
    Active_Module_Gcode_JSON_String : constant Virtual_String := Build_Gcode_JSON (Active_Modules).Write;
 
+   function Get_Busy_Reason return Virtual_String
+   is (My_Gcode_Queue.Claim_Reason);
+   --  Return why G-code is refused for now, such as a running setup wizard, or an empty string.
+
+   function Get_Wizard_List return Virtual_String;
+   --  Return the setup wizards that the running modules offer, with whether each can run now, as JSON.
+
+   function Get_Wizard_State return Virtual_String;
+   --  Return the state of the active or last setup wizard run as JSON.
+
+   procedure Handle_Wizard_Request
+     (Action : String; Request : Virtual_String; Status : out Positive; Response : out Virtual_String);
+   --  Start, answer, cancel or dismiss a setup wizard run for the web server.
+
    package My_Web_Server is new
      Web_Server
        (Apply_Config_Patch          => Apply_Untrusted_Config_Patch,
@@ -963,6 +978,10 @@ private
         Get_Config_Save_Count       => Get_Config_Save_Count,
         Get_Smart_Plug              => Smart_Plug_Control.Status_JSON,
         Switch_Smart_Plug           => Switch_Smart_Plug,
+        Get_Busy_Reason             => Get_Busy_Reason,
+        Get_Wizard_List             => Get_Wizard_List,
+        Get_Wizard_State            => Get_Wizard_State,
+        Handle_Wizard_Request       => Handle_Wizard_Request,
         Port                        => Web_Server_Port);
 
    function Recursive_Module_Initialization
@@ -1098,7 +1117,15 @@ private
 
       procedure Finish_Idle;
       --  Complete an Idle_Start notification and allow a waiting activity start to emit Idle_End.
+
+      entry Begin_Hold (Notify : out Boolean);
+      --  Keep the controller active, for a setup wizard that may wait a long time for an answer. Notify is True only
+      --  when the controller was idle, in which case the caller must emit Idle_End and then call Finish_Idle_End.
+
+      procedure End_Hold (Last_Command_Index : Command_Index);
+      --  End a hold and publish Last_Command_Index, so that Idle_Start follows once the hardware has executed it.
    private
+      Hold                     : Boolean := False;
       Phase                    : Idle_Notification_Phase := Active;
       Generation               : Idle_Activity_Generation := 0;
       Active_Activity_Count    : Natural := 0;
@@ -1123,9 +1150,15 @@ private
    Idle_Notification_Instances     : Handler_Instances;
    Extrusion_Validator_Instances   : Handler_Instances;
    Motion_Preparer_Instances       : Handler_Instances;
+   Wizard_Provider_Instances       : Handler_Instances;
    Live_Control_Instances          : Handler_Instances;
    --  The Heaters module instance, which Submit_Machine_Control sets heater targets on directly.
    --  We use these wrappers because the instances need to be accessed from multiple threads.
+
+   Wizard_Run_State : Wizards.Run_State;
+   --  The active or last setup wizard run. A run owns the primary planner from Handle_Wizard_Request starting it until
+   --  the wizard task ends it: the G-code queue is claimed for it, so no G-code is processed meanwhile. Its session is
+   --  open while the wizard task of a started controller run can take a run.
 
    protected Gcode_Cancellation_Barrier is
       entry Start_Cancellation;

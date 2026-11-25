@@ -1306,8 +1306,8 @@ package body Prunt.Integration_Test_Harness is
       elsif Kind = "submit_control" then
          --  Parse "body", an object, as a machine control request to control/"action", as the web server does, and
          --  submit it. With "expect_result", one of "accepted", "applied", "rejected", "control_busy", "gcode_busy",
-         --  "machine_busy" and "unavailable", check what the first submission returns. Otherwise submit it again while
-         --  the controller is busy, until it is accepted or applied.
+         --  "machine_busy", "queue_claimed" and "unavailable", check what the first submission returns. Otherwise
+         --  submit it again while the controller is busy, until it is accepted or applied.
          declare
             use type Prunt.Machine_Control.Parse_Outcome;
             use type Prunt.Machine_Control.Submission_Result;
@@ -1357,6 +1357,7 @@ package body Prunt.Integration_Test_Harness is
                        when Prunt.Machine_Control.Control_Busy => "control_busy",
                        when Prunt.Machine_Control.Gcode_Busy   => "gcode_busy",
                        when Prunt.Machine_Control.Machine_Busy => "machine_busy",
+                       when Prunt.Machine_Control.Queue_Claimed => "queue_claimed",
                        when Prunt.Machine_Control.Unavailable  => "unavailable");
                begin
                   Assert

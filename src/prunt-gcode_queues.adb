@@ -102,9 +102,35 @@ package body Prunt.Gcode_Queues is
    end Move;
 
    protected body Queue is
+      procedure Try_Claim (Reason : Virtual_String; Succeeded : out Boolean) is
+      begin
+         Succeeded :=
+           not Claimed
+           and then not Item_In_Flight
+           and then not Is_Open (Current_File)
+           and then Current_Command = ""
+           and then not Control_Pending
+           and then not Is_Open (Pending_Estimate);
+         if Succeeded then
+            Claimed := True;
+            Current_Claim := Reason;
+         end if;
+      end Try_Claim;
+
+      procedure Release_Claim is
+      begin
+         Claimed := False;
+         Current_Claim := "";
+      end Release_Claim;
+
+      function Claim_Reason return Virtual_String is
+      begin
+         return Current_Claim;
+      end Claim_Reason;
+
       procedure Try_Set_File (File_Name : Virtual_String; Succeeded : out Boolean) is
       begin
-         if Is_Open (Current_File) then
+         if Claimed or else Is_Open (Current_File) then
             Succeeded := False;
          else
             begin
@@ -133,7 +159,8 @@ package body Prunt.Gcode_Queues is
       procedure Try_Set_Estimate (File_Name : Virtual_String; Succeeded : out Boolean) is
       begin
          Succeeded := False;
-         if Is_Open (Current_File)
+         if Claimed
+           or else Is_Open (Current_File)
            or else Current_Command /= ""
            or else Control_Pending
            or else Is_Open (Pending_Estimate)
@@ -182,7 +209,13 @@ package body Prunt.Gcode_Queues is
       procedure Reset_Stop_Request is
       begin
          Stop_Requested := False;
+         Item_In_Flight := False;
       end Reset_Stop_Request;
+
+      procedure Finish_Item is
+      begin
+         Item_In_Flight := False;
+      end Finish_Item;
 
       procedure Cancel_File is
       begin
@@ -192,7 +225,7 @@ package body Prunt.Gcode_Queues is
 
       procedure Try_Set_Command (Command : Virtual_String; Command_ID : Gcode_Command_ID; Succeeded : out Boolean) is
       begin
-         if Is_Open (Current_File) or else Current_Command /= "" then
+         if Claimed or else Is_Open (Current_File) or else Current_Command /= "" then
             Succeeded := False;
          else
             Current_Command := Command;
@@ -212,7 +245,9 @@ package body Prunt.Gcode_Queues is
          Request_ID : Gcode_Command_ID;
          Result     : out Machine_Control.Submission_Result) is
       begin
-         if Control_Pending or else Current_Command /= "" then
+         if Claimed then
+            Result := Machine_Control.Queue_Claimed;
+         elsif Control_Pending or else Current_Command /= "" then
             Result := Machine_Control.Control_Busy;
          elsif Is_Open (Current_File) then
             Result := Machine_Control.Gcode_Busy;
@@ -274,10 +309,7 @@ package body Prunt.Gcode_Queues is
             --  It was queued while nothing else was, so whatever is queued now came after it.
             Line := "";
             Source :=
-              (Kind        => Estimate_Item,
-               Generation  => Cancellation_Count,
-               File_Name   => Estimate_Name,
-               Line_Number => 0);
+              (Kind => Estimate_Item, Generation => Cancellation_Count, File_Name => Estimate_Name, Line_Number => 0);
             End_Of_Item := True;
             Stopped := False;
             Estimate_Announced := True;
@@ -329,6 +361,8 @@ package body Prunt.Gcode_Queues is
             Current_Command := "";
             Current_Command_ID := 0;
          end if;
+
+         Item_In_Flight := not Stopped;
       end Get_Next_Line;
    end Queue;
 

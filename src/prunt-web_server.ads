@@ -75,6 +75,15 @@ generic
    with function Get_Config_Save_Count return Config.Save_Counter;
    with function Get_Smart_Plug return Virtual_String;
    with procedure Switch_Smart_Plug (Enabled : Boolean; Accepted : out Boolean);
+   with function Get_Busy_Reason return Virtual_String;
+   --  Return why G-code is refused for now, such as a running setup wizard, or an empty string.
+   with function Get_Wizard_List return Virtual_String;
+   with function Get_Wizard_State return Virtual_String;
+   with
+     procedure Handle_Wizard_Request
+       (Action : String; Request : Virtual_String; Status : out Positive; Response : out Virtual_String);
+   --  Handle POST wizard/Action with body Request. Status is the HTTP status. Response is JSON for status 200 and
+   --  text otherwise.
    Port : GNAT.Sockets.Port_Type;
 package Prunt.Web_Server is
 
@@ -93,6 +102,11 @@ package Prunt.Web_Server is
    procedure Publish_Gcode_Command_Update
      (Command_ID : Gcode_Command_ID; Kind : Gcode_Command_Update_Kind; Message : Virtual_String := "");
    --  Immediately broadcast an interactive command update.
+
+   procedure Publish_Wizard_Update (State : Virtual_String);
+   --  Immediately broadcast the state of the setup wizard run, as Get_Wizard_State returns it. It only queues the
+   --  message, with a protected procedure call, so it can be called from any task and from a protected action, which
+   --  the controller uses to keep successive states in order.
 
 private
 

@@ -112,7 +112,8 @@ package Prunt.Machine_Control is
    --  machine state are made here: names, that numbers are finite, that a feedrate is positive, and that a scale is
    --  in its range. The modules check the rest, such as homing, bounds and temperature limits.
 
-   type Submission_Result is (Accepted, Applied, Rejected, Control_Busy, Gcode_Busy, Machine_Busy, Unavailable);
+   type Submission_Result is
+     (Accepted, Applied, Rejected, Control_Busy, Gcode_Busy, Machine_Busy, Queue_Claimed, Unavailable);
    --  Accepted: the Idle_Request_Kind request is queued, and is reported through its command ID.
    --  Applied: the Live_Request_Kind request has taken effect.
    --  Rejected: the Live_Request_Kind request was refused, for the reason given with it, such as a heater target out
@@ -122,6 +123,7 @@ package Prunt.Machine_Control is
    --  Machine_Busy: the request is an Idle_Request_Kind, and the machine is not otherwise idle: an interactive command
    --  or another request is queued or has not finished, the hardware has not executed everything queued for it, or
    --  the machine is paused.
+   --  Queue_Claimed: something other than G-code, such as a setup wizard, has claimed the G-code queue.
    --  Unavailable: the controller is cancelling, shutting down or not running.
 
 end Prunt.Machine_Control;
