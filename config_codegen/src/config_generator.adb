@@ -36,6 +36,30 @@ package body Config_Generator is
 
    Out_Dir : constant String := "generated_src_modules";
 
+   function Generates_Module (Data : Module_Data) return Boolean
+   is (Data.Instance_Type /= "");
+   --  True when the module leaves its Module type to the generator, which writes it in a Registration child.
+
+   function Instance_Type (Data : Module_Data) return Virtual_String
+   is (if Generates_Module (Data) then Data.Instance_Type else "Module_Instance");
+   --  The module's instance type, which modules that declare their Module type name Module_Instance.
+
+   function Subunit_Parent (Data : Module_Data; Child : Virtual_String) return Virtual_String
+   is (if Generates_Module (Data) then Data.Name & "." & Child else Data.Name);
+   --  The unit whose subunits implement the subprograms that the generated child Child holds when the module leaves
+   --  its Module type to the generator, and the module itself otherwise.
+
+   function Subunit_File (Filename : String; Data : Module_Data; Child : String; Subunit : String) return String
+   is (Ada.Directories.Compose
+         (Containing_Directory => Out_Dir,
+          Name                 =>
+            Ada.Directories.Base_Name (Filename)
+            & (if Generates_Module (Data) then "-" & Child else "")
+            & "-"
+            & Subunit
+            & ".adb"));
+   --  The file of the subunit Subunit of Subunit_Parent (Data, Child).
+
    procedure Write_File (Filename : String; Content : Virtual_String) is
       File : Ada.Text_IO.File_Type;
    begin
@@ -104,11 +128,11 @@ package body Config_Generator is
       Emit ("with VSS.Characters.Latin;");
       Emit ("pragma Warnings (On, ""unit * is not referenced"");");
       Emit ("pragma Warnings (On, ""no entities of * are referenced"");");
-      Emit ("separate (" & Data.Name & ")");
+      Emit ("separate (" & Subunit_Parent (Data, "Registration") & ")");
       Emit ("overriding");
       Emit
         ("procedure Gcode_Dispatch "
-         & "(This : Module_Instance; Self_Ref : My_Modules.Module_Instance_Shared_Pointers.Ref; "
+         & "(This : Module; Self_Ref : My_Modules.Module_Instance_Shared_Pointers.Ref; "
          & "Args : in out Gcode_Arguments.Arguments; "
          & "Planner : Prunt.Module_Types.Planner_Interface'Class; "
          & "Command_Identifier : Prunt.Module_Types.Gcode_Command_Identifier) is");
@@ -490,7 +514,8 @@ package body Config_Generator is
                                  Call_Prefix : Virtual_String := "";
                               begin
                                  if Variant.Has_This then
-                                    Call_Prefix.Append ("This => This");
+                                    Call_Prefix.Append
+                                      ("This => " & Instance_Type (Data) & " (Self_Ref.Get.Element.all)");
                                  end if;
 
                                  if Variant.Has_Self_Ref then
@@ -545,10 +570,7 @@ package body Config_Generator is
       Emit ("pragma Style_Checks (On);");
       Emit (Text => "end Gcode_Dispatch;", Trailing_Line_Feed => False);
 
-      Write_File
-        (Ada.Directories.Compose
-           (Containing_Directory => Out_Dir, Name => Ada.Directories.Base_Name (Filename) & "-gcode_dispatch.adb"),
-         Current_Map_Out);
+      Write_File (Subunit_File (Filename, Data, "registration", "gcode_dispatch"), Current_Map_Out);
    end Generate_Gcode_Dispatch;
 
    procedure Generate_Gcode_Commands_List (Filename : String; Data : Module_Data) is
@@ -577,7 +599,7 @@ package body Config_Generator is
       Emit ("with VSS.Characters.Latin;");
       Emit ("pragma Warnings (On, ""unit * is not referenced"");");
       Emit ("pragma Warnings (On, ""no entities of * are referenced"");");
-      Emit ("separate (" & Data.Name & ")");
+      Emit ("separate (" & Subunit_Parent (Data, "Registration") & ")");
       Emit ("overriding");
       Emit ("function Gcode_Commands (This : Module) return Prunt.Module_Types.Gcode_Command_Vectors.Vector is");
       Emit ("pragma Unsuppress (All_Checks);");
@@ -690,11 +712,413 @@ package body Config_Generator is
       Emit ("pragma Style_Checks (On);");
       Emit (Text => "end Gcode_Commands;", Trailing_Line_Feed => False);
 
-      Write_File
-        (Ada.Directories.Compose
-           (Containing_Directory => Out_Dir, Name => Ada.Directories.Base_Name (Filename) & "-gcode_commands.adb"),
-         Current_Map_Out);
+      Write_File (Subunit_File (Filename, Data, "registration", "gcode_commands"), Current_Map_Out);
    end Generate_Gcode_Commands_List;
+
+   function Status_Kind_Name (Kind : Status_Kind) return Virtual_String
+   is (case Kind is
+         when Real_Status    => "Real",
+         when Integer_Status => "Integer",
+         when Boolean_Status => "Boolean",
+         when String_Status  => "String");
+   --  The prefix of Kind's Status_Manager.Status_Value_Kind literal and status key type.
+
+   function Index_Image return Virtual_String
+   is ("VSS.Strings.Conversions.To_Virtual_String (Index'Image)");
+   --  The expression that names an array status group's value with index Index.
+
+   function With_Index (Description : Virtual_String) return Virtual_String is
+      --  Description, which is ready to paste into a string literal, with every `?` replaced by Index_Image.
+      Text   : constant String := Conversions.To_UTF_8_String (Description);
+      Result : Virtual_String;
+      Start  : Positive := Text'First;
+   begin
+      for I in Text'Range loop
+         if Text (I) = '?' then
+            Result.Append (Conversions.To_Virtual_String (Text (Start .. I - 1)));
+            Result.Append (""" & " & Index_Image & " & """);
+            Start := I + 1;
+         end if;
+      end loop;
+      Result.Append (Conversions.To_Virtual_String (Text (Start .. Text'Last)));
+      return Result;
+   end With_Index;
+
+   function Status_Value_Aggregate (Value : Status_Value_Data; Description : Virtual_String) return Virtual_String
+   is ("(Kind => Prunt.Status_Manager."
+       & Status_Kind_Name (Value.Kind)
+       & "_Kind, Unit => """
+       & Value.Unit
+       & """, Description => """
+       & Description
+       & """, Condition => """")");
+   --  The Status_Manager.Status_Value of Value, with Description ready to paste into a string literal.
+
+   procedure Generate_Status_Keys (Filename : String; Data : Module_Data) is
+      --  Write the generic child Status_Keys, which returns the typed key of every value of the module's Root_Status
+      --  record: a function for each value of a record group, in a package named after the group, and a function of
+      --  the index for each array group. The module's body instantiates it to set its status.
+
+      Spec_Out : Virtual_String;
+
+      procedure Emit (Text : Virtual_String; Location : String := GNAT.Source_Info.Source_Location) is
+      begin
+         if not Spec_Out.Is_Empty then
+            Spec_Out.Append (VSS.Characters.Latin.Line_Feed);
+         end if;
+         Spec_Out.Append (Text & " --  " & Conversions.To_Virtual_String (Location));
+      end Emit;
+
+      Unit      : constant Virtual_String := Data.Name & ".Status_Keys";
+      Any_Array : constant Boolean := (for some Group of Data.Status_Groups => Group.Is_Array);
+   begin
+      Emit ("pragma Style_Checks (Off);");
+      Emit
+        ("--  This file is automatically generated based on the contents of "
+         & Conversions.To_Virtual_String (Filename));
+      Emit ("--  Run config_codegen to regenerate this file.");
+      Emit ("with Prunt.Status_Manager;");
+      if Any_Array then
+         Emit ("with VSS.Strings.Conversions;");
+      end if;
+      Emit ("generic");
+      Emit ("package " & Unit & " is");
+      for Group of Data.Status_Groups loop
+         if Group.Is_Array then
+            Emit
+              ("function "
+               & Group.Ident
+               & " (Index : "
+               & Group.Index_Type
+               & ") return Prunt.Status_Manager."
+               & Status_Kind_Name (Group.Element.Kind)
+               & "_Status_Key is ((Group => """
+               & Group.Name
+               & """, Key => "
+               & Index_Image
+               & "));");
+         else
+            Emit ("package " & Group.Ident & " is");
+            for Value of Group.Values loop
+               Emit
+                 ("function "
+                  & Value.Ident
+                  & " return Prunt.Status_Manager."
+                  & Status_Kind_Name (Value.Kind)
+                  & "_Status_Key is ((Group => """
+                  & Group.Name
+                  & """, Key => """
+                  & Value.Name
+                  & """));");
+            end loop;
+            Emit ("end " & Group.Ident & ";");
+         end if;
+      end loop;
+      Emit ("end " & Unit & ";");
+
+      Write_File
+        (Ada.Directories.Compose (Out_Dir, Ada.Directories.Base_Name (Filename) & "-status_keys.ads"), Spec_Out);
+   end Generate_Status_Keys;
+
+   procedure Generate_Config_Conversions (Filename : String; Data : Module_Data) is
+      --  Write the private child Config_Conversions, which declares the config conversions whose subunits
+      --  Generate_Files writes. The module's own body and its Registration child instantiate it. It is private so that
+      --  its declarations can name the module's private config types.
+
+      Spec_Out, Body_Out : Virtual_String;
+
+      procedure Emit_Spec (Text : Virtual_String; Location : String := GNAT.Source_Info.Source_Location) is
+      begin
+         if not Spec_Out.Is_Empty then
+            Spec_Out.Append (VSS.Characters.Latin.Line_Feed);
+         end if;
+         Spec_Out.Append (Text & " --  " & Conversions.To_Virtual_String (Location));
+      end Emit_Spec;
+
+      procedure Emit_Body (Text : Virtual_String; Location : String := GNAT.Source_Info.Source_Location) is
+      begin
+         if not Body_Out.Is_Empty then
+            Body_Out.Append (VSS.Characters.Latin.Line_Feed);
+         end if;
+         Body_Out.Append (Text & " --  " & Conversions.To_Virtual_String (Location));
+      end Emit_Body;
+
+      procedure Emit_Both (Text : Virtual_String; Location : String := GNAT.Source_Info.Source_Location) is
+      begin
+         Emit_Spec (Text, Location);
+         Emit_Body (Text, Location);
+      end Emit_Both;
+
+      Unit : constant Virtual_String := Data.Name & ".Config_Conversions";
+
+      Declarations : constant array (1 .. 3) of Virtual_String :=
+        ["function Build_Schema return Prunt.Config.Config_Property_Maps.Map",
+         "function Config_Data_To_User_Config (Data : Prunt.Config.Config_Data) return User_Config",
+         "procedure User_Config_To_Config_Data (Data : in out Prunt.Config.Config_Data; Config : User_Config)"];
+   begin
+      Emit_Both ("pragma Style_Checks (Off);");
+      Emit_Both
+        ("--  This file is automatically generated based on the contents of "
+         & Conversions.To_Virtual_String (Filename));
+      Emit_Both ("--  Run config_codegen to regenerate this file.");
+
+      Emit_Spec ("with Prunt.Config;");
+      Emit_Spec ("private generic");
+      Emit_Spec ("package " & Unit & " is");
+      for Declaration of Declarations loop
+         Emit_Spec (Declaration & ";");
+      end loop;
+      Emit_Spec ("end " & Unit & ";");
+
+      Emit_Body ("package body " & Unit & " is");
+      for Declaration of Declarations loop
+         Emit_Body (Declaration & " is separate;");
+      end loop;
+      Emit_Body ("end " & Unit & ";");
+
+      Write_File
+        (Ada.Directories.Compose (Out_Dir, Ada.Directories.Base_Name (Filename) & "-config_conversions.ads"),
+         Spec_Out);
+      Write_File
+        (Ada.Directories.Compose (Out_Dir, Ada.Directories.Base_Name (Filename) & "-config_conversions.adb"),
+         Body_Out);
+   end Generate_Config_Conversions;
+
+   procedure Generate_Registration (Filename : String; Data : Module_Data) is
+      --  Write the generic child Registration, which declares the module's Module type with every primitive that the
+      --  controller calls. The controller instantiates it after the module itself.
+
+      Spec_Out, Body_Out : Virtual_String;
+
+      procedure Emit_Spec (Text : Virtual_String; Location : String := GNAT.Source_Info.Source_Location) is
+      begin
+         if not Spec_Out.Is_Empty then
+            Spec_Out.Append (VSS.Characters.Latin.Line_Feed);
+         end if;
+         Spec_Out.Append (Text & " --  " & Conversions.To_Virtual_String (Location));
+      end Emit_Spec;
+
+      procedure Emit_Body (Text : Virtual_String; Location : String := GNAT.Source_Info.Source_Location) is
+      begin
+         if not Body_Out.Is_Empty then
+            Body_Out.Append (VSS.Characters.Latin.Line_Feed);
+         end if;
+         Body_Out.Append (Text & " --  " & Conversions.To_Virtual_String (Location));
+      end Emit_Body;
+
+      procedure Emit_Both (Text : Virtual_String; Location : String := GNAT.Source_Info.Source_Location) is
+      begin
+         Emit_Spec (Text, Location);
+         Emit_Body (Text, Location);
+      end Emit_Both;
+
+      Unit       : constant Virtual_String := Data.Name & ".Registration";
+      Instance   : constant Virtual_String := Instance_Type (Data);
+      Has_Config : constant Boolean := Data.Root_Type /= "" and then Data.Config.Contains (Data.Root_Type);
+
+      Config_Schema_Spec  : constant Virtual_String :=
+        "function Config_Schema (This : Module) return Prunt.Config.Versioned_Config_Schema'Class";
+      Migrate_Config_Spec : constant Virtual_String :=
+        "procedure Migrate_Config (This : Module; Old_Version : Prunt.Config.Config_Schema_Version; "
+        & "Data : in out Prunt.Config.Config_Data)";
+      Gcode_Commands_Spec : constant Virtual_String :=
+        "function Gcode_Commands (This : Module) return Prunt.Module_Types.Gcode_Command_Vectors.Vector";
+      Status_Schema_Spec  : constant Virtual_String :=
+        "function Status_Schema (This : Module) return Prunt.Status_Manager.Status_Group_Maps.Map";
+      Initialize_Spec     : constant Virtual_String :=
+        "function Initialize (This : Module; Config_Data : Prunt.Config.Config_Data; "
+        & "Report_Config_Error : access procedure (Path : Prunt.Config.Config_Path; Message : Virtual_String); "
+        & "Status_Emitter : Prunt.Status_Manager.Status_Emitter; "
+        & "Get_Other_Instance : access function (Tag : Ada.Tags.Tag) "
+        & "return My_Modules.Module_Instance_Shared_Pointers.Ref) "
+        & "return My_Modules.Module_Instance'Class";
+      Dispatch_Spec       : constant Virtual_String :=
+        "procedure Gcode_Dispatch (This : Module; Self_Ref : My_Modules.Module_Instance_Shared_Pointers.Ref; "
+        & "Args : in out Prunt.Gcode_Arguments.Arguments; "
+        & "Planner : Prunt.Module_Types.Planner_Interface'Class; "
+        & "Command_Identifier : Prunt.Module_Types.Gcode_Command_Identifier)";
+
+      function Constructor_Takes (Name : Virtual_String) return Boolean
+      is (Data.Constructor_Parameters.Contains (Name));
+   begin
+      if Constructor_Takes ("Parsed_Config") and then not Has_Config then
+         raise Constraint_Error
+           with
+             Conversions.To_UTF_8_String (Data.Name)
+             & ": a Module_Constructor takes Parsed_Config but the module has no Root_User_Config.";
+      end if;
+
+      Emit_Both ("pragma Style_Checks (Off);");
+      Emit_Both
+        ("--  This file is automatically generated based on the contents of "
+         & Conversions.To_Virtual_String (Filename));
+      Emit_Both ("--  Run config_codegen to regenerate this file.");
+
+      Emit_Spec ("with Ada.Tags;");
+      Emit_Spec ("with Prunt.Config;");
+      if not Data.Gcode_Commands.Is_Empty then
+         Emit_Spec ("with Prunt.Gcode_Arguments;");
+         Emit_Spec ("with Prunt.Module_Types;");
+      end if;
+      Emit_Spec ("with Prunt.Status_Manager;");
+      if Has_Config then
+         Emit_Spec ("private with " & Data.Name & ".Config_Conversions;");
+      end if;
+      Emit_Spec ("generic");
+      Emit_Spec ("package " & Unit & " is");
+      Emit_Spec ("type Module is new My_Modules.Module with null record;");
+      Emit_Spec ("overriding function Instance_Tag (This : Module) return Ada.Tags.Tag;");
+      if Has_Config then
+         Emit_Spec ("overriding " & Config_Schema_Spec & ";");
+      end if;
+      if Data.Migrate_Config /= "" then
+         Emit_Spec ("overriding " & Migrate_Config_Spec & ";");
+      end if;
+      if not Data.Gcode_Commands.Is_Empty then
+         Emit_Spec ("overriding " & Gcode_Commands_Spec & ";");
+      end if;
+      if not Data.Status_Groups.Is_Empty then
+         Emit_Spec ("overriding " & Status_Schema_Spec & ";");
+      end if;
+      Emit_Spec ("overriding " & Initialize_Spec & ";");
+      if not Data.Gcode_Commands.Is_Empty then
+         Emit_Spec ("overriding " & Dispatch_Spec & ";");
+      end if;
+      if Has_Config then
+         --  In the private part, so that the module's tests, which are children of Registration, can use the same
+         --  instance. Instantiating it in a test's body, which is a deeper instance, makes GNAT 16.2 fail with
+         --  assertion bug boxes on the generated aggregates and image attributes.
+         Emit_Spec ("private");
+         Emit_Spec ("package My_Config_Conversions is new Config_Conversions;");
+      end if;
+      Emit_Spec ("end " & Unit & ";");
+
+      if (for some Group of Data.Status_Groups => Group.Is_Array) then
+         Emit_Body ("with VSS.Strings.Conversions;");
+      end if;
+      Emit_Body ("package body " & Unit & " is");
+      Emit_Body ("pragma Extensions_Allowed (On);");
+      Emit_Body ("overriding function Instance_Tag (This : Module) return Ada.Tags.Tag is (" & Instance & "'Tag);");
+      if Has_Config then
+         Emit_Body
+           ("overriding "
+            & Config_Schema_Spec
+            & " is (Prunt.Config.Versioned_Config_Schema'(Version =>"
+            & Conversions.To_Virtual_String (Positive'Image (Data.Schema_Version))
+            & ", Module_Instance_Tag => "
+            & Instance
+            & "'Tag, Top_Level_Items => My_Config_Conversions.Build_Schema));");
+      end if;
+      if Data.Migrate_Config /= "" then
+         Emit_Body ("overriding " & Migrate_Config_Spec & " is");
+         Emit_Body ("pragma Unreferenced (This);");
+         Emit_Body ("begin");
+         Emit_Body (Data.Name & "." & Data.Migrate_Config & " (Old_Version, Data);");
+         Emit_Body ("end Migrate_Config;");
+      end if;
+      if not Data.Gcode_Commands.Is_Empty then
+         Emit_Body ("overriding " & Gcode_Commands_Spec & " is separate;");
+      end if;
+      if not Data.Status_Groups.Is_Empty then
+         Emit_Body ("overriding " & Status_Schema_Spec & " is");
+         Emit_Body ("pragma Unreferenced (This);");
+         Emit_Body ("Result : Prunt.Status_Manager.Status_Group_Maps.Map;");
+         Emit_Body ("begin");
+         for Group of Data.Status_Groups loop
+            if Group.Is_Array then
+               Emit_Body ("declare");
+               Emit_Body ("Values : Prunt.Status_Manager.Status_Value_Maps.Map;");
+               Emit_Body ("begin");
+               Emit_Body ("for Index in " & Group.Index_Type & " loop");
+               if not Group.Present_When.Is_Empty then
+                  Emit_Body ("if " & Group.Present_When & " then");
+               end if;
+               Emit_Body
+                 ("Values.Insert ("
+                  & Index_Image
+                  & ", "
+                  & Status_Value_Aggregate (Group.Element, With_Index (Group.Element.Description))
+                  & ");");
+               if not Group.Present_When.Is_Empty then
+                  Emit_Body ("end if;");
+               end if;
+               Emit_Body ("end loop;");
+               --  A group with no values would show as an empty heading.
+               Emit_Body ("if not Values.Is_Empty then");
+               Emit_Body ("Result.Insert (""" & Group.Name & """, Values);");
+               Emit_Body ("end if;");
+               Emit_Body ("end;");
+            else
+               declare
+                  Values : Virtual_String;
+               begin
+                  for Value of Group.Values loop
+                     if not Values.Is_Empty then
+                        Values.Append (", ");
+                     end if;
+                     Values.Append ("""" & Value.Name & """ => " & Status_Value_Aggregate (Value, Value.Description));
+                  end loop;
+                  Emit_Body ("Result.Insert (""" & Group.Name & """, [" & Values & "]);");
+               end;
+            end if;
+         end loop;
+         Emit_Body ("return Result;");
+         Emit_Body ("end Status_Schema;");
+      end if;
+
+      Emit_Body ("overriding " & Initialize_Spec & " is");
+      declare
+         Unreferenced : Virtual_String := "This";
+         Arguments    : Virtual_String;
+
+         procedure Use_Parameter (Name : Virtual_String; Argument : Virtual_String) is
+         begin
+            if Constructor_Takes (Name) then
+               if not Arguments.Is_Empty then
+                  Arguments.Append (", ");
+               end if;
+               Arguments.Append (Name & " => " & Argument);
+            end if;
+         end Use_Parameter;
+      begin
+         Use_Parameter ("Parsed_Config", "My_Config_Conversions.Config_Data_To_User_Config (Config_Data)");
+         Use_Parameter ("Config_Data", "Config_Data");
+         Use_Parameter ("Report_Config_Error", "Report_Config_Error");
+         Use_Parameter ("Status_Emitter", "Status_Emitter");
+         Use_Parameter ("Get_Other_Instance", "Get_Other_Instance");
+
+         if not (Constructor_Takes ("Parsed_Config") or else Constructor_Takes ("Config_Data")) then
+            Unreferenced.Append (", Config_Data");
+         end if;
+         for Name of String_Vectors.Vector'["Report_Config_Error", "Status_Emitter", "Get_Other_Instance"] loop
+            if not Constructor_Takes (Name) then
+               Unreferenced.Append (", " & Name);
+            end if;
+         end loop;
+
+         Emit_Body ("pragma Unreferenced (" & Unreferenced & ");");
+         Emit_Body ("begin");
+         if Data.Constructor = "" then
+            Emit_Body ("return Result : " & Instance & ";");
+         elsif Arguments.Is_Empty then
+            Emit_Body ("return " & Data.Name & "." & Data.Constructor & ";");
+         else
+            Emit_Body ("return " & Data.Name & "." & Data.Constructor & " (" & Arguments & ");");
+         end if;
+         Emit_Body ("end Initialize;");
+      end;
+
+      if not Data.Gcode_Commands.Is_Empty then
+         Emit_Body ("overriding " & Dispatch_Spec & " is separate;");
+      end if;
+      Emit_Body ("pragma Style_Checks (On);");
+      Emit_Body ("end " & Unit & ";");
+
+      Write_File
+        (Ada.Directories.Compose (Out_Dir, Ada.Directories.Base_Name (Filename) & "-registration.ads"), Spec_Out);
+      Write_File
+        (Ada.Directories.Compose (Out_Dir, Ada.Directories.Base_Name (Filename) & "-registration.adb"), Body_Out);
+   end Generate_Registration;
 
    procedure Generate_Files (Filename : String; Data : Module_Data; Global_Config : Config_Maps.Map) is
       Config_Map_Out, Reader_Out, Setter_Out : Virtual_String := "";
@@ -1961,6 +2385,30 @@ package body Config_Generator is
          Ada.Directories.Create_Directory (Out_Dir);
       end if;
 
+      --  A module that has just left its Module type to the generator still has the subunits written for it before,
+      --  whose stubs it no longer declares.
+      if Generates_Module (Data) then
+         for Subunit of
+           String_Vectors.Vector'
+             ["gcode_dispatch",
+              "gcode_commands",
+              "build_schema",
+              "config_data_to_user_config",
+              "user_config_to_config_data"]
+         loop
+            declare
+               Old_File : constant String :=
+                 Ada.Directories.Compose
+                   (Out_Dir,
+                    Ada.Directories.Base_Name (Filename) & "-" & Conversions.To_UTF_8_String (Subunit) & ".adb");
+            begin
+               if Ada.Directories.Exists (Old_File) then
+                  Ada.Directories.Delete_File (Old_File);
+               end if;
+            end;
+         end loop;
+      end if;
+
       if Data.Root_Type /= "" and then Data.Config.Contains (Data.Root_Type) then
          Emit_Config_Map ("pragma Style_Checks (Off);");
          Emit_Config_Map
@@ -1973,7 +2421,7 @@ package body Config_Generator is
          Emit_Config_Map ("with Prunt.Config;");
          Emit_Config_Map ("pragma Warnings (On, ""unit * is not referenced"");");
          Emit_Config_Map ("pragma Warnings (On, ""no entities of * are referenced"");");
-         Emit_Config_Map ("separate (" & Data.Name & ")");
+         Emit_Config_Map ("separate (" & Subunit_Parent (Data, "Config_Conversions") & ")");
          Emit_Config_Map ("function Build_Schema return Prunt.Config.Config_Property_Maps.Map is");
          Emit_Config_Map ("pragma Unsuppress (All_Checks);");
          Emit_Config_Map ("pragma Warnings (Off, ""use clause for private type * has no effect"");");
@@ -1996,7 +2444,7 @@ package body Config_Generator is
          Emit_Reader ("with VSS.Characters.Latin;");
          Emit_Reader ("pragma Warnings (On, ""unit * is not referenced"");");
          Emit_Reader ("pragma Warnings (On, ""no entities of * are referenced"");");
-         Emit_Reader ("separate (" & Data.Name & ")");
+         Emit_Reader ("separate (" & Subunit_Parent (Data, "Config_Conversions") & ")");
          Emit_Reader ("function Config_Data_To_User_Config (Data : Prunt.Config.Config_Data) return User_Config is");
          Emit_Reader ("pragma Unsuppress (All_Checks);");
          Emit_Reader ("begin");
@@ -2014,7 +2462,7 @@ package body Config_Generator is
          Emit_Setter ("with VSS.Characters.Latin;");
          Emit_Setter ("pragma Warnings (On, ""unit * is not referenced"");");
          Emit_Setter ("pragma Warnings (On, ""no entities of * are referenced"");");
-         Emit_Setter ("separate (" & Data.Name & ")");
+         Emit_Setter ("separate (" & Subunit_Parent (Data, "Config_Conversions") & ")");
          Emit_Setter
            ("procedure User_Config_To_Config_Data (Data : in out Prunt.Config.Config_Data; Config : User_Config) is");
          Emit_Setter ("pragma Unsuppress (All_Checks);");
@@ -2046,20 +2494,13 @@ package body Config_Generator is
          Emit_Config_Map ("pragma Style_Checks (On);");
          Emit_Config_Map (Text => "end Build_Schema;", Trailing_Line_Feed => False);
 
-         Write_File
-           (Ada.Directories.Compose
-              (Containing_Directory => Out_Dir, Name => Ada.Directories.Base_Name (Filename) & "-build_schema.adb"),
-            Config_Map_Out);
-         Write_File
-           (Ada.Directories.Compose
-              (Containing_Directory => Out_Dir,
-               Name                 => Ada.Directories.Base_Name (Filename) & "-config_data_to_user_config.adb"),
-            Reader_Out);
-         Write_File
-           (Ada.Directories.Compose
-              (Containing_Directory => Out_Dir,
-               Name                 => Ada.Directories.Base_Name (Filename) & "-user_config_to_config_data.adb"),
-            Setter_Out);
+         Write_File (Subunit_File (Filename, Data, "config_conversions", "build_schema"), Config_Map_Out);
+         Write_File (Subunit_File (Filename, Data, "config_conversions", "config_data_to_user_config"), Reader_Out);
+         Write_File (Subunit_File (Filename, Data, "config_conversions", "user_config_to_config_data"), Setter_Out);
+
+         if Generates_Module (Data) then
+            Generate_Config_Conversions (Filename, Data);
+         end if;
 
          Generate_Config_Paths;
       end if;
@@ -2067,6 +2508,14 @@ package body Config_Generator is
       if not Data.Gcode_Commands.Is_Empty then
          Generate_Gcode_Dispatch (Filename, Data);
          Generate_Gcode_Commands_List (Filename, Data);
+      end if;
+
+      if Generates_Module (Data) then
+         Generate_Registration (Filename, Data);
+
+         if not Data.Status_Groups.Is_Empty then
+            Generate_Status_Keys (Filename, Data);
+         end if;
       end if;
    end Generate_Files;
 

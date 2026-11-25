@@ -1289,7 +1289,8 @@ package body Estimates is
                      if Module_Name.Is_Empty then
                         raise Gcode_Bad_Inputs_Error with "No active module can handle the requested G-code command.";
                      end if;
-                     My_Modules.Module_Instance'Class (Instances (Module_Name).Get.Element.all).Gcode_Dispatch
+                     --  Element, not a reference: see Dispatch_Gcode_Command.
+                     Module_Maps.Element (Active_Modules, Module_Name).Gcode_Dispatch
                        (Self_Ref           => Instances (Module_Name),
                         Args               => Args,
                         Planner            => Planner,

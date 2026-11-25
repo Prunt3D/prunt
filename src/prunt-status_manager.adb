@@ -52,6 +52,32 @@ package body Prunt.Status_Manager is
       This.Internal.Get.Set_Value (This.Module, Group, Key, Value);
    end Set_Value;
 
+   procedure Set_Value (This : Status_Emitter; Key : Real_Status_Key; Value : Dimensionless) is
+   begin
+      This.Set_Value (Key.Group, Key.Key, Value);
+   end Set_Value;
+
+   procedure Set_Value (This : Status_Emitter; Key : Integer_Status_Key; Value : Long_Long_Integer) is
+   begin
+      This.Set_Value (Key.Group, Key.Key, Value);
+   end Set_Value;
+
+   procedure Set_Value (This : Status_Emitter; Key : Boolean_Status_Key; Value : Boolean) is
+   begin
+      This.Set_Value (Key.Group, Key.Key, Value);
+   end Set_Value;
+
+   procedure Set_Value (This : Status_Emitter; Key : String_Status_Key; Value : Virtual_String) is
+   begin
+      This.Set_Value (Key.Group, Key.Key, Value);
+   end Set_Value;
+
+   function Get_Lock_Free_Setter (This : Status_Emitter; Key : Real_Status_Key) return Lock_Free_Dimensionless_Setter
+   is (Get_Lock_Free_Setter (This, Key.Group, Key.Key));
+
+   function Get_Lock_Free_Setter (This : Status_Emitter; Key : Boolean_Status_Key) return Lock_Free_Boolean_Setter
+   is (Get_Lock_Free_Setter (This, Key.Group, Key.Key));
+
    function Get_Lock_Free_Setter
      (This : Status_Emitter; Group : Virtual_String; Key : Virtual_String) return Lock_Free_Dimensionless_Setter
    is

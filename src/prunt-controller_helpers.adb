@@ -19,7 +19,6 @@
 
 with Ada.Strings;
 with Ada.Strings.Fixed;
-with Prunt.Config;
 with VSS.Strings.Conversions;
 
 package body Prunt.Controller_Helpers is
@@ -237,6 +236,12 @@ package body Prunt.Controller_Helpers is
 
       return Module_Maps."&" (Default_Modules, Extra_Modules);
    end Add_Extra_Modules;
+
+   procedure Migrate_Module_Config
+     (Module_Name : Virtual_String; Old_Version : Config.Config_Schema_Version; Data : in out Config.Config_Data) is
+   begin
+      Module_Maps.Element (Modules, Module_Name).Migrate_Config (Old_Version, Data);
+   end Migrate_Module_Config;
 
    function Initialize_Modules
      (Modules : Module_Maps.Map; Log_Dependency_Tree : Boolean) return Module_Instance_Maps.Map

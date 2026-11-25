@@ -286,7 +286,7 @@ package Prunt.Config is
    --
    --  A copy or different instance of a Config_Data for the same module shares all values updated using Set with
    --  the original, including those set after the copy is made. Config_Data is just a wrapper around a reference to
-   --  the Config_File except for those that come from Migrate, which should never be copied.
+   --  the Config_File except for the one passed to a Create migration, which should never be copied.
 
    function Get (Data : Config_Data; Path : Config_Data_Paths.Vector) return Boolean;
    --  Retrieve the Boolean configuration value at Path.
@@ -363,7 +363,7 @@ package Prunt.Config is
 
    function Is_Overridden (Data : Config_Data; Path : Config_Data_Paths.Vector) return Boolean;
    --  Returns True when Set rejects Path because it overlaps a field which an override hides: Path is inside such a
-   --  field or contains one. Always False for the Config_Data passed to Migrate.
+   --  field or contains one. Always False for the Config_Data passed to a Create migration.
 
    function Restrict_Writes (Data : Config_Data; Scopes : Config_Data_Path_Vectors.Vector) return Config_Data;
    --  Returns a Config_Data for the same module whose Set discards every value outside Scopes, so that a module can
@@ -384,15 +384,6 @@ package Prunt.Config is
       Top_Level_Items     : Config_Property_Maps.Map;
    end record;
 
-   procedure Migrate (This : Versioned_Config_Schema; Old_Version : Config_Schema_Version; Data : in out Config_Data)
-   is null;
-   --  When this procedure is called any new fields in the current schema version will be available in Data as well
-   --  as the old fields. Any fields not present in the new schema will be removed after this procedure returns.
-   --
-   --  Data must not be copied.
-   --
-   --  Copying Data, including assignment, raises Program_Error.
-
    package Config_Schema_Maps is new
      Ada.Containers.Indefinite_Ordered_Maps (Virtual_String, Versioned_Config_Schema'Class);
 
@@ -401,8 +392,12 @@ package Prunt.Config is
    --  cause a lifetime error at finalization.
 
    function Create
-     (File_Name : String; Schemas : Config_Schema_Maps.Map; Overrides : Config_Override_Vectors.Vector := [])
-      return Config_File;
+     (File_Name : String;
+      Schemas   : Config_Schema_Maps.Map;
+      Overrides : Config_Override_Vectors.Vector := [];
+      Migrate   :
+        access procedure (Module : Virtual_String; Old_Version : Config_Schema_Version; Data : in out Config_Data) :=
+          null) return Config_File;
    --  Initializes exclusive access to a configuration file. A second writer raises Use_Error. Path aliases are
    --  normalized before acquiring a process-wide and cross-process lease. Hard-linked configuration files are
    --  rejected. Do not remove the persistent .lock file.
@@ -411,7 +406,12 @@ package Prunt.Config is
    --  - For each module in Schemas:
    --    - If present in file:
    --      - Checks "Version".
-   --      - If File.Version < Schema.Version, Migrate is called.
+   --      - If File.Version < Schema.Version, Migrate is called for the module, unless it is null, in which case
+   --        the fields are only added and removed as described next. When Migrate is called, any new fields in the
+   --        current schema version are available in Data as well as the old fields, and any fields not present in
+   --        the new schema are removed after it returns. Data must not be copied: copying it, including
+   --        assignment, raises Program_Error. Migrate is a callback rather than a primitive of the schema so that a
+   --        schema type need not be declared at library level, as Schemas holds schemas at library level.
    --      - If File.Version > Schema.Version, raises Constraint_Error.
    --      - If Versions match, structure is validated against Schema.
    --    - If missing in file, it is initialized with defaults.

@@ -38,28 +38,51 @@ private with Ada.Containers.Vectors;
 private with Prunt.Controller_Helpers;
 private with Prunt.Default_Modules;
 private with Prunt.Default_Modules.Basic_Config;
+private with Prunt.Default_Modules.Basic_Config.Registration;
 private with Prunt.Default_Modules.Basic_Motor_Drivers;
+private with Prunt.Default_Modules.Basic_Motor_Drivers.Registration;
 private with Prunt.Default_Modules.Blocking_Tracker;
+private with Prunt.Default_Modules.Blocking_Tracker.Registration;
 private with Prunt.Default_Modules.Config_Saving;
+private with Prunt.Default_Modules.Config_Saving.Registration;
 private with Prunt.Default_Modules.Dwell;
+private with Prunt.Default_Modules.Dwell.Registration;
 private with Prunt.Default_Modules.Fans;
+private with Prunt.Default_Modules.Fans.Registration;
 private with Prunt.Default_Modules.Heaters;
+private with Prunt.Default_Modules.Heaters.Registration;
 private with Prunt.Default_Modules.Homing;
+private with Prunt.Default_Modules.Homing.Registration;
 private with Prunt.Default_Modules.Idle_Emitter;
+private with Prunt.Default_Modules.Idle_Emitter.Registration;
 private with Prunt.Default_Modules.Input_Shapers;
+private with Prunt.Default_Modules.Input_Shapers.Registration;
 private with Prunt.Default_Modules.Input_Switches;
+private with Prunt.Default_Modules.Input_Switches.Registration;
 private with Prunt.Default_Modules.Internal_Status_Reporter;
+private with Prunt.Default_Modules.Internal_Status_Reporter.Registration;
 private with Prunt.Default_Modules.Kinematics;
+private with Prunt.Default_Modules.Kinematics.Registration;
 private with Prunt.Default_Modules.Machine_Idle_Timeout;
+private with Prunt.Default_Modules.Machine_Idle_Timeout.Registration;
 private with Prunt.Default_Modules.Machine_Name;
+private with Prunt.Default_Modules.Machine_Name.Registration;
 private with Prunt.Default_Modules.Motion;
+private with Prunt.Default_Modules.Motion.Registration;
 private with Prunt.Default_Modules.Motor_Drivers;
+private with Prunt.Default_Modules.Motor_Drivers.Registration;
 private with Prunt.Default_Modules.Power_Control;
+private with Prunt.Default_Modules.Power_Control.Registration;
 private with Prunt.Default_Modules.Smart_Plugs;
+private with Prunt.Default_Modules.Smart_Plugs.Registration;
 private with Prunt.Default_Modules.StallGuard_Calibration;
+private with Prunt.Default_Modules.StallGuard_Calibration.Registration;
 private with Prunt.Default_Modules.TMC2240_Drivers;
+private with Prunt.Default_Modules.TMC2240_Drivers.Registration;
 private with Prunt.Default_Modules.Tachometers;
+private with Prunt.Default_Modules.Tachometers.Registration;
 private with Prunt.Default_Modules.Thermistors;
+private with Prunt.Default_Modules.Thermistors.Registration;
 private with Prunt.Executed_Position_Rings;
 private with Prunt.Kinematic_Transforms;
 private with Prunt.Live_Scale_Slews;
@@ -479,9 +502,11 @@ private
            Report_Recoverable_Error => Report_Recoverable_Module_Error);
       package Kinematics is new
         My_Default_Modules.Kinematics
-          (Transforms           => Transforms,
-           Config_Saving_Module => Config_Saving,
-           Motor_Drivers_Module => Motor_Drivers);
+          (Transforms                 => Transforms,
+           Config_Saving_Module       => Config_Saving,
+           Motor_Drivers_Module       => Motor_Drivers,
+           Basic_Motor_Drivers_Module => Basic_Motor_Drivers,
+           TMC2240_Drivers_Module     => TMC2240_Drivers);
       package Homing is new
         My_Default_Modules.Homing
           (Config_Saving_Module   => Config_Saving,
@@ -510,6 +535,33 @@ private
       package Smart_Plugs is new
         My_Default_Modules.Smart_Plugs (Request_Smart_Plug_Shutdown => Request_Smart_Plug_Shutdown);
    end My_Default_Modules_Children;
+
+   package Registrations is
+      package Basic_Config is new My_Default_Modules_Children.Basic_Config.Registration;
+      package Basic_Motor_Drivers is new My_Default_Modules_Children.Basic_Motor_Drivers.Registration;
+      package Blocking_Tracker is new My_Default_Modules_Children.Blocking_Tracker.Registration;
+      package Config_Saving is new My_Default_Modules_Children.Config_Saving.Registration;
+      package Dwell is new My_Default_Modules_Children.Dwell.Registration;
+      package Fans is new My_Default_Modules_Children.Fans.Registration;
+      package Heaters is new My_Default_Modules_Children.Heaters.Registration;
+      package Homing is new My_Default_Modules_Children.Homing.Registration;
+      package Idle_Emitter is new My_Default_Modules_Children.Idle_Emitter.Registration;
+      package Input_Shapers is new My_Default_Modules_Children.Input_Shapers.Registration;
+      package Input_Switches is new My_Default_Modules_Children.Input_Switches.Registration;
+      package Internal_Status_Reporter is new My_Default_Modules_Children.Internal_Status_Reporter.Registration;
+      package Kinematics is new My_Default_Modules_Children.Kinematics.Registration;
+      package Machine_Idle_Timeout is new My_Default_Modules_Children.Machine_Idle_Timeout.Registration;
+      package Machine_Name is new My_Default_Modules_Children.Machine_Name.Registration;
+      package Motion is new My_Default_Modules_Children.Motion.Registration;
+      package Motor_Drivers is new My_Default_Modules_Children.Motor_Drivers.Registration;
+      package Power_Control is new My_Default_Modules_Children.Power_Control.Registration;
+      package Smart_Plugs is new My_Default_Modules_Children.Smart_Plugs.Registration;
+      package StallGuard_Calibration is new My_Default_Modules_Children.StallGuard_Calibration.Registration;
+      package TMC2240_Drivers is new My_Default_Modules_Children.TMC2240_Drivers.Registration;
+      package Tachometers is new My_Default_Modules_Children.Tachometers.Registration;
+      package Thermistors is new My_Default_Modules_Children.Thermistors.Registration;
+   end Registrations;
+   --  The generated Module type of every default module, which Get_Default_Modules lists.
 
    procedure Setup_Planner_Runners
      (Params              : Motion_Planner.Kinematic_Parameters;
@@ -578,79 +630,65 @@ private
    is (if Condition then [Name => Item] else []);
 
    function Get_Default_Modules (Include_Unsupported : Boolean) return Module_Maps.Map
-   is (Module_If
-         (True, "Basic Config", My_Default_Modules_Children.Basic_Config.Module'(My_Modules.Module with null record))
-       & Module_If
-           (True,
-            "Config Saving",
-            My_Default_Modules_Children.Config_Saving.Module'(My_Modules.Module with null record))
+   is (Module_If (True, "Basic Config", Registrations.Basic_Config.Module'(My_Modules.Module with null record))
+       & Module_If (True, "Config Saving", Registrations.Config_Saving.Module'(My_Modules.Module with null record))
        & Module_If
            (Include_Unsupported or else Hardware.Heater_Hardware'Length > 0,
             "Blocking Tracker",
-            My_Default_Modules_Children.Blocking_Tracker.Module'(My_Modules.Module with null record))
-       & Module_If (True, "Dwell", My_Default_Modules_Children.Dwell.Module'(My_Modules.Module with null record))
+            Registrations.Blocking_Tracker.Module'(My_Modules.Module with null record))
+       & Module_If (True, "Dwell", Registrations.Dwell.Module'(My_Modules.Module with null record))
        & Module_If
            (Include_Unsupported or else Hardware.Fan_Hardware'Length > 0,
             "Fans",
-            My_Default_Modules_Children.Fans.Module'(My_Modules.Module with null record))
+            Registrations.Fans.Module'(My_Modules.Module with null record))
        & Module_If
            (Include_Unsupported or else Hardware.Heater_Hardware'Length > 0,
             "Heaters",
-            My_Default_Modules_Children.Heaters.Module'(My_Modules.Module with null record))
-       & Module_If (True, "Homing", My_Default_Modules_Children.Homing.Module'(My_Modules.Module with null record))
-       & Module_If
-           (True, "Idle Emitter", My_Default_Modules_Children.Idle_Emitter.Module'(My_Modules.Module with null record))
-       & Module_If
-           (True,
-            "Input Shapers",
-            My_Default_Modules_Children.Input_Shapers.Module'(My_Modules.Module with null record))
+            Registrations.Heaters.Module'(My_Modules.Module with null record))
+       & Module_If (True, "Homing", Registrations.Homing.Module'(My_Modules.Module with null record))
+       & Module_If (True, "Idle Emitter", Registrations.Idle_Emitter.Module'(My_Modules.Module with null record))
+       & Module_If (True, "Input Shapers", Registrations.Input_Shapers.Module'(My_Modules.Module with null record))
        & Module_If
            (Include_Unsupported or else Hardware.Input_Switch_Hardware'Length > 0,
             "Input Switches",
-            My_Default_Modules_Children.Input_Switches.Module'(My_Modules.Module with null record))
+            Registrations.Input_Switches.Module'(My_Modules.Module with null record))
        & Module_If
            (True,
             "Internal Status Reporter",
-            My_Default_Modules_Children.Internal_Status_Reporter.Module'(My_Modules.Module with null record))
+            Registrations.Internal_Status_Reporter.Module'(My_Modules.Module with null record))
        & Module_If
            (True,
             "Machine Idle Timeout",
-            My_Default_Modules_Children.Machine_Idle_Timeout.Module'(My_Modules.Module with null record))
-       & Module_If
-           (True, "Machine Name", My_Default_Modules_Children.Machine_Name.Module'(My_Modules.Module with null record))
-       & Module_If
-           (True, "Smart Plug", My_Default_Modules_Children.Smart_Plugs.Module'(My_Modules.Module with null record))
-       & Module_If (True, "Motion", My_Default_Modules_Children.Motion.Module'(My_Modules.Module with null record))
-       & Module_If
-           (True,
-            "Motor Drivers",
-            My_Default_Modules_Children.Motor_Drivers.Module'(My_Modules.Module with null record))
+            Registrations.Machine_Idle_Timeout.Module'(My_Modules.Module with null record))
+       & Module_If (True, "Machine Name", Registrations.Machine_Name.Module'(My_Modules.Module with null record))
+       & Module_If (True, "Smart Plug", Registrations.Smart_Plugs.Module'(My_Modules.Module with null record))
+       & Module_If (True, "Motion", Registrations.Motion.Module'(My_Modules.Module with null record))
+       & Module_If (True, "Motor Drivers", Registrations.Motor_Drivers.Module'(My_Modules.Module with null record))
        & Module_If
            (Include_Unsupported or else Has_Motor_Kind (Basic_Motor_Kind),
             "Basic Motor Drivers",
-            My_Default_Modules_Children.Basic_Motor_Drivers.Module'(My_Modules.Module with null record))
+            Registrations.Basic_Motor_Drivers.Module'(My_Modules.Module with null record))
        & Module_If
            (Include_Unsupported or else Has_Motor_Kind (TMC2240_UART_Kind),
             "TMC2240 Drivers",
-            My_Default_Modules_Children.TMC2240_Drivers.Module'(My_Modules.Module with null record))
+            Registrations.TMC2240_Drivers.Module'(My_Modules.Module with null record))
        & Module_If
            (Include_Unsupported or else Has_Motor_Kind (TMC2240_UART_Kind),
             "StallGuard Calibration",
-            My_Default_Modules_Children.StallGuard_Calibration.Module'(My_Modules.Module with null record))
-       & Module_If
-           (True, "Kinematics", My_Default_Modules_Children.Kinematics.Module'(My_Modules.Module with null record))
+            Registrations.StallGuard_Calibration.Module'(My_Modules.Module with null record))
+       & Module_If (True, "Kinematics", Registrations.Kinematics.Module'(My_Modules.Module with null record))
        & Module_If
            (Include_Unsupported or else Hardware.Power_Control_Hardware.Turn_On /= null,
             "Power Control",
-            My_Default_Modules_Children.Power_Control.Module'(My_Modules.Module with null record))
+            Registrations.Power_Control.Module'(My_Modules.Module with null record))
        & Module_If
            (Include_Unsupported or else Hardware.Tachometer_Hardware'Length > 0,
             "Tachometers",
-            My_Default_Modules_Children.Tachometers.Module'(My_Modules.Module with null record))
+            Registrations.Tachometers.Module'(My_Modules.Module with null record))
        & Module_If
            (Include_Unsupported or else Hardware.Thermistor_Hardware'Length > 0,
             "Thermistors",
-            My_Default_Modules_Children.Thermistors.Module'(My_Modules.Module with null record)));
+            Registrations.Thermistors.Module'(My_Modules.Module with null record)));
 
    Active_Modules : constant Module_Maps.Map :=
      Add_Extra_Modules
@@ -680,8 +718,10 @@ private
         My_Modules.Module_Instance_Shared_Pointers.Ref,
         "=" => My_Modules.Module_Instance_Shared_Pointers."=");
 
+   procedure Migrate_Active_Module_Config is new Migrate_Module_Config (Active_Modules);
+
    Active_Config_File : constant Config.Config_File :=
-     Config.Create (Config_Path, Active_Module_Config_Schemas, Config_Overrides);
+     Config.Create (Config_Path, Active_Module_Config_Schemas, Config_Overrides, Migrate_Active_Module_Config'Access);
 
    function Board_Documentation
      (Module_Name : Virtual_String; Path : Config.Config_Data_Paths.Vector) return Virtual_String

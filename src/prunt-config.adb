@@ -2036,8 +2036,12 @@ package body Prunt.Config is
    end Finalize;
 
    function Create
-     (File_Name : String; Schemas : Config_Schema_Maps.Map; Overrides : Config_Override_Vectors.Vector := [])
-      return Config_File
+     (File_Name : String;
+      Schemas   : Config_Schema_Maps.Map;
+      Overrides : Config_Override_Vectors.Vector := [];
+      Migrate   :
+        access procedure (Module : Virtual_String; Old_Version : Config_Schema_Version; Data : in out Config_Data) :=
+          null) return Config_File
    is
       function Make_Config_File_Internal return Config_File_Internal;
 
@@ -2048,11 +2052,12 @@ package body Prunt.Config is
    begin
       return Result : Config_File do
          declare
-            function Migrate
+            function Migrate_Module_Config
               (Module : Virtual_String; Old_Version : Config_Schema_Version; Old_Config : JSON_Value)
                return JSON_Value;
+            --  Return Old_Config as Migrate changes it, or unchanged if Migrate is null.
 
-            function Migrate
+            function Migrate_Module_Config
               (Module : Virtual_String; Old_Version : Config_Schema_Version; Old_Config : JSON_Value) return JSON_Value
             is
                Config : Config_Data :=
@@ -2063,12 +2068,14 @@ package body Prunt.Config is
                   Restricted       => False,
                   Write_Scopes     => []);
             begin
-               Schemas (Module).Migrate (Old_Version, Config);
+               if Migrate /= null then
+                  Migrate (Module, Old_Version, Config);
+               end if;
                return Config.Migration_Config;
-            end Migrate;
+            end Migrate_Module_Config;
          begin
             Result.Internal.Set (Make_Config_File_Internal'Access);
-            Result.Internal.Get.Initialize (File_Name, Schemas, Overrides, Migrate'Access);
+            Result.Internal.Get.Initialize (File_Name, Schemas, Overrides, Migrate_Module_Config'Access);
          end;
       end return;
    end Create;

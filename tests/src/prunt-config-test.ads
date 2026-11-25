@@ -37,19 +37,14 @@ private
 
    type Config_Property_Parameters_Unknown is new Config_Property_Parameters with null record;
 
-   type Custom_Schema is new Versioned_Config_Schema with null record;
+   procedure Migrate_Custom (Module : Virtual_String; Old_Version : Config_Schema_Version; Data : in out Config_Data);
+   --  Set migrated_field when migrating from version 1.
 
-   overriding
-   procedure Migrate (This : Custom_Schema; Old_Version : Config_Schema_Version; Data : in out Config_Data);
+   procedure Migrate_Error (Module : Virtual_String; Old_Version : Config_Schema_Version; Data : in out Config_Data);
+   --  Set an invalid path, which Create must reject.
 
-   type Error_Schema is new Versioned_Config_Schema with null record;
-
-   overriding
-   procedure Migrate (This : Error_Schema; Old_Version : Config_Schema_Version; Data : in out Config_Data);
-
-   type Accessors_Schema is new Versioned_Config_Schema with null record;
-
-   overriding
-   procedure Migrate (This : Accessors_Schema; Old_Version : Config_Schema_Version; Data : in out Config_Data);
+   procedure Migrate_Accessors
+     (Module : Virtual_String; Old_Version : Config_Schema_Version; Data : in out Config_Data);
+   --  Read and change a value of every kind, then call Save, which a migration may do.
 
 end Prunt.Config.Test;

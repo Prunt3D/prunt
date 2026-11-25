@@ -97,6 +97,47 @@ package Prunt.Status_Manager is
      (This : Status_Emitter; Group : Virtual_String; Key : Virtual_String) return Lock_Free_Boolean_Setter;
    --  Return a reusable atomic setter for a Boolean key while preserving its current value.
 
+   --  The group and key of a status value of each kind. A module's generated Status_Keys package returns one for every
+   --  value in its Root_Status record, so that a value is set by name with its kind checked by the compiler.
+
+   type Real_Status_Key is record
+      Group : Virtual_String;
+      Key   : Virtual_String;
+   end record;
+
+   type Integer_Status_Key is record
+      Group : Virtual_String;
+      Key   : Virtual_String;
+   end record;
+
+   type Boolean_Status_Key is record
+      Group : Virtual_String;
+      Key   : Virtual_String;
+   end record;
+
+   type String_Status_Key is record
+      Group : Virtual_String;
+      Key   : Virtual_String;
+   end record;
+
+   procedure Set_Value (This : Status_Emitter; Key : Real_Status_Key; Value : Dimensionless);
+   --  Publish a real Value for Key.
+
+   procedure Set_Value (This : Status_Emitter; Key : Integer_Status_Key; Value : Long_Long_Integer);
+   --  Publish an integer Value for Key.
+
+   procedure Set_Value (This : Status_Emitter; Key : Boolean_Status_Key; Value : Boolean);
+   --  Publish a Boolean Value for Key.
+
+   procedure Set_Value (This : Status_Emitter; Key : String_Status_Key; Value : Virtual_String);
+   --  Publish a string Value for Key.
+
+   function Get_Lock_Free_Setter (This : Status_Emitter; Key : Real_Status_Key) return Lock_Free_Dimensionless_Setter;
+   --  Return a reusable atomic setter for Key while preserving its current value.
+
+   function Get_Lock_Free_Setter (This : Status_Emitter; Key : Boolean_Status_Key) return Lock_Free_Boolean_Setter;
+   --  Return a reusable atomic setter for Key while preserving its current value.
+
    function JSON_Schema (This : Status_Data_Collection) return Virtual_String;
    --  Return the immutable status schema as JSON.
 

@@ -32,6 +32,7 @@ pragma Extensions_Allowed (On);
 with Ada.Containers.Ordered_Maps;
 with Ada.Containers.Vectors;
 with Ada.Tags;
+with Prunt.Config;
 with Prunt.Controller_Generic_Types;
 with Prunt.Gcode_Arguments;
 with Prunt.Indefinite_Ordered_Maps_With_Insertion_Order;
@@ -84,6 +85,12 @@ package Prunt.Controller_Helpers is
      (Default_Modules, Reserved_Names, Extra_Modules : Module_Maps.Map) return Module_Maps.Map;
    --  Return Default_Modules followed by Extra_Modules. Raises Constraint_Error naming the first key of Extra_Modules
    --  that is also a key of Default_Modules or Reserved_Names. Only the keys of Reserved_Names are used.
+
+   generic
+      Modules : Module_Maps.Map;
+   procedure Migrate_Module_Config
+     (Module_Name : Virtual_String; Old_Version : Config.Config_Schema_Version; Data : in out Config.Config_Data);
+   --  Call Migrate_Config of the module in Modules named Module_Name. An instance is the Migrate of Config.Create.
 
    package Module_Instance_Maps is new
      Prunt.Indefinite_Ordered_Maps_With_Insertion_Order

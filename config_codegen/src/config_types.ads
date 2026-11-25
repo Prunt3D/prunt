@@ -292,12 +292,78 @@ package Config_Types is
         Element_Type => Gcode_Command_Vectors.Vector,
         "="          => Gcode_Command_Vectors."=");
 
+   type Status_Kind is (Real_Status, Integer_Status, Boolean_Status, String_Status);
+
+   type Status_Value_Data is record
+      --  One status value: a component of a status group record, or the elements of a status group array.
+      --
+      --  `Ident` : `Type_Name` with
+      --    [Annotate (Prunt_Config, Unit, "`Unit`"),]
+      --    [Annotate (Prunt_Config, Status_Name, "`Name`"),]
+      --    [Annotate (Prunt_Config, Present_When, "`Present_When`")]; --  Only for an array group.
+      --  -- `Description`
+      --
+      --  The type is Boolean, Virtual_String, an integer type or a float type, which gives Kind. Name defaults to
+      --  Ident with underscores as spaces and every later word that is a capital followed by lower-case letters in
+      --  lower case, so Pause_Waits_For_Resume is "Pause waits for resume" and Short_To_VS_Phase_A is
+      --  "Short to VS phase A". In an array group's Description each `?` stands for the element's index image.
+      Ident       : Virtual_String;
+      Name        : Virtual_String;
+      Kind        : Status_Kind := Real_Status;
+      Unit        : Virtual_String;
+      Description : Virtual_String;
+   end record;
+
+   package Status_Value_Vectors is new Ada.Containers.Vectors (Positive, Status_Value_Data);
+
+   type Status_Group_Data is record
+      --  A component of the type declared with Annotate => (Prunt_Config, Root_Status). Its type is either a record,
+      --  whose components are the group's values, or an array indexed by a discrete type, which has one value for each
+      --  index, named by the index's image.
+      Ident        : Virtual_String;
+      Name         : Virtual_String;
+      Is_Array     : Boolean := False;
+      Values       : Status_Value_Vectors.Vector;
+      --  The values of a record group.
+      Element      : Status_Value_Data;
+      --  The values of an array group, with the group component's unit and description.
+      Index_Type   : Virtual_String;
+      --  The index type of an array group, as written in the array type.
+      Present_When : Virtual_String;
+      --  An expression in Index, the index of an array group's value, that is False for a value the group leaves out.
+      --  A group left with no values is left out of the status.
+   end record;
+
+   package Status_Group_Vectors is new Ada.Containers.Vectors (Positive, Status_Group_Data);
+
    type Module_Data is record
-      Name           : Virtual_String;
-      Filename       : Virtual_String;
-      Root_Type      : Virtual_String;
-      Config         : Config_Maps.Map;
-      Gcode_Commands : Gcode_Command_Maps.Map;
+      Name                   : Virtual_String;
+      Filename               : Virtual_String;
+      Root_Type              : Virtual_String;
+      Config                 : Config_Maps.Map;
+      Gcode_Commands         : Gcode_Command_Maps.Map;
+      Instance_Type          : Virtual_String;
+      --  The type declared with Annotate => (Prunt_Config, Module_Instance), or "" if there is none. When there is
+      --  one, the module does not declare its Module type: the generator writes it, with every primitive the
+      --  controller calls, in a Registration child, and the config conversions in a private Config_Conversions child.
+      Constructor            : Virtual_String;
+      --  The function declared with Annotate => (Prunt_Config, Module_Constructor), or "" if there is none, in which
+      --  case Initialize returns a default-initialized instance. The function returns My_Modules.Module_Instance'Class
+      --  (a private function returning the instance type itself would be a primitive with a controlling result, which
+      --  Ada forbids there) and takes any of the parameters named in Constructor_Parameters.
+      Constructor_Parameters : String_Vectors.Vector;
+      --  The names of the constructor's parameters, each one of Parsed_Config (the module's root config record),
+      --  Config_Data, Report_Config_Error, Status_Emitter and Get_Other_Instance.
+      Status_Groups          : Status_Group_Vectors.Vector;
+      --  The components of the type declared with Annotate => (Prunt_Config, Root_Status), or empty if the module has
+      --  no status. The generator writes the module's Status_Schema from them, and a Status_Keys child that returns
+      --  a typed key for every value.
+      Schema_Version         : Positive := 1;
+      --  The version given by Annotate => (Prunt_Config, Schema_Version, N) on the Root_User_Config type, or 1.
+      Migrate_Config         : Virtual_String;
+      --  The procedure declared with Annotate => (Prunt_Config, Migrate_Config), or "" if there is none. It takes
+      --  (Old_Version : Config.Config_Schema_Version; Data : in out Config.Config_Data), and the generated Module's
+      --  Migrate_Config calls it when a saved config has an older Schema_Version.
    end record;
 
    package Module_Data_Vectors is new Ada.Containers.Vectors (Positive, Module_Data);

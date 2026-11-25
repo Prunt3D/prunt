@@ -41,7 +41,7 @@ package body Prunt.Controller is
       use type Ada.Tags.Tag;
    begin
       for C in Active_Modules.Iterate loop
-         if Module_Maps.Element (C)'Tag = My_Default_Modules_Children.Smart_Plugs.Module'Tag then
+         if Module_Maps.Element (C)'Tag = Registrations.Smart_Plugs.Module'Tag then
             Smart_Plug_Control.Configure
               (My_Default_Modules_Children.Smart_Plugs.Read_Configuration
                  (Active_Config_File.Get_Data (Module_Maps.Key (C))));
@@ -2283,7 +2283,7 @@ package body Prunt.Controller is
             Live_Scales  => False);
 
          function Is_Motion (Module_Name : Virtual_String) return Boolean
-         is (Module_Maps.Element (Active_Modules, Module_Name)'Tag = My_Default_Modules_Children.Motion.Module'Tag);
+         is (Module_Maps.Element (Active_Modules, Module_Name)'Tag = Registrations.Motion.Module'Tag);
          --  Return whether Module_Name is the Motion module.
 
          procedure Load_Pause_Handlers;
@@ -2491,7 +2491,9 @@ package body Prunt.Controller is
                raise Gcode_Bad_Inputs_Error with "No active module can handle the requested G-code command.";
             end if;
 
-            My_Modules.Module_Instance'Class (Active_Module_Instances (Module_Name).Get.Element.all).Gcode_Dispatch
+            --  Element copies the module, which is a null record. A reference into Active_Modules would change the
+            --  map's reference count, which the G-code processor and the estimator would then race on.
+            Module_Maps.Element (Active_Modules, Module_Name).Gcode_Dispatch
               (Self_Ref           => Active_Module_Instances (Module_Name),
                Args               => Args,
                Planner            => Planner,

@@ -593,7 +593,7 @@ package body Config_Parser is
                if Argument (1) = "Prunt_Config" then
                   if Argument (2) = "Tabbed" then
                      Data.Tabbed := True;
-                  elsif Argument (2) = "User_Config" or Argument (2) = "Root_User_Config" then
+                  elsif Argument (2) in "User_Config" | "Root_User_Config" | "Schema_Version" then
                      null;
                   else
                      Raise_Error (Assoc, "Unhandled Prunt_Config key. " & Argument (2)'Image);
@@ -958,6 +958,213 @@ package body Config_Parser is
       return Conversions.To_UTF_8_String (Result);
    end Format_Gcode_Arguments;
 
+   function Default_Status_Name (Ident : Text_Type) return Virtual_String is
+      --  Ident with underscores as spaces and every word after the first that is a capital followed by lower-case
+      --  letters in lower case. See Config_Types.Status_Value_Data.
+      Result     : Virtual_String;
+      Word_Start : Positive := Ident'First;
+      First_Word : Boolean := True;
+
+      procedure Add_Word (Word : Text_Type) is
+         Lower : constant Boolean :=
+           not First_Word
+           and then Word'Length > 1
+           and then Word (Word'First) in 'A' .. 'Z'
+           and then (for all C of Word (Word'First + 1 .. Word'Last) => C in 'a' .. 'z');
+      begin
+         if not First_Word then
+            Result.Append (" ");
+         end if;
+
+         if Lower then
+            Result.Append
+              (To_Virtual_String
+                 (Wide_Wide_Character'Val (Wide_Wide_Character'Pos (Word (Word'First)) + 32)
+                  & Word (Word'First + 1 .. Word'Last)));
+         else
+            Result.Append (To_Virtual_String (Word));
+         end if;
+
+         First_Word := False;
+      end Add_Word;
+   begin
+      for I in Ident'Range loop
+         if Ident (I) = '_' then
+            Add_Word (Ident (Word_Start .. I - 1));
+            Word_Start := I + 1;
+         end if;
+      end loop;
+      Add_Word (Ident (Word_Start .. Ident'Last));
+
+      return Result;
+   end Default_Status_Name;
+
+   function Status_Kind_Of (T_Expr : Type_Expr) return Status_Kind is
+      --  The kind of status value that a component of type T_Expr publishes.
+      Desig : constant Base_Type_Decl := T_Expr.P_Designated_Type_Decl;
+   begin
+      if Desig.Is_Null then
+         Raise_Error (T_Expr, "Could not resolve type.");
+      end if;
+
+      declare
+         Name : constant Text_Type := To_Lower (Desig.P_Fully_Qualified_Name);
+      begin
+         if Name = "standard.boolean" then
+            return Boolean_Status;
+         elsif Name = "vss.strings.virtual_string" then
+            return String_Status;
+         end if;
+      end;
+
+      declare
+         Def : constant Type_Def := Get_Base_Def (Desig);
+      begin
+         if Def.Kind in Ada_Floating_Point_Def then
+            return Real_Status;
+         elsif Def.Kind in Ada_Signed_Int_Type_Def | Ada_Mod_Int_Type_Def then
+            return Integer_Status;
+         end if;
+      end;
+
+      Raise_Error (T_Expr, "A status value must be Boolean, Virtual_String, an integer type or a float type.");
+      return Real_Status;
+   end Status_Kind_Of;
+
+   function Parse_Status (Decl : Base_Type_Decl) return Status_Group_Vectors.Vector is
+      --  The groups of the type declared with Annotate => (Prunt_Config, Root_Status). See Config_Types.
+
+      type Value_Annotations is record
+         Unit         : Virtual_String;
+         Name         : Virtual_String;
+         Present_When : Virtual_String;
+      end record;
+
+      function Annotations_Of (Comp_Decl : Component_Decl) return Value_Annotations is
+         Result : Value_Annotations;
+      begin
+         if not Comp_Decl.F_Aspects.Is_Null then
+            for Assoc of
+              Comp_Decl.F_Aspects.F_Aspect_Assocs
+              when Assoc.F_Id.Text = "Annotate" and then Assoc.F_Expr.Kind in Ada_Aggregate
+            loop
+               declare
+                  Assocs : constant Assoc_List := Assoc.F_Expr.As_Aggregate.F_Assocs;
+               begin
+                  if Argument (Assocs, 1) = "Prunt_Config" then
+                     if not Has_Argument (Assocs, 3) or else Has_Argument (Assocs, 4) then
+                        Raise_Error (Assoc, "A status annotation takes one string.");
+                     elsif Argument (Assocs, 2) = "Unit" then
+                        Result.Unit := Strip (Argument (Assocs, 3));
+                     elsif Argument (Assocs, 2) = "Status_Name" then
+                        Result.Name := Strip (Argument (Assocs, 3));
+                     elsif Argument (Assocs, 2) = "Present_When" then
+                        Result.Present_When := Strip (Argument (Assocs, 3));
+                     else
+                        Raise_Error (Assoc, "Unhandled Prunt_Config key for a status value.");
+                     end if;
+                  end if;
+               end;
+            end loop;
+         end if;
+
+         return Result;
+      end Annotations_Of;
+
+      function Value_Of
+        (Ident : Text_Type; Comp_Decl : Component_Decl; Annotations : Value_Annotations) return Status_Value_Data
+      is (Ident       => To_Virtual_String (Ident),
+          Name        => (if Annotations.Name.Is_Empty then Default_Status_Name (Ident) else Annotations.Name),
+          Kind        => Status_Kind_Of (Comp_Decl.F_Component_Def.F_Type_Expr),
+          Unit        => Annotations.Unit,
+          Description => Get_Comments_Starting_After (Comp_Decl.Token_End));
+
+      function Components_Of (Def : Record_Type_Def) return Ada_Node_List is
+      begin
+         if not Def.F_Record_Def.F_Components.F_Variant_Part.Is_Null then
+            Raise_Error (Def, "Status records cannot have variants.");
+         end if;
+         return Def.F_Record_Def.F_Components.F_Components;
+      end Components_Of;
+
+      Result : Status_Group_Vectors.Vector;
+   begin
+      if Decl.Kind not in Ada_Type_Decl or else Decl.As_Type_Decl.F_Type_Def.Kind not in Ada_Record_Type_Def then
+         Raise_Error (Decl, "The Root_Status type must be a record.");
+      end if;
+
+      for Item of Components_Of (Decl.As_Type_Decl.F_Type_Def.As_Record_Type_Def) when Item.Kind in Ada_Component_Decl
+      loop
+         declare
+            Comp_Decl   : constant Component_Decl := Item.As_Component_Decl;
+            Annotations : constant Value_Annotations := Annotations_Of (Comp_Decl);
+            Group_Type  : constant Base_Type_Decl := Comp_Decl.F_Component_Def.F_Type_Expr.P_Designated_Type_Decl;
+         begin
+            if Group_Type.Is_Null or else Group_Type.Kind not in Ada_Type_Decl then
+               Raise_Error (Comp_Decl, "A status group must have a record or array type declared in the module.");
+            end if;
+
+            for Id of Comp_Decl.F_Ids loop
+               declare
+                  Group : Status_Group_Data :=
+                    (Ident  => To_Virtual_String (Id.Text),
+                     Name   => (if Annotations.Name.Is_Empty then Default_Status_Name (Id.Text) else Annotations.Name),
+                     others => <>);
+                  Def   : constant Type_Def := Group_Type.As_Type_Decl.F_Type_Def;
+               begin
+                  if Def.Kind in Ada_Record_Type_Def then
+                     if not Annotations.Unit.Is_Empty or else not Annotations.Present_When.Is_Empty then
+                        Raise_Error (Comp_Decl, "A record status group takes Unit and Present_When on its values.");
+                     end if;
+
+                     for Value_Item of
+                       Components_Of (Def.As_Record_Type_Def)
+                       when Value_Item.Kind in Ada_Component_Decl
+                     loop
+                        declare
+                           Value_Decl  : constant Component_Decl := Value_Item.As_Component_Decl;
+                           Value_Notes : constant Value_Annotations := Annotations_Of (Value_Decl);
+                        begin
+                           if not Value_Notes.Present_When.Is_Empty then
+                              Raise_Error (Value_Decl, "Present_When is only for array status groups.");
+                           end if;
+                           for Value_Id of Value_Decl.F_Ids loop
+                              Group.Values.Append (Value_Of (Value_Id.Text, Value_Decl, Value_Notes));
+                           end loop;
+                        end;
+                     end loop;
+                  elsif Def.Kind in Ada_Array_Type_Def then
+                     declare
+                        Array_Def : constant Array_Type_Def := Def.As_Array_Type_Def;
+                     begin
+                        Group.Is_Array := True;
+                        Group.Index_Type :=
+                          To_Virtual_String
+                            (Array_Def.F_Indices.Child (1).As_Constraint_List.Child (1)
+                               .As_Subtype_Indication
+                               .F_Name
+                               .Text);
+                        Group.Element :=
+                          (Ident       => Group.Ident,
+                           Name        => Group.Name,
+                           Kind        => Status_Kind_Of (Array_Def.F_Component_Type.F_Type_Expr),
+                           Unit        => Annotations.Unit,
+                           Description => Get_Comments_Starting_After (Comp_Decl.Token_End));
+                        Group.Present_When := Annotations.Present_When;
+                     end;
+                  else
+                     Raise_Error (Comp_Decl, "A status group must have a record or array type.");
+                  end if;
+
+                  Result.Append (Group);
+               end;
+            end loop;
+         end;
+      end loop;
+
+      return Result;
+   end Parse_Status;
+
    function Parse (Context : Libadalang.Analysis.Analysis_Context; Filename : String) return Module_Data is
       Result : Module_Data := (Name => "", Filename => "", Root_Type => "", others => <>);
 
@@ -966,9 +1173,15 @@ package body Config_Parser is
          if N.Kind in Ada_Base_Type_Decl and then not N.As_Base_Type_Decl.F_Aspects.Is_Null then
             declare
                Decl             : constant Base_Type_Decl := N.As_Base_Type_Decl;
-               Name             : constant Virtual_String := To_Virtual_String (Decl.P_Fully_Qualified_Name);
                Has_Prunt_Config : Boolean := False;
                Is_Root          : Boolean := False;
+               Version          : Natural := 0;
+
+               function Name return Virtual_String
+               is (To_Virtual_String (Decl.P_Fully_Qualified_Name));
+               --  Only asked for a Prunt_Config type: the query resolves names, which loads every unit the file
+               --  withs, and a unit that withs a generated unit, such as the controller withing Registration
+               --  children, is parsed before the generated unit exists.
             begin
                --  A type may carry several Prunt_Config annotations, such as Tabbed followed by Root_User_Config, so
                --  all of them are checked before the type is parsed once.
@@ -981,14 +1194,47 @@ package body Config_Parser is
                      is (Argument (Assoc.F_Expr.As_Aggregate.F_Assocs, Index));
                   begin
                      if Argument (1) = "Prunt_Config" then
+                        if Argument (2) = "Root_Status" then
+                           --  The module's status, not a configuration type.
+                           if not Result.Status_Groups.Is_Empty then
+                              Raise_Error (Decl, "Multiple Root_Status types found in module.");
+                           end if;
+                           Result.Status_Groups := Parse_Status (Decl);
+                           return Over;
+                        elsif Argument (2) = "Module_Instance" then
+                           --  The module's instance type, not a configuration type.
+                           if Result.Instance_Type /= "" then
+                              Raise_Error (Decl, "Multiple Module_Instance types found in module.");
+                           end if;
+                           Result.Instance_Type := To_Virtual_String (Decl.F_Name.Text);
+                           return Over;
+                        end if;
+
                         Has_Prunt_Config := True;
 
                         if Argument (2) = "Root_User_Config" then
                            Is_Root := True;
+                        elsif Argument (2) = "Schema_Version" then
+                           begin
+                              Version := Natural'Wide_Wide_Value (Argument (3));
+                           exception
+                              when Constraint_Error =>
+                                 Raise_Error (Assoc, "A Schema_Version must be an integer literal.");
+                           end;
+                           if Version = 0 then
+                              Raise_Error (Assoc, "A Schema_Version must be at least 1.");
+                           end if;
                         end if;
                      end if;
                   end;
                end loop;
+
+               if Version /= 0 then
+                  if not Is_Root then
+                     Raise_Error (Decl, "Schema_Version must be given on the Root_User_Config type.");
+                  end if;
+                  Result.Schema_Version := Version;
+               end if;
 
                --  Checked once per type, so that repeating the annotation on one type is not taken for a second type.
                if Is_Root then
@@ -1051,6 +1297,44 @@ package body Config_Parser is
                         Args : constant Assoc_List := Assoc.F_Expr.As_Aggregate.F_Assocs;
                      begin
                         if Args.Child (Args.First_Child_Index + 0).As_Aggregate_Assoc.F_R_Expr.Text = "Prunt_Config"
+                          and then
+                            Args.Child (Args.First_Child_Index + 1).As_Aggregate_Assoc.F_R_Expr.Text
+                            = "Module_Constructor"
+                        then
+                           if Result.Constructor /= "" then
+                              Raise_Error (Decl, "Multiple Module_Constructor functions found in module.");
+                           end if;
+                           Result.Constructor := To_Virtual_String (Decl.F_Subp_Spec.F_Subp_Name.Text);
+                           if not Decl.F_Subp_Spec.F_Subp_Params.Is_Null then
+                              for Param_Spec of Decl.F_Subp_Spec.F_Subp_Params.F_Params loop
+                                 for Id of Param_Spec.F_Ids loop
+                                    if Id.Text
+                                       not in "Parsed_Config"
+                                            | "Config_Data"
+                                            | "Report_Config_Error"
+                                            | "Status_Emitter"
+                                            | "Get_Other_Instance"
+                                    then
+                                       Raise_Error
+                                         (Id,
+                                          "A Module_Constructor parameter must be Parsed_Config, Config_Data, "
+                                          & "Report_Config_Error, Status_Emitter or Get_Other_Instance.");
+                                    end if;
+                                    Result.Constructor_Parameters.Append (To_Virtual_String (Id.Text));
+                                 end loop;
+                              end loop;
+                           end if;
+                           return Over;
+                        elsif Args.Child (Args.First_Child_Index + 0).As_Aggregate_Assoc.F_R_Expr.Text = "Prunt_Config"
+                          and then
+                            Args.Child (Args.First_Child_Index + 1).As_Aggregate_Assoc.F_R_Expr.Text = "Migrate_Config"
+                        then
+                           if Result.Migrate_Config /= "" then
+                              Raise_Error (Decl, "Multiple Migrate_Config procedures found in module.");
+                           end if;
+                           Result.Migrate_Config := To_Virtual_String (Decl.F_Subp_Spec.F_Subp_Name.Text);
+                           return Over;
+                        elsif Args.Child (Args.First_Child_Index + 0).As_Aggregate_Assoc.F_R_Expr.Text = "Prunt_Config"
                           and then
                             Args.Child (Args.First_Child_Index + 1).As_Aggregate_Assoc.F_R_Expr.Text = "Gcode_Command"
                         then
@@ -1188,6 +1472,27 @@ package body Config_Parser is
       end if;
 
       Result.Filename := Conversions.To_Virtual_String (Simple_Name (Filename));
+
+      --  A module that declares its Module type writes its own Config_Schema, which these would not reach.
+      if Result.Instance_Type = ""
+        and then
+          (Result.Constructor /= ""
+           or else not Result.Status_Groups.Is_Empty
+           or else Result.Migrate_Config /= ""
+           or else Result.Schema_Version /= 1)
+      then
+         Raise_Error
+           (Root,
+            "Module_Constructor, Root_Status, Migrate_Config and Schema_Version need a type annotated with "
+            & "Module_Instance.");
+      end if;
+
+      if Result.Migrate_Config /= "" and then Result.Schema_Version = 1 then
+         Raise_Error
+           (Root,
+            "A Migrate_Config procedure needs a Schema_Version above 1, as there is no older version to migrate.");
+      end if;
+
       return Result;
    end Parse;
 

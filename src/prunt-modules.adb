@@ -19,6 +19,18 @@
 
 package body Prunt.Modules is
 
+   procedure Gcode_Dispatch
+     (This               : Module;
+      Self_Ref           : Module_Instance_Shared_Pointers.Ref;
+      Args               : in out Gcode_Arguments.Arguments;
+      Planner            : Planner_Interface'Class;
+      Command_Identifier : Gcode_Command_Identifier)
+   is
+      pragma Unreferenced (This, Self_Ref, Args, Planner, Command_Identifier);
+   begin
+      raise Program_Error with "This module has no G-code commands.";
+   end Gcode_Dispatch;
+
    procedure Release_Module_Instance (This : in out Module_Instance_Parent'Class) is
    begin
       This.Finalize;

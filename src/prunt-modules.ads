@@ -121,6 +121,13 @@ package Prunt.Modules is
    is (Config.Versioned_Config_Schema'(Version => 1, Module_Instance_Tag => Ada.Tags.No_Tag, Top_Level_Items => []));
    --  Return this module's versioned configuration schema, or an empty version-one schema by default.
 
+   procedure Migrate_Config
+     (This : Module; Old_Version : Config.Config_Schema_Version; Data : in out Config.Config_Data)
+   is null;
+   --  Migrate Data, this module's configuration as saved with schema version Old_Version, to the version that
+   --  Config_Schema returns. The controller calls this as the Migrate of Config.Create, which describes Data. The
+   --  default changes nothing, which leaves Config.Create to add new fields with their defaults and remove old ones.
+
    function Gcode_Commands (This : Module) return Gcode_Command_Vectors.Vector
    is ([]);
    --  Return the G-code commands implemented by this module, or an empty vector by default.
@@ -149,22 +156,6 @@ package Prunt.Modules is
    --  instantiation without a constructor.
    --
    --  Override the inherited Finalize hook for instance cleanup when the last shared reference is released.
-
-   procedure Gcode_Dispatch
-     (This               : Module_Instance;
-      Self_Ref           : Module_Instance_Shared_Pointers.Ref;
-      Args               : in out Gcode_Arguments.Arguments;
-      Planner            : Planner_Interface'Class;
-      Command_Identifier : Gcode_Command_Identifier)
-   is abstract;
-   --  This is intentionally not an in out parameter to discourage making changes to the module instance at this
-   --  point. It is possible to use Self_Ref to bypass this, however it generally does not make sense to do so as
-   --  g-code is only meant to execute after it makes its way through the planner.
-   --
-   --  When Planner.Is_Estimate is True, This is an estimation instance and the dispatch must not touch hardware. See
-   --  Module_Types.Estimation_State_Handler.
-   --
-   --  TODO: Default to null if this GCC bug is ever fixed: https://gcc.gnu.org/bugzilla/show_bug.cgi?id=124418
 
    procedure Start
      (This     : in out Module_Instance;
@@ -203,6 +194,20 @@ package Prunt.Modules is
    --
    --  Config_Data values share the underlying module configuration state, so copies may be kept after this function
    --  returns to be used in g-code commands.
+
+   procedure Gcode_Dispatch
+     (This               : Module;
+      Self_Ref           : Module_Instance_Shared_Pointers.Ref;
+      Args               : in out Gcode_Arguments.Arguments;
+      Planner            : Planner_Interface'Class;
+      Command_Identifier : Gcode_Command_Identifier);
+   --  Run the command identified by Command_Identifier on the instance that Self_Ref references, which This's
+   --  Initialize returned. The default raises Program_Error, for a module without G-code commands. The instance is
+   --  passed as a reference rather than as an in out instance to discourage changing it here: G-code is only meant to
+   --  take effect once it has gone through the planner.
+   --
+   --  When Planner.Is_Estimate is True, Self_Ref references an estimation instance and the dispatch must not touch
+   --  hardware. See Module_Types.Estimation_State_Handler.
 
    type Wizard_Provider is synchronized interface;
    --  For a module instance that offers setup wizards.

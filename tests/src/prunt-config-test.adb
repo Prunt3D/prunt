@@ -3444,25 +3444,26 @@ package body Prunt.Config.Test is
       end;
    end Test_Validate_Unhandled_Property;
 
-   overriding
-   procedure Migrate (This : Custom_Schema; Old_Version : Config_Schema_Version; Data : in out Config_Data) is
+   procedure Migrate_Custom (Module : Virtual_String; Old_Version : Config_Schema_Version; Data : in out Config_Data)
+   is
+      pragma Unreferenced (Module);
       Path : Config_Data_Paths.Vector := [1 => "migrated_field"];
    begin
       if Old_Version = 1 then
          Data.Set (Path, Long_Long_Integer'(999));
       end if;
-   end Migrate;
+   end Migrate_Custom;
 
-   overriding
-   procedure Migrate (This : Error_Schema; Old_Version : Config_Schema_Version; Data : in out Config_Data) is
-      pragma Unreferenced (This, Old_Version);
+   procedure Migrate_Error (Module : Virtual_String; Old_Version : Config_Schema_Version; Data : in out Config_Data) is
+      pragma Unreferenced (Module, Old_Version);
    begin
       Prunt.Config.Set (Data, Config_Data_Paths.Empty_Vector, True);
-   end Migrate;
+   end Migrate_Error;
 
-   overriding
-   procedure Migrate (This : Accessors_Schema; Old_Version : Config_Schema_Version; Data : in out Config_Data) is
-      pragma Unreferenced (This, Old_Version);
+   procedure Migrate_Accessors
+     (Module : Virtual_String; Old_Version : Config_Schema_Version; Data : in out Config_Data)
+   is
+      pragma Unreferenced (Module, Old_Version);
       use Config_Data_Paths;
    begin
       Data.Set (Vector'([1 => "b"]), not Boolean'(Data.Get (Vector'([1 => "b"]))));
@@ -3482,11 +3483,11 @@ package body Prunt.Config.Test is
       Data.Set (Vector'([1 => "r"]), (Numerator => R.Numerator + 1.0, Denominator => R.Denominator));
 
       Data.Save;
-   end Migrate;
+   end Migrate_Accessors;
 
    Migration_Schemas : constant Config_Schema_Maps.Map :=
      ["M" =>
-        Custom_Schema'
+        Versioned_Config_Schema'
           (Version             => 2,
            Module_Instance_Tag => <>,
            Top_Level_Items     =>
@@ -3512,11 +3513,11 @@ package body Prunt.Config.Test is
                    Default      => 0)])];
 
    Migration_Error_Schemas : constant Config_Schema_Maps.Map :=
-     ["M" => Error_Schema'(Version => 2, Module_Instance_Tag => <>, Top_Level_Items => [])];
+     ["M" => Versioned_Config_Schema'(Version => 2, Module_Instance_Tag => <>, Top_Level_Items => [])];
 
    Migration_Accessors_Schemas : constant Config_Schema_Maps.Map :=
      ["M" =>
-        Accessors_Schema'
+        Versioned_Config_Schema'
           (Version             => 2,
            Module_Instance_Tag => <>,
            Top_Level_Items     =>
@@ -3595,7 +3596,7 @@ package body Prunt.Config.Test is
          Prunt.Mockable.Text_IO.Close (F);
       end;
 
-      File : Config_File := Create (Filename, Migration_Schemas);
+      File : Config_File := Create (Filename, Migration_Schemas, Migrate => Migrate_Custom'Access);
       pragma Unreferenced (File);
 
       declare
@@ -3640,7 +3641,7 @@ package body Prunt.Config.Test is
          Prunt.Mockable.Text_IO.Close (F);
       end;
 
-      File : Config_File := Create (Filename, Migration_Error_Schemas);
+      File : Config_File := Create (Filename, Migration_Error_Schemas, Migrate => Migrate_Error'Access);
       pragma Unreferenced (File);
 
       T.Fail ("Should have raised Constraint_Error during migration");
@@ -3675,7 +3676,8 @@ package body Prunt.Config.Test is
          Prunt.Mockable.Text_IO.Close (F);
       end;
 
-      File : constant Config_File := Create (Filename, Migration_Accessors_Schemas);
+      File : constant Config_File :=
+        Create (Filename, Migration_Accessors_Schemas, Migrate => Migrate_Accessors'Access);
       Data : Config_Data := File.Get_Data ("M");
 
       T.Assert (Data.Get (Config_Data_Paths.Vector'([1 => "b"])) = False, "Boolean migrated");

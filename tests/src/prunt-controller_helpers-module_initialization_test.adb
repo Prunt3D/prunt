@@ -24,7 +24,6 @@ with Ada.Exceptions;
 with Ada.Strings.Fixed;
 with Ada.Tags;
 with Prunt.Config;
-with Prunt.Gcode_Arguments;
 with Prunt.Module_Types;
 with Prunt.Status_Manager;
 with VSS.Strings.Conversions;
@@ -73,15 +72,6 @@ package body Prunt.Controller_Helpers.Module_Initialization_Test is
             Planner  : Module_Types.Planner_Interface'Class);
       end Module_Instance;
 
-      overriding
-      procedure Gcode_Dispatch
-        (This               : Module_Instance;
-         Self_Ref           : My_Modules.Module_Instance_Shared_Pointers.Ref;
-         Args               : in out Gcode_Arguments.Arguments;
-         Planner            : Module_Types.Planner_Interface'Class;
-         Command_Identifier : Module_Types.Gcode_Command_Identifier);
-      --  Raise Program_Error, as mock modules have no G-code commands.
-
    end Mock_Modules;
 
    package body Mock_Modules is
@@ -121,19 +111,6 @@ package body Prunt.Controller_Helpers.Module_Initialization_Test is
             null;
          end Start;
       end Module_Instance;
-
-      overriding
-      procedure Gcode_Dispatch
-        (This               : Module_Instance;
-         Self_Ref           : My_Modules.Module_Instance_Shared_Pointers.Ref;
-         Args               : in out Gcode_Arguments.Arguments;
-         Planner            : Module_Types.Planner_Interface'Class;
-         Command_Identifier : Module_Types.Gcode_Command_Identifier)
-      is
-         pragma Unreferenced (This, Self_Ref, Args, Planner, Command_Identifier);
-      begin
-         raise Program_Error with "Mock modules have no G-code commands.";
-      end Gcode_Dispatch;
 
    end Mock_Modules;
 
