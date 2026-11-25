@@ -139,6 +139,9 @@ package body Prunt.Controller is
       function Any_Active return Boolean
       is (not Active_Commands.Is_Empty);
 
+      function Others_Active (Command_ID : Gcode_Command_ID) return Boolean
+      is (for some C in Active_Commands.Iterate => Gcode_Command_Lifecycle_Maps.Key (C) /= Command_ID);
+
       procedure Cancel_All (Command_IDs : out Gcode_Command_ID_Vectors.Vector) is
       begin
          Command_IDs.Clear;
@@ -562,7 +565,8 @@ package body Prunt.Controller is
       --  the live module instances, when Get_Next_Line has returned an Estimate_Item, once it has started as a line
       --  does (see Start_For_File) and is not stale. Takes the queue's pending estimate reader. Drops the request
       --  instead if the hardware has not executed all of the motion of the file that started last, which a request
-      --  made just as that file's last line left the queue can miss. Does not wait.
+      --  made just as that file's last line left the queue can miss, or if Forget_File drops File_Name before the
+      --  request is passed on. Does not wait.
 
       procedure Refresh_Module_Config;
       --  Take a snapshot of the stored configuration, which the live modules have just been initialized from, to
@@ -1855,6 +1859,7 @@ package body Prunt.Controller is
      (Action : String; Request : Virtual_String; Status : out Positive; Response : out Virtual_String)
    is
       use type JSON.JSON_Value_Type;
+      use type Wizards.Cancellation_Number;
       use type Wizards.Run_Number;
       use type Wizards.Runner_Session;
 
@@ -1887,17 +1892,21 @@ package body Prunt.Controller is
       procedure Dismiss;
 
       procedure Start is
-         ID          : constant Virtual_String := Field ("Wizard");
-         Provider    : My_Modules.Module_Instance_Shared_Pointers.Ref;
-         Declaration : Wizards.Wizard_Declaration;
-         Found       : Boolean;
-         Parameters  : Wizards.Wizard_Parameters;
-         Claimed     : Boolean;
-         Accepted    : Boolean;
-         Number      : Wizards.Run_Number;
-         Session     : constant Wizards.Runner_Session := Wizard_Run_State.Current_Session;
+         ID            : constant Virtual_String := Field ("Wizard");
+         Provider      : My_Modules.Module_Instance_Shared_Pointers.Ref;
+         Declaration   : Wizards.Wizard_Declaration;
+         Found         : Boolean;
+         Parameters    : Wizards.Wizard_Parameters;
+         Claimed       : Boolean;
+         Accepted      : Boolean;
+         Number        : Wizards.Run_Number;
+         Session       : constant Wizards.Runner_Session := Wizard_Run_State.Current_Session;
          --  Taken before the provider is found, so that Begin_Run refuses the run if the wizard task, and the modules
          --  that it serves, stopped since.
+         Cancellations : constant Wizards.Cancellation_Number := Wizard_Run_State.Cancellation_Count;
+         --  Taken before the cancellation check below. A cancellation that starts after the check asks for the run to
+         --  be cancelled, which does nothing until Begin_Run has started it, so Begin_Run refuses the run if one has
+         --  asked since. Otherwise the run would survive the cancellation and keep G-code locked out.
       begin
          if Shutdown_In_Progress or else Session = 0 then
             Reply (503, "Setup wizards can only run while Prunt is running.");
@@ -1966,6 +1975,7 @@ package body Prunt.Controller is
             begin
                Wizard_Run_State.Begin_Run
                  (Session,
+                  Cancellations,
                   ID,
                   Declaration.Title,
                   Parameters,
@@ -1980,10 +1990,12 @@ package body Prunt.Controller is
 
             if not Accepted then
                My_Gcode_Queue.Release_Claim;
-               if Wizard_Run_State.Current_Session = Session then
-                  Reply (409, "Another setup wizard is running.");
-               else
+               if Wizard_Run_State.Current_Session /= Session then
                   Reply (503, "Setup wizards can only run while Prunt is running.");
+               elsif Wizard_Run_State.Cancellation_Count /= Cancellations then
+                  Reply (409, "A cancellation started while the setup wizard was starting.");
+               else
+                  Reply (409, "Another setup wizard is running.");
                end if;
                return;
             end if;
@@ -2024,6 +2036,9 @@ package body Prunt.Controller is
       end Answer;
 
       procedure Cancel is
+         --  The web server calls this from its cancellation task rather than the socket server's worker, which would
+         --  otherwise serve no other request, such as an emergency stop, until the machine has stopped. The run is
+         --  checked here, just before the cancellation, rather than when the request was received.
          Snapshot  : constant Wizards.Run_Snapshot := Wizard_Run_State.Snapshot;
          Succeeded : Boolean;
       begin
@@ -3551,6 +3566,10 @@ package body Prunt.Controller is
       procedure Reject (Reason : String);
       --  Refuse Request for Reason.
 
+      function Other_Command_Active return Boolean
+      is (Gcode_Command_Lifecycle.Others_Active (Command_ID));
+      --  Return whether an interactive command or control request other than this request is queued or running.
+
       procedure Reject (Reason : String) is
       begin
          Result := Machine_Control.Rejected;
@@ -3653,14 +3672,17 @@ package body Prunt.Controller is
       end select;
 
       begin
-         --  Only while no other command or request is active, which a command submitted at the same moment either
-         --  sees or waits behind.
+         --  Only while no other command or request is active. Of two requests made at the same moment, this lets one
+         --  through.
          Gcode_Command_Lifecycle.Prepare_Idle_Submission (Command_ID);
 
          if Command_ID = 0 then
             Result := Machine_Control.Machine_Busy;
          else
-            My_Gcode_Queue.Try_Set_Control (Request, Command_ID, Result);
+            --  A command submitted after the check above could still be queued and dispatched before the request is
+            --  queued, and then run, perhaps as a long dwell, while the queue looked idle. The queue checks again as
+            --  it queues the request, so such a command is either seen or queued after the request.
+            My_Gcode_Queue.Try_Set_Control (Request, Command_ID, Other_Command_Active'Access, Result);
          end if;
          if Result /= Machine_Control.Accepted then
             Gcode_Command_Lifecycle.Reject_Submission (Command_ID);
@@ -3679,14 +3701,23 @@ package body Prunt.Controller is
    end Submit_Machine_Control;
 
    procedure Submit_Print_Time_Estimate (Path : Virtual_String; Succeeded : out Boolean) is
-      Running_Name : Virtual_String;
-      Running_Line : File_Line_Count;
-      Running      : Boolean;
+      function Gcode_Running return Boolean;
+      --  Return whether the hardware has not executed all of the motion of the file that started last, or an
+      --  interactive command or control request is queued or running. The queue only refuses a file until its last
+      --  line has been read, and a command or request until it is dispatched, while either may run for long after
+      --  that.
+
+      function Gcode_Running return Boolean is
+         Name    : Virtual_String;
+         Line    : File_Line_Count;
+         Running : Boolean;
+      begin
+         Estimates.Running_File (Name, Line, Running);
+         return Running or else Gcode_Command_Lifecycle.Any_Active;
+      end Gcode_Running;
    begin
       Succeeded := False;
-      Estimates.Running_File (Running_Name, Running_Line, Running);
-      --  The queue only refuses a command until it is dispatched, while its commands may run for long after that.
-      if Shutdown_In_Progress or else Running or else Gcode_Command_Lifecycle.Any_Active then
+      if Shutdown_In_Progress then
          return;
       end if;
       select
@@ -3696,7 +3727,10 @@ package body Prunt.Controller is
       end select;
 
       begin
-         My_Gcode_Queue.Try_Set_Estimate (Path, Succeeded);
+         --  The queue checks Gcode_Running as it queues the estimate. Checked before, it could miss a command that
+         --  another caller submitted and the processor dispatched in between, which would then run, perhaps as a long
+         --  dwell, while the queue looked idle.
+         My_Gcode_Queue.Try_Set_Estimate (Path, Gcode_Running'Access, Succeeded);
          Gcode_Cancellation_Barrier.Finish_Submission;
       exception
          when others =>
@@ -3772,7 +3806,7 @@ package body Prunt.Controller is
       end select;
 
       --  A setup wizard waiting for an answer or for its motion ends now. One queuing motion leaves the barrier as the
-      --  G-code processor does below.
+      --  G-code processor does below. One that is starting is refused, as the request is counted.
       declare
          Run_Was_Active : Boolean;
       begin

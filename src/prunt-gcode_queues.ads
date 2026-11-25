@@ -144,13 +144,18 @@ package Prunt.Gcode_Queues is
       --  Open_Again), so that both readers read the same file even if an upload replaces it at any time. A failure of
       --  that second open only means that there is no estimate reader.
 
-      procedure Try_Set_Estimate (File_Name : Virtual_String; Succeeded : out Boolean);
+      procedure Try_Set_Estimate
+        (File_Name : Virtual_String; Gcode_Running : not null access function return Boolean; Succeeded : out Boolean);
       --  Queue a print-time estimate of File_Name and open a reader of it. Succeeded is set to False if a file is
       --  queued, being read or starting (see Try_Set_File), if a command, control request or estimate is queued, if
-      --  the queue is claimed, or if opening the file fails as in Try_Set_File. The queue only holds a command until
-      --  Get_Next_Line returns it, and an estimate until Take_Pending_Estimate takes its reader, so a caller that must
-      --  also refuse while either is running checks that itself.
+      --  Gcode_Running returns True, if the queue is claimed, or if opening the file fails as in Try_Set_File.
       --  Get_Next_Line then returns an Estimate_Item before any file or command queued later.
+      --
+      --  The queue only holds a command or control request until Get_Next_Line returns it, and a file until its last
+      --  line has been read, while each may run for long after that. A caller that must also refuse while one runs
+      --  makes Gcode_Running say so. It is called in the same protected action as the checks above, so that nothing
+      --  can be queued and handed out between them, and anything queued after it comes after the estimate. It must not
+      --  wait or call this queue.
 
       procedure Drop_Estimate (File_Name : Virtual_String);
       --  Close the reader of a queued estimate of File_Name, if there is one, so that it does not run.
@@ -188,14 +193,21 @@ package Prunt.Gcode_Queues is
       --  Cancel the currently enqueued command.
 
       procedure Try_Set_Control
-        (Request    : Machine_Control.Request;
-         Request_ID : Gcode_Command_ID;
-         Result     : out Machine_Control.Submission_Result);
+        (Request       : Machine_Control.Request;
+         Request_ID    : Gcode_Command_ID;
+         Gcode_Running : not null access function return Boolean;
+         Result        : out Machine_Control.Submission_Result);
       --  Set a machine control request, a Machine_Control.Idle_Request_Kind, to run as soon as possible. Result is
       --  Queue_Claimed if the queue is claimed, Control_Busy if a control request or a command is queued, Gcode_Busy
-      --  if a file is queued, being read or starting (see Try_Set_File), and Accepted otherwise. Request_ID is
-      --  returned in the source snapshot when the request is removed. A file set after the request but before it is
-      --  removed comes after it, and the request is then removed with Beside_File set.
+      --  if a file is queued, being read or starting (see Try_Set_File), Machine_Busy if Gcode_Running returns True,
+      --  and Accepted otherwise. Request_ID is returned in the source snapshot when the request is removed. A file set
+      --  after the request but before it is removed comes after it, and the request is then removed with Beside_File
+      --  set.
+      --
+      --  As for Try_Set_Estimate, a caller that must also refuse while a command that Get_Next_Line has returned still
+      --  runs makes Gcode_Running say so. It is called in the same protected action as the checks above, so that no
+      --  command can be queued and handed out between them, and one queued after it comes after the request. It must
+      --  not wait or call this queue.
 
       procedure Cancel_All;
       --  Cancel all queued or running G-code, including a queued control request, and forget the current file. Every

@@ -716,18 +716,21 @@ package body Prunt.Web_Server is
    end Upload_Finisher;
 
    protected body Cancellations is
-      procedure Submit (Client : Prunt_Client_Access; Queued : out Boolean) is
+      procedure Submit (Client : Prunt_Client_Access; Job : Cancellation_Job; Queued : out Boolean) is
       begin
          Queued := State = No_Cancellation;
          if Queued then
             State := Cancellation_Waiting;
             Waiter := Client;
+            Cancellations.Job := Submit.Job;
          end if;
       end Submit;
 
-      entry Next when State = Cancellation_Waiting is
+      entry Next (Job : out Cancellation_Job) when State = Cancellation_Waiting is
       begin
          State := Cancellation_Running;
+         Next.Job := Cancellations.Job;
+         Cancellations.Job := (others => <>);
       end Next;
 
       procedure Complete (Result : Cancellation_Result; Wake : out Prunt_Client_Access) is
@@ -752,8 +755,8 @@ package body Prunt.Web_Server is
          if Client = null or else Waiter /= Client then
             Done := True;
             Take_Result.Result :=
-              (Succeeded => False,
-               Error     => Ada.Strings.Unbounded.To_Unbounded_String ("The result of the cancellation was lost."));
+              (Error  => Ada.Strings.Unbounded.To_Unbounded_String ("The result of the cancellation was lost."),
+               others => <>);
          elsif State = Cancellation_Finished then
             Done := True;
             Take_Result.Result := Cancellations.Result;
@@ -790,12 +793,29 @@ package body Prunt.Web_Server is
    begin
       loop
          declare
+            Job    : Cancellation_Job;
             Result : Cancellation_Result;
             Wake   : Prunt_Client_Access;
          begin
-            Cancellations.Next;
+            Cancellations.Next (Job);
             begin
-               Cancel_Gcode (Result.Succeeded);
+               case Job.Kind is
+                  when Gcode_Cancellation  =>
+                     Cancel_Gcode (Result.Succeeded);
+
+                  when Wizard_Cancellation =>
+                     declare
+                        Response : Virtual_String;
+                     begin
+                        Handle_Wizard_Request
+                          ("cancel",
+                           Conversions.To_Virtual_String (Ada.Strings.Unbounded.To_String (Job.Wizard_Request)),
+                           Result.Wizard_Status,
+                           Response);
+                        Result.Wizard_Response :=
+                          Ada.Strings.Unbounded.To_Unbounded_String (Conversions.To_UTF_8_String (Response));
+                     end;
+               end case;
             exception
                when E : others =>
                   Result.Succeeded := False;
@@ -1161,6 +1181,28 @@ package body Prunt.Web_Server is
    overriding
    procedure Do_Post (Client : in out Prunt_Client) is
       Status : constant Status_Line := Get_Status_Line (Client);
+
+      procedure Reply_Wizard (Code : Positive; Response : String);
+      --  Reply with what Handle_Wizard_Request returned.
+
+      procedure Reply_Wizard (Code : Positive; Response : String) is
+      begin
+         if Code = 200 then
+            Reply_JSON (Client, 200, "OK", Response, True);
+         else
+            Reply_Text
+              (Client,
+               Code,
+               (case Code is
+                  when 400    => "Bad Request",
+                  when 404    => "Not Found",
+                  when 409    => "Conflict",
+                  when 503    => "Service Unavailable",
+                  when others => "Internal Server Error"),
+               Response,
+               True);
+         end if;
+      end Reply_Wizard;
    begin
       if Client.Content.Post_Content.Failed then
          declare
@@ -1218,7 +1260,10 @@ package body Prunt.Web_Server is
             --  Canceller cancels, so that this task serves other requests, such as an emergency stop, while the
             --  cancellation waits for the machine to stop.
             if not Client.Content.Cancellation_Queued then
-               Cancellations.Submit (Checked_Self_Access (Client), Client.Content.Cancellation_Queued);
+               Cancellations.Submit
+                 (Checked_Self_Access (Client),
+                  (Kind => Gcode_Cancellation, others => <>),
+                  Client.Content.Cancellation_Queued);
             end if;
 
             if Client.Content.Cancellation_Queued then
@@ -1381,6 +1426,41 @@ package body Prunt.Web_Server is
                   Reply_Text (Client, 204, "No Content", "", True);
                end if;
             end;
+         elsif Status.File = "wizard/cancel" then
+            --  As for POST /cancel, Canceller checks that the run that the request names is running and cancels it.
+            if not Client.Content.Cancellation_Queued then
+               Cancellations.Submit
+                 (Checked_Self_Access (Client),
+                  (Kind           => Wizard_Cancellation,
+                   Wizard_Request =>
+                     Ada.Strings.Unbounded.To_Unbounded_String
+                       (Post_Bodies.To_String (Client.Content.Post_Content.Content))),
+                  Client.Content.Cancellation_Queued);
+            end if;
+
+            if Client.Content.Cancellation_Queued then
+               declare
+                  Done   : Boolean;
+                  Result : Cancellation_Result;
+               begin
+                  Cancellations.Take_Result (Client.Content.Self_Access, Done, Result);
+                  if not Done then
+                     --  The HTTP server calls this again once Canceller wakes this client.
+                     raise Content_Not_Ready;
+                  end if;
+
+                  Client.Content.Cancellation_Queued := False;
+                  if Ada.Strings.Unbounded.Length (Result.Error) /= 0 then
+                     Reply_Text
+                       (Client, 500, "Internal Server Error", Ada.Strings.Unbounded.To_String (Result.Error), True);
+                  else
+                     Reply_Wizard (Result.Wizard_Status, Ada.Strings.Unbounded.To_String (Result.Wizard_Response));
+                  end if;
+               end;
+            else
+               Reply_Text
+                 (Client, 409, "Conflict", "The setup wizard can not be cancelled during another cancellation.", True);
+            end if;
          elsif Starts_With (Status.File, "wizard/") then
             declare
                Action   : constant String := Status.File (Status.File'First + 7 .. Status.File'Last);
@@ -1392,21 +1472,7 @@ package body Prunt.Web_Server is
                   Conversions.To_Virtual_String (Post_Bodies.To_String (Client.Content.Post_Content.Content)),
                   Code,
                   Response);
-               if Code = 200 then
-                  Reply_JSON (Client, 200, "OK", Conversions.To_UTF_8_String (Response), True);
-               else
-                  Reply_Text
-                    (Client,
-                     Code,
-                     (case Code is
-                        when 400    => "Bad Request",
-                        when 404    => "Not Found",
-                        when 409    => "Conflict",
-                        when 503    => "Service Unavailable",
-                        when others => "Internal Server Error"),
-                     Conversions.To_UTF_8_String (Response),
-                     True);
-               end if;
+               Reply_Wizard (Code, Conversions.To_UTF_8_String (Response));
             end;
          elsif Starts_With (Status.File, "control/") then
             --  Machine control from the status page: control/jog, control/home, control/motors-off, control/motors-on,

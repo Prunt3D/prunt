@@ -215,7 +215,9 @@ package body Prunt.Gcode_Queues is
          end if;
       end Try_Set_File;
 
-      procedure Try_Set_Estimate (File_Name : Virtual_String; Succeeded : out Boolean) is
+      procedure Try_Set_Estimate
+        (File_Name : Virtual_String; Gcode_Running : not null access function return Boolean; Succeeded : out Boolean)
+      is
       begin
          Succeeded := False;
          if Claimed
@@ -224,6 +226,7 @@ package body Prunt.Gcode_Queues is
            or else Command_Pending
            or else Control_Pending
            or else Is_Open (Pending_Estimate)
+           or else Gcode_Running.all
          then
             return;
          end if;
@@ -313,9 +316,10 @@ package body Prunt.Gcode_Queues is
       end Cancel_Command;
 
       procedure Try_Set_Control
-        (Request    : Machine_Control.Request;
-         Request_ID : Gcode_Command_ID;
-         Result     : out Machine_Control.Submission_Result) is
+        (Request       : Machine_Control.Request;
+         Request_ID    : Gcode_Command_ID;
+         Gcode_Running : not null access function return Boolean;
+         Result        : out Machine_Control.Submission_Result) is
       begin
          if Claimed then
             Result := Machine_Control.Queue_Claimed;
@@ -323,6 +327,8 @@ package body Prunt.Gcode_Queues is
             Result := Machine_Control.Control_Busy;
          elsif Is_Open (Current_File) or else File_Starting then
             Result := Machine_Control.Gcode_Busy;
+         elsif Gcode_Running.all then
+            Result := Machine_Control.Machine_Busy;
          else
             Pending_Control := Request;
             Pending_Control_ID := Request_ID;

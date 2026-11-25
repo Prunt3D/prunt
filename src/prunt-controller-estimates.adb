@@ -33,8 +33,8 @@ package body Estimates is
    use all type Print_Time_Estimates.Print_Progress;
 
    Rejection_Wait_Limit : constant Duration := 10.0;
-   --  How long a line may stay rejected with Gcode_Temporarily_Rejected_Error while the estimate makes no progress
-   --  before the estimate reports that the file would wait there indefinitely.
+   --  How long a line may stay rejected with Gcode_Temporarily_Rejected_Error without progress through the work queued
+   --  before its first rejection, after which the estimate reports that the file would wait there indefinitely.
 
    Refine_Window : constant Time := Print_Time_Estimates.Near_Term_Horizon;
    --  While the file runs, another pass is made once merged lines could make the remaining time anywhere in the next
@@ -82,6 +82,10 @@ package body Estimates is
       --  has reached it and the hardware has executed every command before it.
       In_Block_End : Boolean := False;
       --  Block_End is still running: the hardware has executed no command after it.
+      Paused     : Boolean := False;
+      --  The step generator is paused, from the stop at its pause point until it returns to the file's motion after
+      --  the resume plan, so the machine makes no progress through the file. The step generator runs a little ahead
+      --  of the hardware, so this starts and ends about that much before the machine stops and moves on.
    end record;
 
    function Current_Line (Live : Live_Report) return File_Line_Count
@@ -162,6 +166,17 @@ package body Estimates is
       --  Make Item the pending request, or drop the pending one if Item is null, and cancel the estimate in progress.
       --  Item is left with the request it replaced, if any, for the caller to release.
 
+      procedure Begin_Handoff (File_Name : Virtual_String);
+      --  Record that the G-code processor is about to take the reader of an idle estimate of File_Name from the queue.
+      --  Neither the queue nor this object holds the reader until Publish makes its request pending, so until then
+      --  Drop_File notes that it has dropped File_Name instead.
+
+      procedure Publish (Item : in out Request_Pointers.Ref; Handed_Over : Boolean; Published : out Boolean);
+      --  Replace the pending request with Item as Replace does, unless Handed_Over says that Item is the request of
+      --  the handoff that Begin_Handoff began and Drop_File has dropped its file since then: the reader may then be of
+      --  the contents that an upload replaced, so nothing changes, Published is False, and Item is left for the caller
+      --  to release. Ends the handoff.
+
       entry Next (Item : out Request_Pointers.Ref);
       --  Wait for a request and start it. Producer calls this between estimates, with Item null.
 
@@ -177,15 +192,21 @@ package body Estimates is
       procedure Drop_File
         (File_Name : Virtual_String; Keep : Tracking_Generation; Dropped : in out Request_Pointers.Ref);
       --  Drop the pending request and cancel the estimate in progress if they are of File_Name, unless they are of
-      --  file Keep. Dropped is left with a pending request that was dropped, for the caller to release.
+      --  file Keep, and drop a handoff of File_Name, see Begin_Handoff. Dropped is left with a pending request that
+      --  was dropped, for the caller to release.
    private
-      Pending        : Request_Pointers.Ref;
-      Planner_Active : Boolean := False;
-      Stopping       : Boolean := False;
+      Pending         : Request_Pointers.Ref;
+      Planner_Active  : Boolean := False;
+      Stopping        : Boolean := False;
       --  The same as Stop_Requested, which a barrier can not see.
-      Current_Name   : Virtual_String;
-      Current_File   : Tracking_Generation := 0;
+      Current_Name    : Virtual_String;
+      Current_File    : Tracking_Generation := 0;
       --  The request that Next last started.
+      Handoff_Active  : Boolean := False;
+      Handoff_Name    : Virtual_String;
+      Handoff_Dropped : Boolean := False;
+      --  The handoff that Begin_Handoff began and Publish has not ended, and whether Drop_File has dropped its file.
+      --  The handoff is of an idle file, which is never the running file that Drop_File keeps.
    end Requests;
 
    protected body Requests is
@@ -198,6 +219,23 @@ package body Estimates is
          Stopping := True;
          Release_Producer;
       end Replace;
+
+      procedure Begin_Handoff (File_Name : Virtual_String) is
+      begin
+         Handoff_Active := True;
+         Handoff_Name := File_Name;
+         Handoff_Dropped := False;
+      end Begin_Handoff;
+
+      procedure Publish (Item : in out Request_Pointers.Ref; Handed_Over : Boolean; Published : out Boolean) is
+      begin
+         Published := not (Handed_Over and then Handoff_Active and then Handoff_Dropped);
+         Handoff_Active := False;
+         Handoff_Dropped := False;
+         if Published then
+            Replace (Item);
+         end if;
+      end Publish;
 
       entry Next (Item : out Request_Pointers.Ref) when not Pending.Is_Null is
       begin
@@ -232,6 +270,9 @@ package body Estimates is
       procedure Drop_File
         (File_Name : Virtual_String; Keep : Tracking_Generation; Dropped : in out Request_Pointers.Ref) is
       begin
+         if Handoff_Active and then Handoff_Name = File_Name then
+            Handoff_Dropped := True;
+         end if;
          if not Pending.Is_Null
            and then Pending.Get.Element.File_Name = File_Name
            and then Pending.Get.Element.Generation /= Keep
@@ -461,7 +502,9 @@ package body Estimates is
       --  Return the position in the file of a corner that has not been released.
 
       function Is_Finished return Boolean;
-      --  Return whether the file has ended and the hardware has executed its last corner.
+      --  Return whether the file has ended and the hardware has executed its last corner. The G-code processor ends
+      --  every file with a flush, whose corner the hardware only executes once the block ends before it, such as a
+      --  heater wait, are done, so a file stays running through a wait after its last move.
 
       Marks      : Line_Rings.Ring (Line_Mark_Capacity);
       --  The lines of the primary planner's corners. The floor is the last released mark, or Base and line 0.
@@ -610,7 +653,8 @@ package body Estimates is
             Current    => Position_Of (Reached),
             Next       => Position_Of (Reached + 1),
             Block_End  => Block_End,
-            In_Block_End => Block_End > 0 and then Last_Command_Executed.Get <= Block_End_Command);
+            In_Block_End => Block_End > 0 and then Last_Command_Executed.Get <= Block_End_Command,
+            Paused     => My_Step_Generator.Is_Paused);
       end Locate;
    end Tracker;
 
@@ -984,7 +1028,8 @@ package body Estimates is
                   At_Position => At_Position.Known_Time,
                   At_Next     => At_Next.Known_Time,
                   Shown       => Shown,
-                  Revised     => Changes /= Shown_Changes);
+                  Revised     => Changes /= Shown_Changes,
+                  Paused      => Live.Paused);
                Shown_Changes := Changes;
             else
                Shown := At_Position.Known_Time;
@@ -1223,6 +1268,11 @@ package body Estimates is
       Line         : constant File_Line_Count := Planner.Source.Line_Number;
       Wait_Started : Ada.Real_Time.Time := Ada.Real_Time.Clock;
       Progress     : Planner_Corner_ID := Executed;
+      Rejected     : Boolean := False;
+      Outstanding  : Planner_Corner_ID := 0;
+      --  Once Rejected, the last corner queued before the line was first rejected. Executing the corners up to it is
+      --  the only progress that can clear the rejection: each retry's flush queues an empty block with a fresh corner,
+      --  and timing it advances Executed without changing anything that the estimation instances wait for.
    begin
       Problem := False;
       loop
@@ -1252,16 +1302,25 @@ package body Estimates is
          exception
             when Gcode_Temporarily_Rejected_Error =>
                --  The G-code processor flushes and retries. The estimation instances catch up as Consumer times the
-               --  flushed blocks, so a rejection that outlasts all progress would never clear on the machine either.
-               Planner.Flush;
-               if Executed /= Progress then
-                  Progress := Executed;
-                  Wait_Started := Ada.Real_Time.Clock;
-               elsif Ada.Real_Time.Clock - Wait_Started > Ada.Real_Time.To_Time_Span (Rejection_Wait_Limit) then
-                  Store.Report_Problem (Line, "A module keeps rejecting this line, so the file would wait here.");
-                  Problem := True;
-                  return;
+               --  flushed blocks, so a rejection that outlasts the work queued before it would never clear on the
+               --  machine either.
+               if not Rejected then
+                  Rejected := True;
+                  Outstanding := My_Estimating_Motion_Planner.Get_Last_Assigned_Corner_ID;
                end if;
+               Planner.Flush;
+               declare
+                  Reached : constant Planner_Corner_ID := Planner_Corner_ID'Min (Executed, Outstanding);
+               begin
+                  if Reached /= Progress then
+                     Progress := Reached;
+                     Wait_Started := Ada.Real_Time.Clock;
+                  elsif Ada.Real_Time.Clock - Wait_Started > Ada.Real_Time.To_Time_Span (Rejection_Wait_Limit) then
+                     Store.Report_Problem (Line, "A module keeps rejecting this line, so the file would wait here.");
+                     Problem := True;
+                     return;
+                  end if;
+               end;
                exit when Stop_Requested or else Pass_Failed;
                delay 0.01;
 
@@ -1542,15 +1601,19 @@ package body Estimates is
      (File_Name      : Virtual_String;
       File_Reader    : in out Gcode_Queues.Line_Reader;
       Generation     : Tracking_Generation;
-      Live_Instances : Module_Instance_Maps.Map);
+      Live_Instances : Module_Instance_Maps.Map;
+      Handed_Over    : Boolean);
    --  Replace the estimate in progress with one of File_Name, read by File_Reader, from the live modules' state, or
    --  drop the estimate if File_Reader is closed. A started estimate takes File_Reader, see Gcode_Queues.Move.
+   --  Handed_Over says that File_Reader was taken after Requests.Begin_Handoff, and drops the estimate if an upload
+   --  has replaced File_Name since then, see Requests.Publish.
 
    procedure Submit
      (File_Name      : Virtual_String;
       File_Reader    : in out Gcode_Queues.Line_Reader;
       Generation     : Tracking_Generation;
-      Live_Instances : Module_Instance_Maps.Map)
+      Live_Instances : Module_Instance_Maps.Map;
+      Handed_Over    : Boolean)
    is
       function New_Request return Request
       is (Generation    => Generation,
@@ -1565,8 +1628,9 @@ package body Estimates is
           States        => Module_State_Maps.Empty_Map,
           Module_Config => Config_Holder.Get);
 
-      Item : Request_Pointers.Ref;
+      Item      : Request_Pointers.Ref;
       --  The new request until Requests takes it, and then the one it replaced, which is released on return.
+      Published : Boolean;
    begin
       if not Gcode_Queues.Is_Open (File_Reader) or else Config_Holder.Get.Is_Null then
          Requests.Replace (Item);
@@ -1590,7 +1654,13 @@ package body Estimates is
          end;
       end loop;
 
-      Requests.Replace (Item);
+      Requests.Publish (Item, Handed_Over, Published);
+      if not Published then
+         My_Logger.Log ("Did not estimate " & File_Name & ", as an upload replaced it.");
+         Item := Request_Pointers.Null_Ref;
+         Requests.Replace (Item);
+         Store.Forget (Generation);
+      end if;
    exception
       when E : others =>
          Item := Request_Pointers.Null_Ref;
@@ -1611,7 +1681,7 @@ package body Estimates is
       My_Gcode_Queue.Take_Estimate_Reader (Reader);
       --  Submit either takes Reader, leaving it closed, or drops the estimate, so Reader is not read again.
       pragma Warnings (Off, "*modified by call, but value might not be referenced");
-      Submit (File_Name, Reader, Run, Live_Instances);
+      Submit (File_Name, Reader, Run, Live_Instances, Handed_Over => False);
       pragma Warnings (On, "*modified by call, but value might not be referenced");
    end Start_For_File;
 
@@ -1620,6 +1690,8 @@ package body Estimates is
       Generation : Tracking_Generation;
       Detached   : Boolean;
    begin
+      --  Before the reader leaves the queue, so that Forget_File finds the estimate in the queue or in Requests.
+      Requests.Begin_Handoff (File_Name);
       My_Gcode_Queue.Take_Pending_Estimate (Reader);
       Tracker.Detach (Generation, Detached);
       if not Detached then
@@ -1631,7 +1703,7 @@ package body Estimates is
       end if;
       --  Submit either takes Reader, leaving it closed, or drops the estimate, so Reader is not read again.
       pragma Warnings (Off, "*modified by call, but value might not be referenced");
-      Submit (File_Name, Reader, Generation, Live_Instances);
+      Submit (File_Name, Reader, Generation, Live_Instances, Handed_Over => True);
       pragma Warnings (On, "*modified by call, but value might not be referenced");
    end Start_For_Idle_File;
 
@@ -1706,6 +1778,8 @@ package body Estimates is
       Dropped : Request_Pointers.Ref;
       --  Released, closing its file, on return.
    begin
+      --  The queue before Requests: Start_For_Idle_File begins its handoff in Requests before it takes the reader
+      --  from the queue, so a reader that this misses in the queue is either closed or noted by Requests.Drop_File.
       My_Gcode_Queue.Drop_Estimate (File_Name);
       Tracker.Locate (Live);
       if Live.State /= Not_Tracking and then not Live.Finished then

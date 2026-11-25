@@ -282,7 +282,8 @@ package Prunt.Print_Time_Estimates is
       At_Position : Time;
       At_Next     : Time;
       Shown       : out Time;
-      Revised     : Boolean := False)
+      Revised     : Boolean := False;
+      Paused      : Boolean := False)
    with Pre => At_Position >= 0.0 * s and then At_Next >= 0.0 * s, Post => Shown >= 0.0 * s;
    --  Return the remaining time to show at Clock, which is on any clock and must not decrease between calls. Position
    --  identifies how far the machine has got: when it changes, the machine has just reached it and At_Position
@@ -294,6 +295,10 @@ package Prunt.Print_Time_Estimates is
    --  change in the remaining time at an unchanged Position is a revision of the estimate, which is taken in over
    --  about Easing_Time and may briefly take the time shown outside those bounds. So is the change in those bounds
    --  when Revised says that the estimate may have changed since the last call although Position has too.
+   --
+   --  Paused says that the machine has made no progress since the last call, as the user has paused it. That time is
+   --  then not counted at all: the time shown neither counts down nor takes in revisions, and the time since the
+   --  machine reached Position leaves it out, so the countdown carries on from where it stood once Paused is False.
 
 private
 
@@ -301,7 +306,7 @@ private
       Started     : Boolean := False;
       Position    : Planner_Corner_ID := 0;
       Reached_At  : Time := 0.0 * s;
-      --  When the machine reached Position.
+      --  When the machine reached Position, moved later by the time it has since been paused.
       At_Position : Time := 0.0 * s;
       --  The argument of the last call.
       Last_Clock  : Time := 0.0 * s;

@@ -107,6 +107,57 @@ package body Prunt.Print_Time_Estimates.Test is
       Free (Estimate);
    end Test_Spread_Waits_Count_Exactly;
 
+   procedure Test_Irregular_Waits_Keep_Their_Lines (T : in out Trendy_Test.Operation'Class) is
+      Estimate : Timeline_Access := new Timeline (16);
+      Total    : Event_Count := 0;
+
+      procedure Count (Span : Wait_Span) is
+      begin
+         Total := @ + Span.Waits;
+         T.Assert (Span.First_Line = 100 and then Span.Last_Line = 100, "The remaining wait is reported at its line");
+      end Count;
+
+      procedure Wait (Line : File_Line_Count) is
+      begin
+         Add_Stop (Estimate.all, Line, "Waiting for heater", Unknown_Duration => True, Known_Duration => 0.0 * s);
+      end Wait;
+   begin
+      T.Register;
+      --  Waits separated by comments.
+      Start_Pass (Estimate.all, 0);
+      Wait (1);
+      Wait (100);
+      Finish_Pass (Estimate.all);
+      T.Assert (Remaining (Estimate.all, 0).Unknown_Waits = 2, "Both waits remain before the first");
+      T.Assert (Remaining (Estimate.all, 1).Unknown_Waits = 1, "One wait remains after the first");
+      T.Assert (Remaining (Estimate.all, 99).Unknown_Waits = 1, "The lines between hold no waits");
+      T.Assert (Remaining (Estimate.all, 100).Unknown_Waits = 0, "No wait remains after the last");
+      Iterate_Unknown_Waits (Estimate.all, 1, Count'Access);
+      T.Assert (Total = 1, "Iterating the waits counts the same");
+      Free (Estimate);
+
+      --  Consecutive lines with different counts of waits.
+      Estimate := new Timeline (16);
+      Start_Pass (Estimate.all, 0);
+      Wait (1);
+      Wait (1);
+      Wait (2);
+      Finish_Pass (Estimate.all);
+      T.Assert (Remaining (Estimate.all, 1).Unknown_Waits = 1, "Only the wait of the second line remains");
+      Free (Estimate);
+
+      --  Two waits on a line after a comment, then one on the next line.
+      Estimate := new Timeline (16);
+      Start_Pass (Estimate.all, 0);
+      Wait (2);
+      Wait (2);
+      Wait (3);
+      Finish_Pass (Estimate.all);
+      T.Assert (Remaining (Estimate.all, 1).Unknown_Waits = 3, "The comment holds no waits");
+      T.Assert (Remaining (Estimate.all, 2).Unknown_Waits = 1, "Only the wait of the last line remains");
+      Free (Estimate);
+   end Test_Irregular_Waits_Keep_Their_Lines;
+
    procedure Test_Error_Bound_Holds_When_Merged (T : in out Trendy_Test.Operation'Class) is
       Lines    : constant File_Line_Count := 20_000;
       Estimate : Timeline_Access := new Timeline (32);
@@ -526,6 +577,53 @@ package body Prunt.Print_Time_Estimates.Test is
       end loop;
    end Test_Countdown;
 
+   procedure Test_Countdown_Holds_While_Paused (T : in out Trendy_Test.Operation'Class) is
+      Display : Countdown;
+      Shown   : Time;
+      Held    : Boolean := True;
+   begin
+      T.Register;
+      --  A long segment, paused soon after the machine reaches its start, for longer than the segment takes.
+      Reset (Display);
+      Update (Display, 100.0 * s, 1, At_Position => 600.0 * s, At_Next => 100.0 * s, Shown => Shown);
+      Update (Display, 110.0 * s, 1, At_Position => 600.0 * s, At_Next => 100.0 * s, Shown => Shown);
+      T.Assert (Near (Shown, 590.0 * s), "The remaining time counts down before the pause");
+
+      for Update_Number in 1 .. 2_000 loop
+         Update
+           (Display,
+            110.0 * s + Dimensionless (Update_Number) * 0.5 * s,
+            1,
+            At_Position => 600.0 * s,
+            At_Next     => 100.0 * s,
+            Shown       => Shown,
+            Paused      => True);
+         Held := @ and then Near (Shown, 590.0 * s);
+      end loop;
+      T.Assert (Held, "The remaining time stands still while the machine is paused");
+
+      Update (Display, 1_120.0 * s, 1, At_Position => 600.0 * s, At_Next => 100.0 * s, Shown => Shown);
+      T.Assert (Near (Shown, 580.0 * s), "Once the machine moves again, the countdown carries on from where it stood");
+      Update (Display, 1_500.0 * s, 1, At_Position => 600.0 * s, At_Next => 100.0 * s, Shown => Shown);
+      T.Assert
+        (Near (Shown, 200.0 * s), "The pause is left out of the time since the machine reached the segment's start");
+      Update (Display, 1_600.0 * s, 1, At_Position => 600.0 * s, At_Next => 100.0 * s, Shown => Shown);
+      T.Assert (Near (Shown, 100.0 * s), "It reaches the next position's time left as the segment ends");
+
+      --  A pause from the moment the machine reaches a position.
+      Update (Display, 1_601.0 * s, 2, At_Position => 100.0 * s, At_Next => 50.0 * s, Shown => Shown, Paused => True);
+      Update (Display, 1_901.0 * s, 2, At_Position => 100.0 * s, At_Next => 50.0 * s, Shown => Shown, Paused => True);
+      T.Assert (Near (Shown, 100.0 * s), "A position reached while paused holds its time left");
+      Update (Display, 1_911.0 * s, 2, At_Position => 100.0 * s, At_Next => 50.0 * s, Shown => Shown);
+      T.Assert (Near (Shown, 90.0 * s), "It counts down from the resume");
+
+      Update
+        (Display, 1_912.0 * s, 2, At_Position => 200.0 * s, At_Next => 150.0 * s, Shown => Shown, Paused => True);
+      T.Assert (Near (Shown, 90.0 * s), "A revision during a pause is not taken in while it lasts");
+      Update (Display, 1_917.0 * s, 2, At_Position => 200.0 * s, At_Next => 150.0 * s, Shown => Shown);
+      T.Assert (Shown > 100.0 * s and then Shown < 185.0 * s, "It is taken in over Easing_Time after the resume");
+   end Test_Countdown_Holds_While_Paused;
+
    procedure Test_Summary (T : in out Trendy_Test.Operation'Class) is
       Estimate : Print_Time_Estimate;
    begin
@@ -580,6 +678,7 @@ package body Prunt.Print_Time_Estimates.Test is
    is ([Test_Exact_Without_Merging'Access,
         Test_Lines_Without_Time'Access,
         Test_Spread_Waits_Count_Exactly'Access,
+        Test_Irregular_Waits_Keep_Their_Lines'Access,
         Test_Error_Bound_Holds_When_Merged'Access,
         Test_Uniform_Lines_Merge_Without_Error'Access,
         Test_Runs_Of_Unknown_Waits'Access,
@@ -590,6 +689,7 @@ package body Prunt.Print_Time_Estimates.Test is
         Test_Total_Survives_Released_Points'Access,
         Test_Refining_Passes_Shrink_Errors_Ahead'Access,
         Test_Countdown'Access,
+        Test_Countdown_Holds_While_Paused'Access,
         Test_Summary'Access]);
 
 end Prunt.Print_Time_Estimates.Test;

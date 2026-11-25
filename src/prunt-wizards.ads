@@ -235,6 +235,9 @@ package Prunt.Wizards is
    type Runner_Session is mod 2**64;
    --  A period in which a wizard task takes runs, from Run_State.Open to Run_State.Close. 0 means no session.
 
+   type Cancellation_Number is mod 2**64;
+   --  The number of cancellations that Run_State.Request_Cancel has been told of.
+
    package Plot_Series_Vectors is new
      Ada.Containers.Vectors (Positive, Plot_Point_Vectors.Vector, Plot_Point_Vectors."=");
    package Plot_Data_Maps is new
@@ -275,17 +278,24 @@ package Prunt.Wizards is
       function Current_Session return Runner_Session;
       --  Return the open session, or 0 if there is none.
 
+      function Cancellation_Count return Cancellation_Number;
+      --  Return the number of cancellations that Request_Cancel has been told of.
+
       procedure Begin_Run
-        (Session    : Runner_Session;
-         Wizard     : Virtual_String;
-         Title      : Virtual_String;
-         Parameters : Wizard_Parameters;
-         Run        : Wizard_Run'Class;
-         Number     : out Run_Number;
-         Accepted   : out Boolean);
-      --  Start a run of Run unless one is active or session Session, which Current_Session returned before Run was
-      --  made, has ended. A run is so only started while a wizard task will take it, and only when Run was made from
-      --  modules of the controller run that this task serves. The previous run's results are discarded.
+        (Session       : Runner_Session;
+         Cancellations : Cancellation_Number;
+         Wizard        : Virtual_String;
+         Title         : Virtual_String;
+         Parameters    : Wizard_Parameters;
+         Run           : Wizard_Run'Class;
+         Number        : out Run_Number;
+         Accepted      : out Boolean);
+      --  Start a run of Run unless one is active, session Session, which Current_Session returned before Run was
+      --  made, has ended, or Request_Cancel has been called since Cancellation_Count returned Cancellations. A run is
+      --  so only started while a wizard task will take it, and only when Run was made from modules of the controller
+      --  run that this task serves. A caller that reads Cancellations before checking that no cancellation is in
+      --  progress so never starts a run after an overlapping cancellation has found no run to cancel. The previous
+      --  run's results are discarded.
 
       entry Next_Run (Run : out Wizard_Run_Holders.Holder; Number : out Run_Number);
       --  Wait for a run that Begin_Run started and hand it to the wizard task.
@@ -313,7 +323,7 @@ package Prunt.Wizards is
       --  Replace the data of series Series of plot Plot.
 
       procedure Request_Cancel (Run_Was_Active : out Boolean);
-      --  Cancel the active run, if any.
+      --  Cancel the active run, if any, and count the cancellation, so that Begin_Run refuses a run that it missed.
 
       function Is_Cancelled return Boolean;
       --  Return whether the active run has been cancelled.
@@ -343,6 +353,7 @@ package Prunt.Wizards is
       Session_Count    : Runner_Session := 0;
       Session_Open     : Boolean := False;
       --  The last session that Open began, and whether it is still open.
+      Cancel_Count     : Cancellation_Number := 0;
    end Run_State;
 
 end Prunt.Wizards;

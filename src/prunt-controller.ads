@@ -969,7 +969,8 @@ private
 
    procedure Handle_Wizard_Request
      (Action : String; Request : Virtual_String; Status : out Positive; Response : out Virtual_String);
-   --  Start, answer, cancel or dismiss a setup wizard run for the web server.
+   --  Start, answer, cancel or dismiss a setup wizard run for the web server. Cancelling waits as Cancel_Gcode does,
+   --  so the web server does it from its cancellation task.
 
    package My_Web_Server is new
      Web_Server
@@ -1085,6 +1086,8 @@ private
       function Is_Active (Command_ID : Gcode_Command_ID) return Boolean;
       function Any_Active return Boolean;
       --  Return whether an interactive command or control request is queued or running.
+      function Others_Active (Command_ID : Gcode_Command_ID) return Boolean;
+      --  Return whether an interactive command or control request other than Command_ID is queued or running.
       procedure Cancel_All (Command_IDs : out Gcode_Command_ID_Vectors.Vector);
       procedure Reset;
    private

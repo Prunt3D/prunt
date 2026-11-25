@@ -98,7 +98,8 @@ generic
      procedure Handle_Wizard_Request
        (Action : String; Request : Virtual_String; Status : out Positive; Response : out Virtual_String);
    --  Handle POST wizard/Action with body Request. Status is the HTTP status. Response is JSON for status 200 and
-   --  text otherwise.
+   --  text otherwise. Action "cancel" calls Cancel_Gcode when Request names the running setup wizard, and so is only
+   --  called from Canceller.
    Port : GNAT.Sockets.Port_Type;
 package Prunt.Web_Server is
 
@@ -273,7 +274,7 @@ private
       Upload_Finish             : Upload_Finish_ID := No_Upload_Finish;
       --  The received upload that Upload_Finisher is writing to storage and moving into place, which the reply to this
       --  request waits for, or No_Upload_Finish.
-      --  POST /cancel requests:
+      --  POST /cancel and POST wizard/cancel requests:
       Cancellation_Queued       : Boolean := False;
       --  Whether this request has handed its cancellation to Canceller, whose result the reply waits for.
       --  GET /uploads requests:
@@ -446,28 +447,43 @@ private
    --  Job.Descriptor. On failure before the upload is moved into place its temporary file is deleted and the
    --  destination is left as it was. Never raises.
 
+   type Cancellation_Kind is (Gcode_Cancellation, Wizard_Cancellation);
+   --  Whether a call is for POST /cancel, which calls Cancel_Gcode, or for POST wizard/cancel, which calls
+   --  Handle_Wizard_Request so that the run is checked against the one the request names just before it is
+   --  cancelled.
+
+   type Cancellation_Job is record
+      Kind           : Cancellation_Kind := Gcode_Cancellation;
+      Wizard_Request : Ada.Strings.Unbounded.Unbounded_String;
+      --  The UTF-8 body of a POST wizard/cancel request, naming the run to cancel.
+   end record;
+
    type Cancellation_Result is record
-      Succeeded : Boolean := False;
-      Error     : Ada.Strings.Unbounded.Unbounded_String;
-      --  The information of the exception that Cancel_Gcode raised, or empty when it returned.
+      Succeeded       : Boolean := False;
+      --  What Cancel_Gcode returned, for a G-code cancellation.
+      Wizard_Status   : Positive := 500;
+      Wizard_Response : Ada.Strings.Unbounded.Unbounded_String;
+      --  The HTTP status and UTF-8 response that Handle_Wizard_Request returned, for a wizard cancellation.
+      Error           : Ada.Strings.Unbounded.Unbounded_String;
+      --  The information of the exception that the call raised, or empty when it returned.
    end record;
 
    type Cancellation_State is (No_Cancellation, Cancellation_Waiting, Cancellation_Running, Cancellation_Finished);
 
    protected Cancellations is
-      --  The socket server's worker task hands each POST /cancel to Canceller here. Cancel_Gcode only returns once the
-      --  machine has stopped and the hardware has executed everything queued for it, which can take seconds, or longer
-      --  while a homing move waits for its switch, and on the worker every other request would wait for it, the
-      --  emergency stop's too. As for Upload_Finishes, the worker must never wait for Canceller: everything here
-      --  except Stop_Waiting returns at once, and Stop_Waiting only waits while Canceller is waking the client that
-      --  stops waiting.
+      --  The socket server's worker task hands each POST /cancel and POST wizard/cancel to Canceller here. Both call
+      --  Cancel_Gcode, which only returns once the machine has stopped and the hardware has executed everything
+      --  queued for it, which can take seconds, or longer while a homing move waits for its switch, and on the worker
+      --  every other request would wait for it, the emergency stop's too. As for Upload_Finishes, the worker must
+      --  never wait for Canceller: everything here except Stop_Waiting returns at once, and Stop_Waiting only waits
+      --  while Canceller is waking the client that stops waiting.
 
-      procedure Submit (Client : Prunt_Client_Access; Queued : out Boolean);
-      --  Queue a call of Cancel_Gcode for Client, which is woken once the result can be taken. Queued is False, and
-      --  nothing is queued, while the call for another request has not finished or its result has not been taken.
+      procedure Submit (Client : Prunt_Client_Access; Job : Cancellation_Job; Queued : out Boolean);
+      --  Queue the call that Job describes for Client, which is woken once the result can be taken. Queued is False,
+      --  and nothing is queued, while the call for another request has not finished or its result has not been taken.
 
-      entry Next;
-      --  Wait for a queued call and mark it as running.
+      entry Next (Job : out Cancellation_Job);
+      --  Wait for a queued call, mark it as running and return it.
 
       procedure Complete (Result : Cancellation_Result; Wake : out Prunt_Client_Access);
       --  Record the result of the running call and return the client to wake, or null when it has stopped waiting. A
@@ -488,13 +504,15 @@ private
       State     : Cancellation_State := No_Cancellation;
       Waiter    : Prunt_Client_Access := null;
       --  The client that the queued, running or finished call is for, or null once it has stopped waiting.
+      Job       : Cancellation_Job;
+      --  The queued call, kept until Next returns it.
       Result    : Cancellation_Result;
       Waking    : Prunt_Client_Access := null;
       Releasing : Prunt_Client_Access := null;
    end Cancellations;
 
    task Canceller;
-   --  Run each call of Cancel_Gcode queued in Cancellations, then wake the client waiting to reply.
+   --  Run each call queued in Cancellations, then wake the client waiting to reply.
 
    task Server;
 

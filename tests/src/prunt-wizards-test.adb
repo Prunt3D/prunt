@@ -62,10 +62,24 @@ package body Prunt.Wizards.Test is
       T.Assert (not State.Is_Active and then State.Snapshot.Phase = No_Run, "A new state has no run");
 
       State.Begin_Run
-        (State.Current_Session, "test", "Test", String_Maps.Empty_Map, Test_Run'(null record), Number, Accepted);
+        (State.Current_Session,
+         State.Cancellation_Count,
+         "test",
+         "Test",
+         String_Maps.Empty_Map,
+         Test_Run'(null record),
+         Number,
+         Accepted);
       T.Assert (Accepted and then State.Is_Active, "A run starts when none is active");
       State.Begin_Run
-        (State.Current_Session, "other", "Other", String_Maps.Empty_Map, Test_Run'(null record), Second, Accepted);
+        (State.Current_Session,
+         State.Cancellation_Count,
+         "other",
+         "Other",
+         String_Maps.Empty_Map,
+         Test_Run'(null record),
+         Second,
+         Accepted);
       T.Assert (not Accepted, "A second run is refused while one is active");
 
       State.Next_Run (Taken, Taken_Number);
@@ -103,7 +117,14 @@ package body Prunt.Wizards.Test is
       T.Assert (Accepted and then State.Snapshot.Phase = No_Run, "A dismissed run is forgotten");
 
       State.Begin_Run
-        (State.Current_Session, "test", "Test", String_Maps.Empty_Map, Test_Run'(null record), Second, Accepted);
+        (State.Current_Session,
+         State.Cancellation_Count,
+         "test",
+         "Test",
+         String_Maps.Empty_Map,
+         Test_Run'(null record),
+         Second,
+         Accepted);
       T.Assert (Accepted and then Second /= Number, "A later run gets a new number");
    end Test_Run_Lifecycle;
 
@@ -115,15 +136,38 @@ package body Prunt.Wizards.Test is
       Answer         : Wizard_Answer;
       Was_Cancelled  : Boolean;
       Result         : Answer_Result;
+      Before         : Cancellation_Number;
    begin
       T.Register;
       State.Open;
 
+      --  As a wizard start that read the count, and saw no cancellation in progress, before a cancellation began.
+      Before := State.Cancellation_Count;
       State.Request_Cancel (Run_Was_Active);
-      T.Assert (not Run_Was_Active and then not State.Is_Cancelled, "Cancelling without a run does nothing");
+      T.Assert (not Run_Was_Active and then not State.Is_Cancelled, "Cancelling without a run cancels no run");
+      T.Assert (State.Cancellation_Count /= Before, "A cancellation without a run is still counted");
 
       State.Begin_Run
-        (State.Current_Session, "test", "Test", String_Maps.Empty_Map, Test_Run'(null record), Number, Accepted);
+        (State.Current_Session,
+         Before,
+         "test",
+         "Test",
+         String_Maps.Empty_Map,
+         Test_Run'(null record),
+         Number,
+         Accepted);
+      T.Assert
+        (not Accepted and then not State.Is_Active, "A run made before a cancellation that found no run is refused");
+
+      State.Begin_Run
+        (State.Current_Session,
+         State.Cancellation_Count,
+         "test",
+         "Test",
+         String_Maps.Empty_Map,
+         Test_Run'(null record),
+         Number,
+         Accepted);
       State.Show_Step (Step_With_Actions, Wanting_Answer => True);
       State.Request_Cancel (Run_Was_Active);
       T.Assert (Run_Was_Active and then State.Is_Cancelled, "An active run is cancelled");
@@ -152,7 +196,14 @@ package body Prunt.Wizards.Test is
       State.Open;
 
       State.Begin_Run
-        (State.Current_Session, "test", "Test", String_Maps.Empty_Map, Test_Run'(null record), Number, Accepted);
+        (State.Current_Session,
+         State.Cancellation_Count,
+         "test",
+         "Test",
+         String_Maps.Empty_Map,
+         Test_Run'(null record),
+         Number,
+         Accepted);
       State.Begin_Motion (Motion);
       T.Assert (State.Snapshot.Phase = Working, "A run is working during its motion");
 
@@ -244,7 +295,15 @@ package body Prunt.Wizards.Test is
       State.Open;
 
       Params.Include ("Axis", "X_AXIS");
-      State.Begin_Run (State.Current_Session, "test", "Test", Params, Test_Run'(null record), Number, Accepted);
+      State.Begin_Run
+        (State.Current_Session,
+         State.Cancellation_Count,
+         "test",
+         "Test",
+         Params,
+         Test_Run'(null record),
+         Number,
+         Accepted);
       State.Show_Step (Step_With_Actions, Wanting_Answer => True);
       Points.Append (Plot_Point'(X => 1.0, Y => 2.0));
       Points.Append (Plot_Point'(X => 3.0, Y => 4.0));
@@ -348,7 +407,15 @@ package body Prunt.Wizards.Test is
         (Wizard_Widget'
            (Kind => Table_Widget, ID => "checks", Label => "", Columns => ["A", "B"], Rows => [["1", "2"]]));
 
-      State.Begin_Run (State.Current_Session, "test", "Test", Params, Test_Run'(null record), Number, Accepted);
+      State.Begin_Run
+        (State.Current_Session,
+         State.Cancellation_Count,
+         "test",
+         "Test",
+         Params,
+         Test_Run'(null record),
+         Number,
+         Accepted);
       State.Show_Step (Step, Wanting_Answer => True);
       Widgets := JSON.Get_Array (JSON.Get (JSON.Read (Snapshot_JSON (State.Snapshot)), "Step"), "Widgets");
 
@@ -410,13 +477,22 @@ package body Prunt.Wizards.Test is
       T.Register;
 
       T.Assert (State.Current_Session = 0, "There is no session at first");
-      State.Begin_Run (0, "test", "Test", String_Maps.Empty_Map, Test_Run'(null record), Number, Accepted);
+      State.Begin_Run
+        (0, State.Cancellation_Count, "test", "Test", String_Maps.Empty_Map, Test_Run'(null record), Number, Accepted);
       T.Assert (not Accepted and then not State.Is_Active, "No run starts without a session");
 
       State.Open;
       Earlier := State.Current_Session;
       T.Assert (Earlier /= 0, "Open begins a session");
-      State.Begin_Run (Earlier, "test", "Test", String_Maps.Empty_Map, Test_Run'(null record), Number, Accepted);
+      State.Begin_Run
+        (Earlier,
+         State.Cancellation_Count,
+         "test",
+         "Test",
+         String_Maps.Empty_Map,
+         Test_Run'(null record),
+         Number,
+         Accepted);
       T.Assert (Accepted, "A run starts in the open session");
 
       State.Close ("Stopped.", Ended_Run);
@@ -435,15 +511,38 @@ package body Prunt.Wizards.Test is
       State.Close ("Stopped.", Ended_Run);
       T.Assert (not Ended_Run, "Closing again ends no run");
 
-      State.Begin_Run (Earlier, "test", "Test", String_Maps.Empty_Map, Test_Run'(null record), Number, Accepted);
+      State.Begin_Run
+        (Earlier,
+         State.Cancellation_Count,
+         "test",
+         "Test",
+         String_Maps.Empty_Map,
+         Test_Run'(null record),
+         Number,
+         Accepted);
       T.Assert (not Accepted and then not State.Is_Active, "A run made in a closed session is refused");
 
       State.Open;
       T.Assert (State.Current_Session not in 0 | Earlier, "A later session differs from the earlier one");
-      State.Begin_Run (Earlier, "test", "Test", String_Maps.Empty_Map, Test_Run'(null record), Number, Accepted);
+      State.Begin_Run
+        (Earlier,
+         State.Cancellation_Count,
+         "test",
+         "Test",
+         String_Maps.Empty_Map,
+         Test_Run'(null record),
+         Number,
+         Accepted);
       T.Assert (not Accepted and then not State.Is_Active, "A later session refuses a run made in an earlier one");
       State.Begin_Run
-        (State.Current_Session, "test", "Test", String_Maps.Empty_Map, Test_Run'(null record), Number, Accepted);
+        (State.Current_Session,
+         State.Cancellation_Count,
+         "test",
+         "Test",
+         String_Maps.Empty_Map,
+         Test_Run'(null record),
+         Number,
+         Accepted);
       T.Assert (Accepted, "A run made in the later session starts");
    end Test_Sessions;
 

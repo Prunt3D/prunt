@@ -27,11 +27,12 @@ package body Prunt.Gcode_Queues.Test is
 
    function Not_Running return Boolean
    is (False);
-   --  For Try_Set_File: no file that the queue no longer knows about is still running.
+   --  For Try_Set_File and Try_Set_Estimate: no G-code that the queue no longer knows about is still running.
 
    function Still_Running return Boolean
    is (True);
-   --  For Try_Set_File: a file whose lines have all been read is still running.
+   --  For Try_Set_File and Try_Set_Estimate: G-code that the queue has handed out, such as a file whose lines have
+   --  all been read or a dispatched command, is still running.
 
    procedure Test_Barrier_False (T : in out Trendy_Test.Operation'Class) is
    begin
@@ -222,9 +223,9 @@ package body Prunt.Gcode_Queues.Test is
       --  The empty command occupies the queue as any other command does.
       Q.Try_Set_Command ("G28", 6, Succeeded);
       T.Assert (not Succeeded, "A queued empty command should block another command");
-      Q.Try_Set_Control (Feedrate, 7, Result);
+      Q.Try_Set_Control (Feedrate, 7, Not_Running'Access, Result);
       T.Assert (Result = Machine_Control.Control_Busy, "A queued empty command should block control requests");
-      Q.Try_Set_Estimate (+Filename, Succeeded);
+      Q.Try_Set_Estimate (+Filename, Not_Running'Access, Succeeded);
       T.Assert (not Succeeded, "A queued empty command should block estimates");
       Q.Try_Claim ("Calibrating", Succeeded);
       T.Assert (not Succeeded, "A queue with an empty command waiting cannot be claimed");
@@ -296,9 +297,9 @@ package body Prunt.Gcode_Queues.Test is
       T.Assert (not Succeeded, "A claimed queue rejects files");
       Q.Try_Set_Command ("G28", 1, Succeeded);
       T.Assert (not Succeeded, "A claimed queue rejects commands");
-      Q.Try_Set_Estimate (+Filename, Succeeded);
+      Q.Try_Set_Estimate (+Filename, Not_Running'Access, Succeeded);
       T.Assert (not Succeeded, "A claimed queue rejects estimates");
-      Q.Try_Set_Control (Feedrate, 1, Result);
+      Q.Try_Set_Control (Feedrate, 1, Not_Running'Access, Result);
       T.Assert (Result = Machine_Control.Queue_Claimed, "A claimed queue rejects even live control requests");
 
       Q.Cancel_All;
@@ -319,7 +320,7 @@ package body Prunt.Gcode_Queues.Test is
       T.Assert (not Succeeded, "A queue with a file running cannot be claimed");
       Q.Cancel_File;
 
-      Q.Try_Set_Control (Feedrate, 3, Result);
+      Q.Try_Set_Control (Feedrate, 3, Not_Running'Access, Result);
       T.Assert (Result = Machine_Control.Accepted, "A released queue accepts control requests again");
       Q.Try_Claim ("Calibrating", Succeeded);
       T.Assert (not Succeeded, "A queue with a control request waiting cannot be claimed");
@@ -917,9 +918,9 @@ package body Prunt.Gcode_Queues.Test is
       --  The consumer has not tracked the first file yet, so nothing outside the queue knows that it runs.
       Q.Try_Set_File (+Second_Name, Not_Running'Access, Succeeded);
       T.Assert (not Succeeded, "No file is queued while the last one is starting");
-      Q.Try_Set_Control ((Kind => Machine_Control.Motors_Off_Request), 1, Result);
+      Q.Try_Set_Control ((Kind => Machine_Control.Motors_Off_Request), 1, Not_Running'Access, Result);
       T.Assert (Result = Machine_Control.Gcode_Busy, "No control request is queued while a file is starting");
-      Q.Try_Set_Estimate (+Second_Name, Succeeded);
+      Q.Try_Set_Estimate (+Second_Name, Not_Running'Access, Succeeded);
       T.Assert (not Succeeded, "No estimate is queued while a file is starting");
       Q.Try_Claim ("Calibrating", Succeeded);
       T.Assert (not Succeeded, "The queue is not claimed while a file is starting");
@@ -1006,12 +1007,12 @@ package body Prunt.Gcode_Queues.Test is
       File.Put_Line ("G1 X10");
       File.Close;
 
-      Q.Try_Set_Estimate (+"no_such_file_for_an_estimate", Succeeded);
+      Q.Try_Set_Estimate (+"no_such_file_for_an_estimate", Not_Running'Access, Succeeded);
       T.Assert (not Succeeded, "A file that can not be opened is not estimated");
 
-      Q.Try_Set_Estimate (+Filename, Succeeded);
+      Q.Try_Set_Estimate (+Filename, Not_Running'Access, Succeeded);
       T.Assert (Succeeded, "An idle queue accepts an estimate");
-      Q.Try_Set_Estimate (+Filename, Succeeded);
+      Q.Try_Set_Estimate (+Filename, Not_Running'Access, Succeeded);
       T.Assert (not Succeeded, "Only one estimate is queued at a time");
       Q.Take_Pending_Estimate (Reader);
       T.Assert (not Is_Open (Reader), "The reader is only handed over once Get_Next_Line has returned the estimate");
@@ -1035,19 +1036,34 @@ package body Prunt.Gcode_Queues.Test is
       Q.Get_Next_Line (Line, Source, End_Of_Item, Stopped);
       T.Assert (Source.Kind = Command_Item and then Line = "G28", "The command follows the estimate");
 
+      --  The queue no longer holds a command once it has handed it out, but it may still run, such as a long dwell.
+      Q.Try_Set_Command (+"G4 S60", 8, Succeeded);
+      T.Assert (Succeeded, "Failed to queue command");
+      Q.Get_Next_Line (Line, Source, End_Of_Item, Stopped);
+      T.Assert (Source.Kind = Command_Item and then Line = "G4 S60", "The dwell is handed out");
+      Q.Finish_Item;
+      Q.Try_Set_Estimate (+Filename, Still_Running'Access, Succeeded);
+      T.Assert (not Succeeded, "An estimate is refused while G-code that was handed out still runs");
+      select
+         Q.Get_Next_Line (Line, Source, End_Of_Item, Stopped);
+         T.Fail ("A refused estimate is not queued");
+      else
+         null;
+      end select;
+
       Q.Try_Set_File (+Filename, Not_Running'Access, Succeeded);
       T.Assert (Succeeded, "Failed to queue file");
-      Q.Try_Set_Estimate (+Filename, Succeeded);
+      Q.Try_Set_Estimate (+Filename, Not_Running'Access, Succeeded);
       T.Assert (not Succeeded, "An estimate is refused while a file is queued");
       Q.Cancel_All;
 
-      Q.Try_Set_Estimate (+Filename, Succeeded);
+      Q.Try_Set_Estimate (+Filename, Not_Running'Access, Succeeded);
       T.Assert (Succeeded, "An idle queue accepts an estimate again");
       Q.Get_Next_Line (Line, Source, End_Of_Item, Stopped);
       Q.Cancel_All;
       Q.Take_Pending_Estimate (Reader);
       T.Assert (not Is_Open (Reader), "Cancelling closes an estimate that was not taken");
-      Q.Try_Set_Estimate (+Filename, Succeeded);
+      Q.Try_Set_Estimate (+Filename, Not_Running'Access, Succeeded);
       T.Assert (Succeeded, "A cancelled estimate does not block the next");
       Q.Cancel_All;
    end Test_Estimate_Item;
@@ -1079,11 +1095,11 @@ package body Prunt.Gcode_Queues.Test is
       File.Close;
 
       --  An idle queue takes one request at a time and hands it out with its ID and no line.
-      Q.Try_Set_Control (Jog, 7, Result);
+      Q.Try_Set_Control (Jog, 7, Not_Running'Access, Result);
       T.Assert (Result = Machine_Control.Accepted, "An idle queue accepts a jog");
-      Q.Try_Set_Control (Motors_Off, 8, Result);
+      Q.Try_Set_Control (Motors_Off, 8, Not_Running'Access, Result);
       T.Assert (Result = Machine_Control.Control_Busy, "A second request waits for the first to start");
-      Q.Try_Set_Estimate (+Filename, Succeeded);
+      Q.Try_Set_Estimate (+Filename, Not_Running'Access, Succeeded);
       T.Assert (not Succeeded, "An estimate is refused while a request is queued");
       Q.Get_Next_Line (Line, Source, End_Of_Item, Stopped);
       T.Assert (not Stopped and then Source.Kind = Control_Item, "The request is handed out");
@@ -1100,27 +1116,39 @@ package body Prunt.Gcode_Queues.Test is
       --  A queued command keeps its place ahead of a later request.
       Q.Try_Set_Command ("G28", 1, Succeeded);
       T.Assert (Succeeded, "Failed to queue command");
-      Q.Try_Set_Control (Motors_Off, 8, Result);
+      Q.Try_Set_Control (Motors_Off, 8, Not_Running'Access, Result);
       T.Assert (Result = Machine_Control.Control_Busy, "A request waits for a queued command to start");
       Q.Get_Next_Line (Line, Source, End_Of_Item, Stopped);
       T.Assert (Source.Kind = Command_Item, "The command comes first");
 
+      --  The queue no longer holds a command once it has handed it out, but it may still run, such as a long dwell.
+      Q.Finish_Item;
+      Q.Try_Set_Control (Motors_Off, 8, Still_Running'Access, Result);
+      T.Assert
+        (Result = Machine_Control.Machine_Busy, "A request is refused while a command that was handed out still runs");
+      select
+         Q.Get_Next_Line (Line, Source, End_Of_Item, Stopped);
+         T.Fail ("A refused request is not queued");
+      else
+         null;
+      end select;
+
       --  While a file is open, no request is accepted.
       Q.Try_Set_File (+Filename, Not_Running'Access, Succeeded);
       T.Assert (Succeeded, "Failed to queue file");
-      Q.Try_Set_Control (Jog, 9, Result);
+      Q.Try_Set_Control (Jog, 9, Not_Running'Access, Result);
       T.Assert (Result = Machine_Control.Gcode_Busy, "A jog is refused while a file is queued");
       Q.Get_Next_Line (Line, Source, End_Of_Item, Stopped);
       T.Assert (Source.Kind = File_Item and then Line = "G1 X1", "Wrong first file line");
       Q.Take_Estimate_Reader (Reader);
       Close (Reader);
-      Q.Try_Set_Control (Motors_Off, 10, Result);
+      Q.Try_Set_Control (Motors_Off, 10, Not_Running'Access, Result);
       T.Assert (Result = Machine_Control.Gcode_Busy, "Motors off is refused while a file runs");
       Q.Get_Next_Line (Line, Source, End_Of_Item, Stopped);
       T.Assert (Source.Kind = File_Item and then Line = "G1 X2" and then End_Of_Item, "The file goes on");
 
       --  A file set while an accepted request waits comes after it, and the request says so.
-      Q.Try_Set_Control (Jog, 11, Result);
+      Q.Try_Set_Control (Jog, 11, Not_Running'Access, Result);
       T.Assert (Result = Machine_Control.Accepted, "A jog is accepted once the file has been read");
       Q.Try_Set_File (+Filename, Not_Running'Access, Succeeded);
       T.Assert (Succeeded, "Failed to queue the file again");
@@ -1132,7 +1160,7 @@ package body Prunt.Gcode_Queues.Test is
 
       --  Cancelling drops a queued request and makes a handed out one stale.
       T.Assert (Q.Line_Is_Stale (Stale), "A request handed out before Cancel_All is stale");
-      Q.Try_Set_Control (Motors_Off, 12, Result);
+      Q.Try_Set_Control (Motors_Off, 12, Not_Running'Access, Result);
       T.Assert (Result = Machine_Control.Accepted, "Failed to queue a request after cancelling");
       Q.Cancel_All;
       select
@@ -1141,7 +1169,7 @@ package body Prunt.Gcode_Queues.Test is
       else
          null;
       end select;
-      Q.Try_Set_Control (Motors_Off, 13, Result);
+      Q.Try_Set_Control (Motors_Off, 13, Not_Running'Access, Result);
       T.Assert (Result = Machine_Control.Accepted, "A cancelled request does not block the next");
       Q.Cancel_All;
    end Test_Control_Item;

@@ -1,0 +1,42 @@
+{
+  "description": "Run a file whose last line is an M109 heater wait after its only move. The queue has read the whole file and the move has run, but another file is still refused while the heater waits, as the status page shows the first file running until then. Once the heater reaches its target, the next file runs.",
+  "config": {
+    "Thermistors": {
+      "Thermistors": {
+        "DUMMY_THERMISTOR": { "Sensor_Model": { "Kind": { "Selected": "Generic_3950" } } }
+      }
+    },
+    "Heaters": {
+      "Heaters": {
+        "DUMMY_HEATER": {
+          "Kind": { "Selected": "Enabled", "Children": { "Enabled": { "Thermistor": "DUMMY_THERMISTOR" } } }
+        }
+      },
+      "Gcode_Defaults": {
+        "Hotend": { "Kind": { "Selected": "Enabled", "Children": { "Enabled": { "Heater": "DUMMY_HEATER" } } } }
+      }
+    }
+  },
+  "actions": [
+    { "kind": "submit_gcode", "command": "G28" },
+    { "kind": "wait_idle", "timeout_s": 5.0 },
+    { "kind": "submit_gcode_file", "commands": ["G1 X10 F3000", "M109 S123"] },
+    {
+      "kind": "wait_for_event",
+      "event": { "kind": "heater", "label": "set_temperature", "target": "DUMMY_HEATER", "value": "1.23000000000000E+02" },
+      "timeout_s": 20.0
+    },
+    { "kind": "advance_by_s", "duration_s": 1.0 },
+    { "kind": "check_position", "position": { "X": 10.0, "Y": 0.0, "Z": 0.0, "E": 0.0 }, "tolerance": 0.05 },
+    { "kind": "submit_gcode_file", "commands": ["G1 Y20 F3000"], "expect_rejected": true },
+    { "kind": "set_thermistor_temperature", "temperature_c": 124.0 },
+    { "kind": "wait_idle", "timeout_s": 20.0 },
+    { "kind": "submit_gcode_file", "commands": ["G1 Y20 F3000"] },
+    { "kind": "wait_idle", "timeout_s": 20.0 }
+  ],
+  "expect": {
+    "final_position": { "X": 10.0, "Y": 20.0, "Z": 0.0, "E": 0.0 },
+    "position_tolerance": 0.05,
+    "estimate": { "unknown_waits": 0, "problem_line": 0, "finished": true }
+  }
+}

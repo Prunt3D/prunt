@@ -314,20 +314,27 @@ package body Prunt.Wizards is
          return (if Session_Open then Session_Count else 0);
       end Current_Session;
 
+      function Cancellation_Count return Cancellation_Number is
+      begin
+         return Cancel_Count;
+      end Cancellation_Count;
+
       procedure Begin_Run
-        (Session    : Runner_Session;
-         Wizard     : Virtual_String;
-         Title      : Virtual_String;
-         Parameters : Wizard_Parameters;
-         Run        : Wizard_Run'Class;
-         Number     : out Run_Number;
-         Accepted   : out Boolean) is
+        (Session       : Runner_Session;
+         Cancellations : Cancellation_Number;
+         Wizard        : Virtual_String;
+         Title         : Virtual_String;
+         Parameters    : Wizard_Parameters;
+         Run           : Wizard_Run'Class;
+         Number        : out Run_Number;
+         Accepted      : out Boolean) is
       begin
          Number := 0;
          Accepted :=
            Session_Open
            and then Session /= 0
            and then Session = Session_Count
+           and then Cancellations = Cancel_Count
            and then Current.Phase not in Active_Run_Phase;
          if not Accepted then
             return;
@@ -432,6 +439,7 @@ package body Prunt.Wizards is
 
       procedure Request_Cancel (Run_Was_Active : out Boolean) is
       begin
+         Cancel_Count := @ + 1;
          Run_Was_Active := Current.Phase in Active_Run_Phase;
          if Run_Was_Active then
             Cancel_Requested := True;

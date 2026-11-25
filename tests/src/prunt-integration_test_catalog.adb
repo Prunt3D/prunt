@@ -180,6 +180,8 @@ package body Prunt.Integration_Test_Catalog is
        To_Unbounded_String ("integration_scenarios/file_invalid_utf8_line.json")),
       (To_Unbounded_String ("integration.file_refused_while_running"),
        To_Unbounded_String ("integration_scenarios/file_refused_while_running.json")),
+      (To_Unbounded_String ("integration.file_refused_during_final_heater_wait"),
+       To_Unbounded_String ("integration_scenarios/file_refused_during_final_heater_wait.json")),
       (To_Unbounded_String ("integration.estimate_heater_wait"),
        To_Unbounded_String ("integration_scenarios/estimate_heater_wait.json")),
       (To_Unbounded_String ("integration.estimate_progress_refined"),

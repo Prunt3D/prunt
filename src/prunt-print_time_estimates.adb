@@ -36,6 +36,14 @@ package body Prunt.Print_Time_Estimates is
    function Merge_Reasons (Left, Right : Reason_Tag) return Reason_Tag
    is (if Left = No_Reason then Right elsif Right = No_Reason or else Left = Right then Left else Several_Reasons);
 
+   function Has_Waits_On_Each_Line (This : Timeline; Point : Knot_Index; Waits : Event_Count) return Boolean
+   is ((This.Spread (Point) or else This.Lines (Point) - This.Lines (This.Prev (Point)) = 1)
+       and then This.Waits (Point) mod Waits = 0
+       and then This.Waits (Point) / Waits = Event_Count (This.Lines (Point) - This.Lines (This.Prev (Point))))
+   with Pre => This.Prev (Point) /= No_Knot and then Waits > 0;
+   --  Return whether the span that ends at Point, which must have a point before it, holds Waits waits on each of its
+   --  lines. A span that holds all of its waits at its last line does so only if it is one line long.
+
    --  Min-heap of mergeable points, ordered by Costs.
 
    procedure Heap_Swap (This : in out Timeline; I, J : Knot_Index);
@@ -289,12 +297,15 @@ package body Prunt.Print_Time_Estimates is
    begin
       if Waits > 0
         and then Tail /= This.Curves (Slot).Head
-        and then This.Waits (Tail) > 0
+        and then Line = This.Lines (Tail) + 1
         and then This.Times (Tail) = At_Time
         and then This.Times (This.Prev (Tail)) = At_Time
+        and then Has_Waits_On_Each_Line (This, Tail, Waits)
       then
-         --  Waits with no time between them or since the start of the tail's span: extending that span over this
-         --  line is exact, so a run of them takes one point.
+         --  Equal counts of waits on consecutive lines, with no time between them or since the start of the tail's
+         --  span: spreading the waits evenly over that span extended over this line puts each on its own line, so a
+         --  run of them takes one point. Other waits keep a point each until the pool is full, as spreading them would
+         --  put some on other lines and change the counts that Remaining gives.
          This.Lines (Tail) := Line;
          This.Waits (Tail) := @ + Waits;
          This.Reasons (Tail) := Merge_Reasons (This.Reasons (Tail), Reason);
@@ -764,7 +775,8 @@ package body Prunt.Print_Time_Estimates is
       At_Position : Time;
       At_Next     : Time;
       Shown       : out Time;
-      Revised     : Boolean := False)
+      Revised     : Boolean := False;
+      Paused      : Boolean := False)
    is
       Low     : constant Time := Time'Min (At_Next, At_Position);
       High    : constant Time := At_Position;
@@ -788,6 +800,12 @@ package body Prunt.Print_Time_Estimates is
       end if;
 
       Step := Time'Max (0.0 * s, Clock - This.Last_Clock);
+      if Paused then
+         --  Rebase the countdown's clock past the pause, so that the time shown stands still and counts down from
+         --  there once the machine moves again.
+         This.Reached_At := @ + Step;
+         Step := 0.0 * s;
+      end if;
       --  Keep Easing_Time / (Step + Easing_Time) of what is left to take in, which composes almost like exponential
       --  decay without calling into the math library.
       Keep := Easing_Time / (Step + Easing_Time);
