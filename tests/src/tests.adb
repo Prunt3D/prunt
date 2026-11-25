@@ -36,7 +36,9 @@ with Prunt.Default_Modules.Input_Switches;
 with Prunt.Default_Modules.Input_Switches.Test;
 with Prunt.Default_Modules.Heaters;
 with Prunt.Default_Modules.Heaters.Test;
+with Prunt.Default_Modules.Input_Shapers;
 with Prunt.Default_Modules.Homing.No_Input_Switches_Test;
+with Prunt.Default_Modules.Input_Shapers.Test;
 with Prunt.Default_Modules.Config_Saving;
 with Prunt.Default_Modules.Idle_Emitter;
 with Prunt.Default_Modules.Machine_Idle_Timeout;
@@ -209,6 +211,10 @@ procedure Tests is
         Kinematics_Module          => Excessive_Extrusion_Kinematics,
         Pending_State_Queue_Length => 10);
    package Excessive_Extrusion_Test is new Excessive_Extrusion_Motion.Test;
+   package Input_Shapers_Module is new
+     Machine_Idle_Timeout_Test_Default_Modules.Input_Shapers
+       (Config_Saving_Module => Machine_Idle_Timeout_Test_Config_Saving,
+   package Input_Shapers_Test is new Input_Shapers_Module.Test;
    Power_Trace : VSS.Strings.Virtual_String;
 
    procedure Turn_Power_On is
@@ -449,6 +455,7 @@ begin
    Trendy_Test.Register (Machine_Idle_Timeout_Test.All_Tests);
    Trendy_Test.Register (Cold_Extrusion_Test.All_Tests);
    Trendy_Test.Register (Excessive_Extrusion_Test.All_Tests);
+   Trendy_Test.Register (Input_Shapers_Test.All_Tests);
    Trendy_Test.Register (TMC2240_Drivers_Test.All_Tests);
    Trendy_Test.Register (Thermistors_Module_Test.All_Tests);
    Trendy_Test.Register (Tachometers_Module_Test.All_Tests);

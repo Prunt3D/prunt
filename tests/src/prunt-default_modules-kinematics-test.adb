@@ -18,7 +18,9 @@
 --------------------------------------------------
 
 with Trendy_Test; use Trendy_Test;
+with Prunt.JSON;
 with Prunt.Motion_Planner;
+with Prunt.Worker_Release_Test_Support;
 with VSS.Strings.Conversions;
 
 package body Prunt.Default_Modules.Kinematics.Test is
@@ -117,7 +119,147 @@ package body Prunt.Default_Modules.Kinematics.Test is
       T.Assert (Limits = Motion_Planner.No_Motion_Limits, "Rejected arguments change nothing");
    end Test_Updated_Move_Limits;
 
+   type Recorded_Update is record
+      Present : Boolean := False;
+      Updates : Runtime_Kinematics_Updates;
+   end record;
+
+   type Recording_Planner is new Worker_Release_Test_Support.Unused_Planner with record
+      Recorded : access Recorded_Update;
+   end record;
+   --  A planner which records the configuration update that M203 and M205 queue for the end of the block.
+
+   overriding
+   function Get_Last_Kinematic_Parameters (This : Recording_Planner) return Motion_Planner.Kinematic_Parameters
+   is ((others => <>));
+
+   overriding
+   procedure Flush_And_Change_Kinematic_Parameters
+     (This       : Recording_Planner;
+      Params     : Motion_Planner.Kinematic_Parameters;
+      Extra_Data : Extra_Block_Resetting_Data'Class := Extra_Block_Resetting_Data'(null record));
+
+   procedure Flush_And_Change_Kinematic_Parameters
+     (This       : Recording_Planner;
+      Params     : Motion_Planner.Kinematic_Parameters;
+      Extra_Data : Extra_Block_Resetting_Data'Class := Extra_Block_Resetting_Data'(null record))
+   is
+      pragma Unreferenced (Params);
+   begin
+      This.Recorded.all := (Present => True, Updates => Kinematics_Config_Update (Extra_Data).Updates);
+   end Flush_And_Change_Kinematic_Parameters;
+
+   procedure Test_Runtime_Limits_With_Overrides (T : in out Trendy_Test.Operation'Class);
+
+   procedure Test_Runtime_Limits_With_Overrides (T : in out Trendy_Test.Operation'Class) is
+      Device    : constant Module := (My_Modules.Module with null record);
+      File_Name : constant String := Next_Test_Filename;
+      Overrides : constant Config.Config_Override_Vectors.Vector :=
+        [(Owner => "Kinematics",
+          Path  => ["Kinematics", "Workspace_Bounds", "Upper_Z"],
+          Value => JSON.Create (Long_Float'(300.0))),
+         (Owner => "Kinematics",
+          Path  => ["Kinematics", "Axial_Velocity_Limits", "Y_AXIS"],
+          Value => JSON.Create (Long_Float'(250.0))),
+         (Owner => "Kinematics",
+          Path  => ["Kinematics", "Axial_Jerk_Limits", "Z_AXIS"],
+          Value => JSON.Create (Long_Float'(500_000.0)))];
+      No_Ref    : My_Modules.Module_Instance_Shared_Pointers.Ref;
+      Recorded  : aliased Recorded_Update;
+      Planner   : constant Recording_Planner := (Recorded => Recorded'Unchecked_Access);
+
+      function Saved_Config return User_Config;
+      --  Reopen the configuration file and read it back, as a restart does.
+
+      function Saved_Config return User_Config is
+         File : constant Config.Config_File :=
+           Config.Create (File_Name, ["Kinematics" => Device.Config_Schema], Overrides);
+      begin
+         declare
+            Data : constant Config.Config_Data := File.Get_Data ("Kinematics");
+         begin
+            return Config_Data_To_User_Config (Data);
+         end;
+      end Saved_Config;
+
+      Saved : User_Config;
+   begin
+      T.Register;
+
+      declare
+         File   : constant Config.Config_File :=
+           Config.Create (File_Name, ["Kinematics" => Device.Config_Schema], Overrides);
+         Output : Virtual_String;
+         Errors : Config.Config_Error_Vectors.Vector;
+      begin
+         --  Saved from the web interface without a reload, so only the stored configuration changes.
+         File.Apply_Untrusted_Patch
+           ("{""Prunt config version"": 1, ""Config"": {""Kinematics"": {""Version"": 1, ""Config"": {""Kinematics"":"
+            & " {""Workspace_Bounds"": {""Kind"": {""Children"": {""Rectangular"": {""Upper_X"": 123.0}}}}}}}}}",
+            Output,
+            Errors);
+         T.Assert (Errors.Is_Empty, "the workspace patch is accepted");
+
+         declare
+            Data     : Config.Config_Data := File.Get_Data ("Kinematics");
+            Instance : Module_Instance;
+         begin
+            Instance.Initialize (Config_Data_To_User_Config (Data), Data, No_Ref);
+
+            begin
+               Set_Max_Feedrate (Instance, No_Ref, Planner, X => None, Y => Given (100.0), Z => None, E => None);
+               T.Assert (False, "M203 should reject a change to an overridden feedrate");
+            exception
+               when Gcode_Bad_Inputs_Error =>
+                  null;
+            end;
+
+            begin
+               Set_Dynamic_Kinematic_Limits
+                 (Instance, No_Ref, Planner, P => "Prunt", A => None, J => Given (1.0E6), S => None, C => None);
+               T.Assert (False, "M205 should reject a change to an overridden limit");
+            exception
+               when Gcode_Bad_Inputs_Error =>
+                  null;
+            end;
+
+            T.Assert (not Recorded.Present, "rejected changes are not queued");
+
+            --  The other overrides and the patched value must not stop these from being applied and saved.
+            Set_Max_Feedrate (Instance, No_Ref, Planner, X => Given (100.0), Y => None, Z => None, E => None);
+            T.Assert (Recorded.Present, "M203 queues a change to a feedrate which is not overridden");
+            Instance.Apply_Runtime_Config (Recorded.Updates);
+
+            Recorded.Present := False;
+            Set_Dynamic_Kinematic_Limits
+              (Instance, No_Ref, Planner, P => "Prunt", A => Given (1_000.0), J => None, S => None, C => None);
+            T.Assert (Recorded.Present, "M205 queues a change to limits which are not overridden");
+            Instance.Apply_Runtime_Config (Recorded.Updates);
+
+            T.Assert
+              (Config_Data_To_User_Config (Data).Kinematics.Axial_Velocity_Limits (X_Axis) = 100.0 * mm / s,
+               "the live configuration holds the new feedrate");
+            Config.Save (Data);
+         end;
+      end;
+
+      Saved := Saved_Config;
+      T.Assert (Saved.Kinematics.Axial_Velocity_Limits (X_Axis) = 100.0 * mm / s, "a saved M203 change survives");
+      T.Assert
+        (Saved.Kinematics.Axial_Acceleration_Limits
+         = User_Config_Axial_Acceleration_Limits_Array'[others => 1_000.0 * mm / s**2],
+         "a saved M205 change survives");
+      T.Assert
+        (Saved.Kinematics.Workspace_Bounds.Upper_X = 123.0 * mm,
+         "saving runtime limits keeps a value patched into the stored configuration");
+      T.Assert
+        (Saved.Kinematics.Axial_Velocity_Limits (Y_Axis) = 250.0 * mm / s
+         and then Saved.Kinematics.Axial_Jerk_Limits (Z_Axis) = 500_000.0 * mm / s**3
+         and then Saved.Kinematics.Workspace_Bounds.Upper_Z = 300.0 * mm,
+         "overrides keep their values");
+   end Test_Runtime_Limits_With_Overrides;
+
    function All_Tests return Trendy_Test.Test_Group
-   is ([Test_Updated_Move_Limits'Unrestricted_Access]);
+   is ([Test_Updated_Move_Limits'Unrestricted_Access, Test_Runtime_Limits_With_Overrides'Unrestricted_Access]);
 
 end Prunt.Default_Modules.Kinematics.Test;

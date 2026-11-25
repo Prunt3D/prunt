@@ -130,7 +130,8 @@ private
       --  Machine name to set.
       )
    with Annotate => (Prunt_Config, Gcode_Command, "M550");
-   --  Set the machine name. Saved by M500. This can also be set in the configuration page.
+   --  Set the machine name. Saved by M500. This can also be set in the configuration page. A name fixed by a
+   --  configuration override cannot be changed.
    --
    --  This command has the same function as M550 in Marlin but the format is slightly different. Specifically,
    --  there is no loose string form.
@@ -153,8 +154,12 @@ private
         (Self_Ref_In : My_Modules.Module_Instance_Shared_Pointers.Weak_Ref; Planner : Planner_Interface'Class);
 
       procedure Apply_Runtime_Name (Value : Virtual_String);
+      --  Raises Constraint_Error if a configuration override fixes the machine name.
 
       function Get_Current_Name return Virtual_String;
+
+      function Name_Is_Overridden return Boolean;
+      --  Return whether a configuration override fixes the machine name.
    private
       Self_Ref       : My_Modules.Module_Instance_Shared_Pointers.Weak_Ref;
       Config         : User_Config;

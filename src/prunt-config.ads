@@ -68,6 +68,9 @@ package Prunt.Config is
 
    package Config_Data_Paths is new Ada.Containers.Vectors (Positive, Virtual_String);
 
+   package Config_Data_Path_Vectors is new
+     Ada.Containers.Vectors (Positive, Config_Data_Paths.Vector, Config_Data_Paths."=");
+
    type Required_Config_Selection is record
       Path     : Config_Data_Paths.Vector;
       Selected : Virtual_String;
@@ -338,6 +341,17 @@ package Prunt.Config is
    function Module_Name (Data : Config_Data) return Virtual_String;
    --  Returns the name of the module which this object is for.
 
+   function Is_Overridden (Data : Config_Data; Path : Config_Data_Paths.Vector) return Boolean;
+   --  Returns True when Set rejects Path because it overlaps a field which an override hides: Path is inside such a
+   --  field or contains one. Always False for the Config_Data passed to Migrate.
+
+   function Restrict_Writes (Data : Config_Data; Scopes : Config_Data_Path_Vectors.Vector) return Config_Data;
+   --  Returns a Config_Data for the same module whose Set discards every value outside Scopes, so that a module can
+   --  pass its whole user configuration to a generated converter while recording only the fields it changed. A value
+   --  is inside a scope when its path is the scope or a path inside it. Discarded values are not checked against
+   --  overrides. Get and Save are unaffected. If Data is itself restricted then the result writes only values which
+   --  both restrictions allow.
+
    function Resolve_Config_Path (Data : Config_Data; Path : Config_Path) return Config_Data_Paths.Vector;
    --  Return Path's raw representation after checking that all enclosing variant alternatives are selected and that
    --  the target exists in Data. Raises Constraint_Error when Path is not currently reportable.
@@ -540,10 +554,13 @@ private
       function Get (Owner : Virtual_String; Path : Config_Data_Paths.Vector) return JSON_Value;
       --  Gets a value from the live configuration. Owner specifies the module requesting the data.
 
+      function Is_Overridden (Owner : Virtual_String; Path : Config_Data_Paths.Vector) return Boolean;
+      --  Returns True when Path overlaps a field hidden by an override for Owner.
+
       procedure Set (Owner : Virtual_String; Path : Config_Data_Paths.Vector; Value : JSON_Value);
       --  Sets a value in the live configuration. Owner specifies the module setting the data.
       --
-      --  Raises Constraint_Error if Path overlaps an override for Owner.
+      --  Raises Constraint_Error if Path overlaps a field hidden by an override for Owner.
 
       procedure Save (Owner : Virtual_String; Lock : File_Access_Lock.Lock_Holder := File_Access_Lock.Lock);
       --  Saves the current live configuration to the stored configuration and to disk for the relevant module only.
@@ -696,6 +713,9 @@ private
       --  Setting this to null by default means we will get an error if a Config_Data is default-initialized and
       --  then used. we need to allow default initialization as we store these in protected objects.
       Migration_Config : JSON_Value := JSON_Null;
+      Restricted       : Boolean := False;
+      Write_Scopes     : Config_Data_Path_Vectors.Vector := [];
+      --  When Restricted is True, Set discards values whose paths are not inside one of Write_Scopes.
    end record;
 
 end Prunt.Config;

@@ -49,6 +49,73 @@ package body Prunt.Default_Modules.Kinematics is
       Planner            : Planner_Interface'Class;
       Command_Identifier : Gcode_Command_Identifier) is separate;
 
+   type Limit_Kind is (Velocity_Limit, Acceleration_Limit, Jerk_Limit, Snap_Limit, Crackle_Limit);
+   --  The axial limits which M203 and M205 change at runtime.
+
+   function Is_Changed (Updates : Runtime_Kinematics_Updates; Kind : Limit_Kind; Axis : Axis_Name) return Boolean
+   is (case Kind is
+         when Velocity_Limit     => Updates.Has_Axial_Velocity_Limit (Axis),
+         when Acceleration_Limit => Updates.Has_Axial_Acceleration_Limit (Axis),
+         when Jerk_Limit         => Updates.Has_Axial_Jerk_Limit (Axis),
+         when Snap_Limit         => Updates.Has_Axial_Snap_Limit (Axis),
+         when Crackle_Limit      => Updates.Has_Axial_Crackle_Limit (Axis));
+   --  Return whether Updates changes the given limit.
+
+   function Limit_Config_Path (Kind : Limit_Kind; Axis : Axis_Name) return Config.Config_Data_Paths.Vector
+   is (case Kind is
+         when Velocity_Limit     => My_Config_Paths.Root.Kinematics.Axial_Velocity_Limits (Axis).Path,
+         when Acceleration_Limit => My_Config_Paths.Root.Kinematics.Axial_Acceleration_Limits (Axis).Path,
+         when Jerk_Limit         => My_Config_Paths.Root.Kinematics.Axial_Jerk_Limits (Axis).Path,
+         when Snap_Limit         => My_Config_Paths.Root.Kinematics.Axial_Snap_Limits (Axis).Path,
+         when Crackle_Limit      => My_Config_Paths.Root.Kinematics.Axial_Crackle_Limits (Axis).Path);
+   --  Return the configuration path of the given limit.
+
+   function Limit_Name (Kind : Limit_Kind) return String
+   is (case Kind is
+         when Velocity_Limit     => "velocity",
+         when Acceleration_Limit => "acceleration",
+         when Jerk_Limit         => "jerk",
+         when Snap_Limit         => "snap",
+         when Crackle_Limit      => "crackle");
+   --  Return the name of the given limit for error messages.
+
+   function Changed_Limit_Paths (Updates : Runtime_Kinematics_Updates) return Config.Config_Data_Path_Vectors.Vector;
+   --  Return the configuration path of each limit which Updates changes.
+
+   function Changed_Limit_Paths (Updates : Runtime_Kinematics_Updates) return Config.Config_Data_Path_Vectors.Vector is
+   begin
+      return Result : Config.Config_Data_Path_Vectors.Vector do
+         for Kind in Limit_Kind loop
+            for Axis in Axis_Name loop
+               if Is_Changed (Updates, Kind, Axis) then
+                  Result.Append (Limit_Config_Path (Kind, Axis));
+               end if;
+            end loop;
+         end loop;
+      end return;
+   end Changed_Limit_Paths;
+
+   procedure Reject_Overridden_Limits (This : Module_Instance; Updates : Runtime_Kinematics_Updates);
+   --  Raise Gcode_Bad_Inputs_Error if Updates changes a limit which a configuration override fixes. Applying such a
+   --  change at the end of the block would raise outside of g-code handling.
+
+   procedure Reject_Overridden_Limits (This : Module_Instance; Updates : Runtime_Kinematics_Updates) is
+   begin
+      for Kind in Limit_Kind loop
+         for Axis in Axis_Name loop
+            if Is_Changed (Updates, Kind, Axis) and then This.Is_Overridden (Limit_Config_Path (Kind, Axis)) then
+               raise Gcode_Bad_Inputs_Error
+                 with
+                   "The "
+                   & Axis'Image
+                   & " "
+                   & Limit_Name (Kind)
+                   & " limit is fixed by a configuration override and cannot be changed.";
+            end if;
+         end loop;
+      end loop;
+   end Reject_Overridden_Limits;
+
    overriding
    procedure Process_After_Block (This : Kinematics_Config_Update; Context : Block_End_Context'Class) is
       pragma Unreferenced (Context);
@@ -558,6 +625,8 @@ package body Prunt.Default_Modules.Kinematics is
       end Start;
 
       procedure Apply_Runtime_Config (Updates : Runtime_Kinematics_Updates) is
+         Changed_Data : Prunt.Config.Config_Data :=
+           Prunt.Config.Restrict_Writes (Config_Data, Changed_Limit_Paths (Updates));
       begin
          for Axis in Axis_Name loop
             if Updates.Has_Axial_Velocity_Limit (Axis) then
@@ -581,8 +650,17 @@ package body Prunt.Default_Modules.Kinematics is
             end if;
          end loop;
 
-         User_Config_To_Config_Data (Config_Data, Config);
+         --  Changed_Data shares its store with Config_Data, so the writes take effect although this copy is never read
+         --  again.
+         pragma Warnings (Off, "*modified by call, but value might not be referenced");
+         User_Config_To_Config_Data (Changed_Data, Config);
+         pragma Warnings (On, "*modified by call, but value might not be referenced");
       end Apply_Runtime_Config;
+
+      function Is_Overridden (Path : Prunt.Config.Config_Data_Paths.Vector) return Boolean is
+      begin
+         return Prunt.Config.Is_Overridden (Config_Data, Path);
+      end Is_Overridden;
 
       function Get_Default_Motion_Planner_Configuration return Motion_Planner_Configuration is
          Motor_Drivers_Module_Instance : Motor_Drivers_Module.Module_Instance_Interface'Class renames
@@ -642,7 +720,6 @@ package body Prunt.Default_Modules.Kinematics is
    is
       pragma Unsuppress (All_Checks);
       --  Required so we get a Constraint_Error when we try to set an invalid value.
-      pragma Unreferenced (This);
 
       Updates    : Runtime_Kinematics_Updates;
       New_Params : Motion_Planner.Kinematic_Parameters := Planner.Get_Last_Kinematic_Parameters;
@@ -678,6 +755,8 @@ package body Prunt.Default_Modules.Kinematics is
          raise Gcode_Bad_Inputs_Error with "Provide at least one axis feedrate.";
       end if;
 
+      Reject_Overridden_Limits (This, Updates);
+
       Planner.Flush_And_Change_Kinematic_Parameters
         (Params     => New_Params,
          Extra_Data => Kinematics_Config_Update'(Module_Instance_Ref => Self_Ref, Updates => Updates));
@@ -695,7 +774,6 @@ package body Prunt.Default_Modules.Kinematics is
    is
       pragma Unsuppress (All_Checks);
       --  Required so we get a Constraint_Error when we try to set an invalid value.
-      pragma Unreferenced (This);
 
       Updates    : Runtime_Kinematics_Updates;
       New_Params : Motion_Planner.Kinematic_Parameters := Planner.Get_Last_Kinematic_Parameters;
@@ -760,6 +838,8 @@ package body Prunt.Default_Modules.Kinematics is
       if not Updated then
          raise Gcode_Bad_Inputs_Error with "Provide at least one dynamic kinematic limit.";
       end if;
+
+      Reject_Overridden_Limits (This, Updates);
 
       Planner.Flush_And_Change_Kinematic_Parameters
         (Params     => New_Params,

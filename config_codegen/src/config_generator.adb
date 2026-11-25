@@ -1274,6 +1274,18 @@ package body Config_Generator is
               not Record_Val.Components.Is_Empty or else not Variant_Case_Maps.Element (Variant_C).Components.Is_Empty;
          end Needs_Others_Choice;
 
+         procedure Emit_Selected_Setter (Name : Virtual_String) is
+         begin
+            Emit_Setter
+              ("Data.Set (Prunt.Config.Config_Data_Paths.Vector'["
+               & Path_To_Vector_Access_String (Path & [Record_Val.Discriminant, "Selected"])
+               & "], """
+               & Name
+               & """);");
+         end Emit_Selected_Setter;
+         --  Store the discriminant of a variant chosen by the user. The reader picks the variant from this Selected
+         --  value alone, so writing only the active variant's fields would leave the previous variant selected.
+
          function With_Containing_Default (Field : Component_Data; Name : Virtual_String) return Component_Data is
             Default_Text : constant String := Conversions.To_UTF_8_String (Outer.Default);
             Is_Name      : Boolean := Default_Text'Length > 0;
@@ -1516,7 +1528,7 @@ package body Config_Generator is
                            & Name
                            & " then");
 
-                        Emit_Setter ("null;");
+                        Emit_Selected_Setter (Name);
 
                         Emit_Component_Map
                           (Variant_Case_Maps.Element (Variant_C).Components,
@@ -1575,7 +1587,7 @@ package body Config_Generator is
                            & Name
                            & " then");
 
-                        Emit_Setter ("null;");
+                        Emit_Selected_Setter (Name);
 
                         Emit_Component_Map
                           (Variant_Case_Maps.Element (Variant_C).Components,

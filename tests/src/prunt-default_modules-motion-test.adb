@@ -1090,6 +1090,50 @@ package body Prunt.Default_Modules.Motion.Test is
       T.Assert
         (Settings.Motion_Gcode.Default_Volumetric_Enabled
          and then Settings.Motion_Gcode.Default_Filament_Diameter = 4.0 * mm);
+
+      --  M500 records only the settings it saves: a setting saved from the web interface without a reload keeps its
+      --  stored value, and an override elsewhere in the module does not stop the save.
+      declare
+         File_Name : constant String := Next_Test_Filename;
+         Overrides : constant Config.Config_Override_Vectors.Vector :=
+           [(Owner => "Motion",
+             Path  => ["Pause_Park", "Kind", "Selected"],
+             Value => JSON.Create (Virtual_String'("No_Park_Move")))];
+      begin
+         declare
+            File      : constant Config.Config_File :=
+              Config.Create (File_Name, ["Motion" => Device.Config_Schema], Overrides);
+            Live_Data : aliased Config.Config_Data := File.Get_Data ("Motion");
+            Live      : constant User_Config := Config_Data_To_User_Config (Live_Data);
+            Saving    : constant My_Modules.Module_Instance_Shared_Pointers.Ref :=
+              Create_Instance (Live, Status.Get_Emitter ("Motion"), Live_Data'Access);
+            Output    : Virtual_String;
+            Errors    : Config.Config_Error_Vectors.Vector;
+         begin
+            File.Apply_Untrusted_Patch
+              ("{""Prunt config version"": 1, ""Config"": {""Motion"": {""Version"": 1, ""Config"":"
+               & " {""Excessive_Extrusion_Prevention"": {""Extrusion_Only"":"
+               & " {""Kind"": {""Selected"": ""Enabled""}}}}}}}",
+               Output,
+               Errors);
+            T.Assert (Errors.Is_Empty, "the extrusion limit patch is accepted");
+            Data.Executed := Planner_Corner_ID'Last;
+            Dispatch_Command (Saving, Planner, "M207 S3");
+            Module_Instance (Saving.Get.Element.all).Prepare_Config_For_Save;
+            Config.Save (Live_Data);
+         end;
+
+         declare
+            File : constant Config.Config_File :=
+              Config.Create (File_Name, ["Motion" => Device.Config_Schema], Overrides);
+         begin
+            Settings := Config_Data_To_User_Config (File.Get_Data ("Motion"));
+         end;
+         T.Assert (Settings.Motion_Gcode.Firmware_Retract_Length = 3.0 * mm, "M500 saves the retract length");
+         T.Assert
+           (Settings.Excessive_Extrusion_Prevention.Extrusion_Only.Kind = Enabled,
+            "M500 keeps a stored setting which it does not save");
+      end;
    end Test_Volumetric_State_And_Config;
 
    procedure Test_Workspace_Bounds (T : in out Trendy_Test.Operation'Class) is

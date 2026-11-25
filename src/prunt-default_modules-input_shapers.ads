@@ -231,7 +231,8 @@ private
    --  `{"Kind" : "Pressure_Advance", "Pressure_Advance_Time" : 0.02, "Pressure_Advance_Smooth_Time" : 0.01,
    --  "Smooth_Added_Part_Only" : false, "Smoothing_Levels" : 2}`.
    --
-   --  `Shaper_Frequency` is in hertz and all time values are in seconds. Changes can be saved with `M500`.
+   --  `Shaper_Frequency` is in hertz and all time values are in seconds. Changes can be saved with `M500`. Shapers
+   --  fixed by a configuration override cannot be changed.
 
    protected type Module_Instance is new My_Modules.Module_Instance and Module_Instance_Interface with
       procedure Initialize
@@ -244,6 +245,12 @@ private
         (Self_Ref_In : My_Modules.Module_Instance_Shared_Pointers.Weak_Ref; Planner : Planner_Interface'Class);
 
       procedure Apply_Runtime_Config (Updates : Input_Shaping_Update_Maps.Map);
+      --  Apply the shapers in Updates and record only those axes in the configuration, so that saving does not write
+      --  the other live values over values patched into the stored configuration. Raises Constraint_Error if Updates
+      --  changes an overridden axis.
+
+      function Is_Overridden (Path : Prunt.Config.Config_Data_Paths.Vector) return Boolean;
+      --  Return whether a configuration override fixes the value at Path.
 
       overriding
       function Get_Current_Axial_Shapers return Prunt.Input_Shapers.Axial_Shaper_Parameters;

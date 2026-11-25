@@ -23,6 +23,6 @@ generic
 package Prunt.Default_Modules.Kinematics.Test is
 
    function All_Tests return Trendy_Test.Test_Group;
-   --  Return M204 argument tests.
+   --  Return M204 argument and runtime limit tests.
 
 end Prunt.Default_Modules.Kinematics.Test;

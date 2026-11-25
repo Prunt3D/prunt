@@ -1089,8 +1089,18 @@ package body Config_Parser is
          return Into;
       end Visit;
 
-      Root : constant Ada_Node := Context.Get_From_File (Filename).Root;
+      Unit : constant Analysis_Unit := Context.Get_From_File (Filename);
+      Root : constant Ada_Node := Unit.Root;
    begin
+      --  Libadalang recovers from syntax errors, so the tree of a unit with diagnostics can be missing declarations
+      --  which are in the file, and generating from it would overwrite good files with wrong ones.
+      if Unit.Has_Diagnostics then
+         for D of Unit.Diagnostics loop
+            Ada.Text_IO.Put_Line (Unit.Format_GNU_Diagnostic (D));
+         end loop;
+         Raise_Error (No_Ada_Node, "Cannot parse " & Filename & ".");
+      end if;
+
       if Root.As_Compilation_Unit.F_Body.As_Library_Item.F_Item.Kind = Ada_Package_Decl then
          Result.Name :=
            To_Virtual_String

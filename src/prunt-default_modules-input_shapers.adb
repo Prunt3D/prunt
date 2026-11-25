@@ -79,6 +79,42 @@ package body Prunt.Default_Modules.Input_Shapers is
       end case;
    end Build_Shaper_Parameters;
 
+   function Axis_Config_Path (Axis : Axis_Name) return Config.Config_Data_Paths.Vector
+   is (My_Config_Paths.Root.Input_Shaping (Axis).Path.Path);
+   --  Return the configuration path of the shaper for Axis.
+
+   function Changed_Axis_Paths (Updates : Input_Shaping_Update_Maps.Map) return Config.Config_Data_Path_Vectors.Vector;
+   --  Return the configuration path of each axis which Updates changes.
+
+   function Changed_Axis_Paths (Updates : Input_Shaping_Update_Maps.Map) return Config.Config_Data_Path_Vectors.Vector
+   is
+   begin
+      return Result : Config.Config_Data_Path_Vectors.Vector do
+         for Update in Updates.Iterate loop
+            Result.Append (Axis_Config_Path (Input_Shaping_Update_Maps.Key (Update)));
+         end loop;
+      end return;
+   end Changed_Axis_Paths;
+
+   function Method_Config_Paths
+     (Axis : Axis_Name; Method : User_Config_Input_Shaping_Method) return Config.Config_Data_Path_Vectors.Vector;
+   --  Return the configuration paths which storing Method for Axis writes: the selected kind and the settings of that
+   --  kind. The settings of the other kinds are left as they are.
+
+   function Method_Config_Paths
+     (Axis : Axis_Name; Method : User_Config_Input_Shaping_Method) return Config.Config_Data_Path_Vectors.Vector
+   is
+      use type Config.Config_Data_Paths.Vector;
+   begin
+      return
+        [My_Config_Paths.Root.Input_Shaping (Axis).Kind.Path & "Selected",
+         (case Method.Kind is
+            when No_Shaper => My_Config_Paths.Root.Input_Shaping (Axis).No_Shaper.Path.Path,
+            when ZV => My_Config_Paths.Root.Input_Shaping (Axis).ZV.Path.Path,
+            when EI => My_Config_Paths.Root.Input_Shaping (Axis).EI.Path.Path,
+            when Pressure_Advance => My_Config_Paths.Root.Input_Shaping (Axis).Pressure_Advance.Path.Path)];
+   end Method_Config_Paths;
+
    overriding
    procedure Process_After_Block (This : Input_Shaping_Config_Update; Context : Block_End_Context'Class) is
       pragma Unreferenced (Context);
@@ -337,13 +373,24 @@ package body Prunt.Default_Modules.Input_Shapers is
       end Start;
 
       procedure Apply_Runtime_Config (Updates : Input_Shaping_Update_Maps.Map) is
+         Changed_Data : Prunt.Config.Config_Data :=
+           Prunt.Config.Restrict_Writes (Config_Data, Changed_Axis_Paths (Updates));
       begin
          for Update in Updates.Iterate loop
             Config.Input_Shaping (Update.Key) := Update.Element;
          end loop;
 
-         User_Config_To_Config_Data (Config_Data, Config);
+         --  Changed_Data shares its store with Config_Data, so the writes take effect although this copy is never read
+         --  again.
+         pragma Warnings (Off, "*modified by call, but value might not be referenced");
+         User_Config_To_Config_Data (Changed_Data, Config);
+         pragma Warnings (On, "*modified by call, but value might not be referenced");
       end Apply_Runtime_Config;
+
+      function Is_Overridden (Path : Prunt.Config.Config_Data_Paths.Vector) return Boolean is
+      begin
+         return Prunt.Config.Is_Overridden (Config_Data, Path);
+      end Is_Overridden;
 
       function Get_Current_Axial_Shapers return Prunt.Input_Shapers.Axial_Shaper_Parameters is
       begin
@@ -400,6 +447,23 @@ package body Prunt.Default_Modules.Input_Shapers is
       Handle_Axis (Y_Axis, Y);
       Handle_Axis (Z_Axis, Z);
       Handle_Axis (E_Axis, E);
+
+      --  Applying a change to an overridden field at the end of the block would raise outside of g-code handling. Only
+      --  the fields which the change writes matter, so an override of the settings of another kind of shaper is left
+      --  intact.
+      for Update in Updated_Configs.Iterate loop
+         for Path of
+           Method_Config_Paths (Input_Shaping_Update_Maps.Key (Update), Input_Shaping_Update_Maps.Element (Update))
+         loop
+            if Instance.Is_Overridden (Path) then
+               raise Gcode_Bad_Inputs_Error
+                 with
+                   "The "
+                   & Input_Shaping_Update_Maps.Key (Update)'Image
+                   & " input shaper is fixed by a configuration override and cannot be changed.";
+            end if;
+         end loop;
+      end loop;
 
       if Updated then
          Planner.Flush_And_Change_Kinematic_Parameters

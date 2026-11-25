@@ -124,7 +124,8 @@ private
       )
    with Annotate => (Prunt_Config, Gcode_Command, "M85");
    --  Set the maximum time the machine may remain without queued or executing moves. When the timeout expires, Prunt
-   --  reports a recoverable error. Motion restarts the timer. Use `S0` to disable the timeout. Saved by M500.
+   --  reports a recoverable error. Motion restarts the timer. Use `S0` to disable the timeout. Saved by M500. A
+   --  timeout fixed by a configuration override cannot be changed.
 
    procedure Report_Inactivity_Shutdown
      (This     : Module_Instance;
@@ -163,8 +164,12 @@ private
         (Self_Ref_In : My_Modules.Module_Instance_Shared_Pointers.Weak_Ref; Planner : Planner_Interface'Class);
 
       procedure Apply_Runtime_Timeout (Value : Duration);
+      --  Raises Constraint_Error if a configuration override fixes the timeout.
 
       function Get_Timeout return Duration;
+
+      function Timeout_Is_Overridden return Boolean;
+      --  Return whether a configuration override fixes the timeout.
 
       function Get_Watchdog return Inactivity_Watchdog_Wrapper_Pointers.Ref;
 

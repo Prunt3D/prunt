@@ -17,9 +17,13 @@
 --  SOFTWARE.
 --------------------------------------------------
 
+with Prunt.Default_Modules.Machine_Name.Config_Paths;
+
 package body Prunt.Default_Modules.Machine_Name is
 
    pragma Extensions_Allowed (On);
+
+   package My_Config_Paths is new Config_Paths;
 
    function Build_Schema return Config.Config_Property_Maps.Map is separate;
 
@@ -125,6 +129,11 @@ package body Prunt.Default_Modules.Machine_Name is
       begin
          return Config.Machine_Name.Name;
       end Get_Current_Name;
+
+      function Name_Is_Overridden return Boolean is
+      begin
+         return Prunt.Config.Is_Overridden (Config_Data, My_Config_Paths.Root.Machine_Name.Name.Path);
+      end Name_Is_Overridden;
    end Module_Instance;
 
    procedure Expected_Printer_Check (This : Module_Instance; Planner : Planner_Interface'Class; P : Virtual_String) is
@@ -145,7 +154,12 @@ package body Prunt.Default_Modules.Machine_Name is
       Planner  : Planner_Interface'Class;
       P        : Virtual_String) is
    begin
-      pragma Unreferenced (This);
+      --  Applying the name at the end of the block would raise outside of g-code handling.
+      if This.Name_Is_Overridden then
+         raise Gcode_Bad_Inputs_Error
+           with "The machine name is fixed by a configuration override and cannot be changed.";
+      end if;
+
       Planner.Flush (Machine_Name_Update'(Module_Instance_Ref => Self_Ref, Name => P));
    end Set_Machine_Name;
 

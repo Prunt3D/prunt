@@ -920,7 +920,27 @@ package body Prunt.Default_Modules.Motion is
       end Catch_Up_Planner_State;
 
       procedure Prepare_Config_For_Save is
+         Gcode_Path   : constant My_Config_Paths.Path_Node_2 := My_Config_Paths.Root.Motion_Gcode;
+         Saved_Paths  : Prunt.Config.Config_Data_Path_Vectors.Vector;
+         Changed_Data : Prunt.Config.Config_Data;
       begin
+         --  Record only the settings set here. The rest of Config can be older than the stored configuration, which
+         --  the web interface may have changed without a reload, and a setting fixed by an override cannot be set.
+         for Path of Prunt.Config.Config_Data_Path_Vectors.Vector'
+           [Gcode_Path.Default_Volumetric_Enabled.Path,
+            Gcode_Path.Default_Filament_Diameter.Path,
+            Gcode_Path.Firmware_Retract_Length.Path,
+            Gcode_Path.Firmware_Retract_Feedrate.Path,
+            Gcode_Path.Firmware_Retract_Z_Lift.Path,
+            Gcode_Path.Firmware_Recover_Extra_Length.Path,
+            Gcode_Path.Firmware_Recover_Feedrate.Path]
+         loop
+            if not Prunt.Config.Is_Overridden (Config_Data, Path) then
+               Saved_Paths.Append (Path);
+            end if;
+         end loop;
+         Changed_Data := Prunt.Config.Restrict_Writes (Config_Data, Saved_Paths);
+
          Config.Motion_Gcode.Default_Volumetric_Enabled := Committed_State.Volumetric_Enabled;
          Config.Motion_Gcode.Default_Filament_Diameter := Committed_State.Filament_Diameter;
          Config.Motion_Gcode.Firmware_Retract_Length := Committed_State.Retract_Length;
@@ -929,7 +949,11 @@ package body Prunt.Default_Modules.Motion is
          Config.Motion_Gcode.Firmware_Recover_Extra_Length := Committed_State.Recover_Extra_Length;
          Config.Motion_Gcode.Firmware_Recover_Feedrate := Committed_State.Recover_Feedrate;
 
-         User_Config_To_Config_Data (Config_Data, Config);
+         --  Changed_Data shares its store with Config_Data, so the writes take effect although this copy is never read
+         --  again.
+         pragma Warnings (Off, "*modified by call, but value might not be referenced");
+         User_Config_To_Config_Data (Changed_Data, Config);
+         pragma Warnings (On, "*modified by call, but value might not be referenced");
       end Prepare_Config_For_Save;
 
       procedure Ensure_Can_Queue_Planned_State (Planner : Planner_Interface'Class; Pending_Snapshots : Positive := 1)

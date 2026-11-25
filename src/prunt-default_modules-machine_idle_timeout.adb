@@ -20,10 +20,13 @@
 with Ada.Real_Time;
 with Ada.Strings;
 with Ada.Strings.Fixed;
+with Prunt.Default_Modules.Machine_Idle_Timeout.Config_Paths;
 
 package body Prunt.Default_Modules.Machine_Idle_Timeout is
 
    pragma Extensions_Allowed (On);
+
+   package My_Config_Paths is new Config_Paths;
 
    function Build_Schema return Config.Config_Property_Maps.Map is separate;
 
@@ -214,6 +217,11 @@ package body Prunt.Default_Modules.Machine_Idle_Timeout is
          return Timeout;
       end Get_Timeout;
 
+      function Timeout_Is_Overridden return Boolean is
+      begin
+         return Prunt.Config.Is_Overridden (Config_Data, My_Config_Paths.Root.Machine_Idle_Timeout.Timeout.Path);
+      end Timeout_Is_Overridden;
+
       function Get_Watchdog return Inactivity_Watchdog_Wrapper_Pointers.Ref is
       begin
          return Watchdog;
@@ -234,10 +242,14 @@ package body Prunt.Default_Modules.Machine_Idle_Timeout is
      (This     : Module_Instance;
       Self_Ref : My_Modules.Module_Instance_Shared_Pointers.Ref;
       Planner  : Planner_Interface'Class;
-      S        : Gcode_Arguments.Argument_Integer)
-   is
-      pragma Unreferenced (This);
+      S        : Gcode_Arguments.Argument_Integer) is
    begin
+      --  Applying the timeout at the end of the block would raise outside of g-code handling.
+      if This.Timeout_Is_Overridden then
+         raise Gcode_Bad_Inputs_Error
+           with "The machine idle timeout is fixed by a configuration override and cannot be changed.";
+      end if;
+
       Planner.Flush (Inactivity_Shutdown_Update'(Module_Instance_Ref => Self_Ref, Timeout => Duration (S)));
    end Set_Inactivity_Shutdown;
 

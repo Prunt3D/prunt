@@ -1593,6 +1593,21 @@ package body Prunt.Config is
          return Get_JSON_Node (Live_Config.Get ("Config").Get (Owner).Get ("Config"), Path, Owner);
       end Get;
 
+      function Is_Overridden (Owner : Virtual_String; Path : Config_Data_Paths.Vector) return Boolean is
+      begin
+         for Override of Overrides loop
+            --  The pruned path covers both the override and the rest of the field that is hidden with it.
+            if Override.Owner = Owner
+              and then
+                Paths_Overlap (Path, Prune_Path_For_Override (Schemas (Owner).Element.Top_Level_Items, Override.Path))
+            then
+               return True;
+            end if;
+         end loop;
+
+         return False;
+      end Is_Overridden;
+
       procedure Set (Owner : Virtual_String; Path : Config_Data_Paths.Vector; Value : JSON_Value) is
       begin
          if Read_Only then
@@ -1607,21 +1622,15 @@ package body Prunt.Config is
             raise Constraint_Error with "Invalid path (error in module).";
          end if;
 
-         for Override of Overrides loop
-            --  The pruned path covers both the override and the rest of the field that is hidden with it.
-            if Override.Owner = Owner
-              and then
-                Paths_Overlap (Path, Prune_Path_For_Override (Schemas (Owner).Element.Top_Level_Items, Override.Path))
-            then
-               raise Constraint_Error
-                 with
-                   "Config field is overridden and cannot be changed (Module: "
-                   & Conversions.To_UTF_8_String (Owner)
-                   & ", Path: "
-                   & Path'Image
-                   & ").";
-            end if;
-         end loop;
+         if Is_Overridden (Owner, Path) then
+            raise Constraint_Error
+              with
+                "Config field is overridden and cannot be changed (Module: "
+                & Conversions.To_UTF_8_String (Owner)
+                & ", Path: "
+                & Path'Image
+                & ").";
+         end if;
 
          if not Update_Deltas.Contains (Owner) then
             Update_Deltas.Insert (Owner, Create_Object);
@@ -1976,7 +1985,9 @@ package body Prunt.Config is
                  (For_Migration    => (Ada.Finalization.Controlled with Active => True),
                   Module           => Module,
                   Internal         => Result.Internal,
-                  Migration_Config => Clone (Old_Config));
+                  Migration_Config => Clone (Old_Config),
+                  Restricted       => False,
+                  Write_Scopes     => []);
             begin
                Schemas (Module).Migrate (Old_Version, Config);
                return Config.Migration_Config;
@@ -2017,7 +2028,9 @@ package body Prunt.Config is
           (For_Migration    => (Ada.Finalization.Controlled with Active => False),
            Module           => Module_Name,
            Internal         => This.Internal,
-           Migration_Config => JSON_Null);
+           Migration_Config => JSON_Null,
+           Restricted       => False,
+           Write_Scopes     => []);
    end Get_Data;
 
    function Get_Schema_String (This : Config_File) return Virtual_String is
@@ -2109,49 +2122,45 @@ package body Prunt.Config is
       return (Numerator => Get (Data, Path & "Numerator"), Denominator => Get (Data, Path & "Denominator"));
    end Get;
 
+   procedure Set_JSON (Data : in out Config_Data; Path : Config_Data_Paths.Vector; Value : JSON_Value);
+   --  Store Value at Path unless Data's write restriction discards it.
+
+   procedure Set_JSON (Data : in out Config_Data; Path : Config_Data_Paths.Vector; Value : JSON_Value) is
+   begin
+      if Data.Restricted and then not (for some Scope of Data.Write_Scopes => Is_Path_Prefix (Scope, Path)) then
+         return;
+      end if;
+
+      if Data.For_Migration.Active then
+         Set_JSON_Node (Data.Migration_Config, Path, Value);
+      else
+         Data.Internal.Get.Set (Data.Module, Path, Value);
+      end if;
+   end Set_JSON;
+
    procedure Set (Data : in out Config_Data; Path : Config_Data_Paths.Vector; Value : Boolean) is
    begin
-      if Data.For_Migration.Active then
-         Set_JSON_Node (Data.Migration_Config, Path, Create (Value));
-      else
-         Data.Internal.Get.Set (Data.Module, Path, Create (Value));
-      end if;
+      Set_JSON (Data, Path, Create (Value));
    end Set;
 
    procedure Set (Data : in out Config_Data; Path : Config_Data_Paths.Vector; Value : Long_Float) is
    begin
-      if Data.For_Migration.Active then
-         Set_JSON_Node (Data.Migration_Config, Path, Create (Value));
-      else
-         Data.Internal.Get.Set (Data.Module, Path, Create (Value));
-      end if;
+      Set_JSON (Data, Path, Create (Value));
    end Set;
 
    procedure Set (Data : in out Config_Data; Path : Config_Data_Paths.Vector; Value : Dimensionless) is
    begin
-      if Data.For_Migration.Active then
-         Set_JSON_Node (Data.Migration_Config, Path, Create (Long_Float (Value)));
-      else
-         Data.Internal.Get.Set (Data.Module, Path, Create (Long_Float (Value)));
-      end if;
+      Set_JSON (Data, Path, Create (Long_Float (Value)));
    end Set;
 
    procedure Set (Data : in out Config_Data; Path : Config_Data_Paths.Vector; Value : Long_Long_Integer) is
    begin
-      if Data.For_Migration.Active then
-         Set_JSON_Node (Data.Migration_Config, Path, Create (Value));
-      else
-         Data.Internal.Get.Set (Data.Module, Path, Create (Value));
-      end if;
+      Set_JSON (Data, Path, Create (Value));
    end Set;
 
    procedure Set (Data : in out Config_Data; Path : Config_Data_Paths.Vector; Value : Virtual_String) is
    begin
-      if Data.For_Migration.Active then
-         Set_JSON_Node (Data.Migration_Config, Path, Create (Value));
-      else
-         Data.Internal.Get.Set (Data.Module, Path, Create (Value));
-      end if;
+      Set_JSON (Data, Path, Create (Value));
    end Set;
 
    procedure Set (Data : in out Config_Data; Path : Config_Data_Paths.Vector; Value : Dimensionless_Ratio) is
@@ -2159,12 +2168,7 @@ package body Prunt.Config is
    begin
       Set_Field (Val, "Numerator", Value.Numerator);
       Set_Field (Val, "Denominator", Value.Denominator);
-
-      if Data.For_Migration.Active then
-         Set_JSON_Node (Data.Migration_Config, Path, Val);
-      else
-         Data.Internal.Get.Set (Data.Module, Path, Val);
-      end if;
+      Set_JSON (Data, Path, Val);
    end Set;
 
    procedure Save (Data : in out Config_Data) is
@@ -2178,6 +2182,38 @@ package body Prunt.Config is
    begin
       return Data.Module;
    end Module_Name;
+
+   function Is_Overridden (Data : Config_Data; Path : Config_Data_Paths.Vector) return Boolean is
+   begin
+      if Data.For_Migration.Active then
+         return False;
+      else
+         return Data.Internal.Get.Is_Overridden (Data.Module, Path);
+      end if;
+   end Is_Overridden;
+
+   function Restrict_Writes (Data : Config_Data; Scopes : Config_Data_Path_Vectors.Vector) return Config_Data is
+   begin
+      return Result : Config_Data := Data do
+         Result.Restricted := True;
+
+         if Data.Restricted then
+            --  A value is inside both restrictions exactly when it is inside the deeper of two overlapping scopes.
+            Result.Write_Scopes.Clear;
+            for Old_Scope of Data.Write_Scopes loop
+               for New_Scope of Scopes loop
+                  if Is_Path_Prefix (Old_Scope, New_Scope) then
+                     Result.Write_Scopes.Append (New_Scope);
+                  elsif Is_Path_Prefix (New_Scope, Old_Scope) then
+                     Result.Write_Scopes.Append (Old_Scope);
+                  end if;
+               end loop;
+            end loop;
+         else
+            Result.Write_Scopes := Scopes;
+         end if;
+      end return;
+   end Restrict_Writes;
 
    function Resolve_Config_Path (Data : Config_Data; Path : Config_Path) return Config_Data_Paths.Vector is
       Ignored : JSON_Value;

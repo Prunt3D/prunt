@@ -577,7 +577,8 @@ private
       --  Tool index. Only zero is supported; omitted selects tool zero.
       )
    with Annotate => (Prunt_Config, Gcode_Command, "M203");
-   --  Set maximum axial feedrates. May be saved using `M500`.
+   --  Set maximum axial feedrates. May be saved using `M500`. Feedrates fixed by a configuration override cannot be
+   --  changed.
    --
    --  Only tool zero is supported by the `T` parameter.
 
@@ -597,7 +598,8 @@ private
       --  Crackle limit in mm/s⁵. Not modified if not specified.
       )
    with Annotate => (Prunt_Config, Gcode_Command, "M205");
-   --  Set dynamic kinematic limits. May be saved using `M500`.
+   --  Set dynamic kinematic limits. May be saved using `M500`. Limits fixed by a configuration override cannot be
+   --  changed.
    --
    --  This command differs significantly from `M205` in Marlin, so `P"Prunt"` must always be present to prevent
    --  conflicts.
@@ -661,6 +663,12 @@ private
         (Self_Ref_In : My_Modules.Module_Instance_Shared_Pointers.Weak_Ref; Planner : Planner_Interface'Class);
 
       procedure Apply_Runtime_Config (Updates : Runtime_Kinematics_Updates);
+      --  Apply the limits which Updates changes and record only those in the configuration, so that saving does not
+      --  write the other live values over values patched into the stored configuration. Raises Constraint_Error if
+      --  Updates changes an overridden limit.
+
+      function Is_Overridden (Path : Prunt.Config.Config_Data_Paths.Vector) return Boolean;
+      --  Return whether a configuration override fixes the value at Path.
 
       overriding
       function Get_Default_Motion_Planner_Configuration return Motion_Planner_Configuration;

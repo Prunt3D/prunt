@@ -53,16 +53,32 @@ procedure Config_Codegen is
       end if;
    end Process_Unit;
 
+   procedure App_Post_Process
+     (Context : Libadalang.Helpers.App_Context; Jobs : Libadalang.Helpers.App_Job_Context_Array)
+   is
+      pragma Unreferenced (Context);
+   begin
+      --  App.Run handles an exception from Process_Unit by marking the job as aborted, which stops it parsing any
+      --  more files, and then still calls this procedure. Modules and Config are then missing everything declared in
+      --  the files that were not parsed, so generating from them would overwrite good files with wrong ones.
+      if (for some Job of Jobs => Job.Aborted) then
+         Put_Line (Standard_Error, "Not generating any files because parsing failed.");
+         return;
+      end if;
+
+      for Mod_Data of Modules loop
+         Put_Line ("Generating for " & VSS.Strings.Conversions.To_UTF_8_String (Mod_Data.Name));
+         Config_Generator.Generate_Files
+           (VSS.Strings.Conversions.To_UTF_8_String (Mod_Data.Filename), Mod_Data, Config);
+      end loop;
+   end App_Post_Process;
+
    package App is new
      Libadalang.Helpers.App
-       (Name         => "config_codegen",
-        Description  => "Generates Prunt configuration code from Ada specs.",
-        Process_Unit => Process_Unit);
+       (Name             => "config_codegen",
+        Description      => "Generates Prunt configuration code from Ada specs.",
+        Process_Unit     => Process_Unit,
+        App_Post_Process => App_Post_Process);
 begin
    App.Run;
-
-   for Mod_Data of Modules loop
-      Put_Line ("Generating for " & VSS.Strings.Conversions.To_UTF_8_String (Mod_Data.Name));
-      Config_Generator.Generate_Files (VSS.Strings.Conversions.To_UTF_8_String (Mod_Data.Filename), Mod_Data, Config);
-   end loop;
 end Config_Codegen;

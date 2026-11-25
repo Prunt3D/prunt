@@ -3430,6 +3430,86 @@ package body Prunt.Config.Test is
       T.Assert (Data.Get (Config_Data_Paths.Vector'(["s", "i"])) = Long_Long_Integer'(7), "Patch changed override");
    end Test_Config_Overrides_Reject_Writes;
 
+   procedure Test_Config_Overrides_Is_Overridden (T : in out Trendy_Test.Operation'Class) is
+   begin
+      T.Register;
+
+      Filename : constant String := Next_Test_Filename;
+      File     : constant Config_File := Create (Filename, Override_Test_Schemas, Override_I);
+      Data     : constant Config_Data := File.Get_Data ("M");
+      Only_J   : Config_Data := Restrict_Writes (Data, [Config_Data_Paths.Vector'(["s", "j"])]);
+
+      T.Assert (Data.Is_Overridden (Config_Data_Paths.Vector'(["s", "i"])), "Overridden field not reported");
+      T.Assert (Data.Is_Overridden (Config_Data_Paths.Vector'(["s"])), "Field containing an override not reported");
+      T.Assert (not Data.Is_Overridden (Config_Data_Paths.Vector'(["s", "j"])), "Normal field reported");
+
+      --  A module writing its whole configuration back writes the overridden value too.
+      Only_J.Set (Config_Data_Paths.Vector'(["s", "i"]), Long_Long_Integer'(7));
+      Only_J.Set (Config_Data_Paths.Vector'(["s", "j"]), Long_Long_Integer'(5));
+      T.Assert (Data.Get (Config_Data_Paths.Vector'(["s", "j"])) = Long_Long_Integer'(5), "Scoped value not set");
+   end Test_Config_Overrides_Is_Overridden;
+
+   procedure Test_Config_Restrict_Writes (T : in out Trendy_Test.Operation'Class) is
+   begin
+      T.Register;
+
+      Filename : constant String := Next_Test_Filename;
+      File     : constant Config_File := Create (Filename, Override_Test_Schemas);
+      Output   : Virtual_String;
+      Errors   : Config_Error_Vectors.Vector;
+      I        : constant Config_Data_Paths.Vector := ["s", "i"];
+      J        : constant Config_Data_Paths.Vector := ["s", "j"];
+
+      --  As the web interface does, change only the stored configuration.
+      File.Apply_Untrusted_Patch
+        ("{""Prunt config version"": 1, ""Config"": {""M"": {""Version"": 1, ""Config"": {""s"": {""i"": 9}}}}}",
+         Output,
+         Errors);
+      T.Assert (Errors.Is_Empty, "Patch rejected");
+
+      declare
+         Data           : constant Config_Data := File.Get_Data ("M");
+         Only_J         : Config_Data := Restrict_Writes (Data, [J]);
+         Nothing        : Config_Data := Restrict_Writes (Data, []);
+         Narrowed       : Config_Data :=
+           Restrict_Writes (Restrict_Writes (Data, [Config_Data_Paths.Vector'(["s"])]), [J, ["t"]]);
+         Still_Narrowed : Config_Data := Restrict_Writes (Restrict_Writes (Data, [J]), [["s"]]);
+      begin
+         T.Assert (Data.Get (I) = Long_Long_Integer'(1), "Patch changed the live configuration");
+
+         Only_J.Set (I, Long_Long_Integer'(3));
+         Only_J.Set (J, Long_Long_Integer'(5));
+         T.Assert (Data.Get (I) = Long_Long_Integer'(1), "Value outside the scope set");
+         T.Assert (Data.Get (J) = Long_Long_Integer'(5), "Value inside the scope not set");
+
+         Nothing.Set (J, Long_Long_Integer'(8));
+         T.Assert (Data.Get (J) = Long_Long_Integer'(5), "Value set without a scope");
+
+         Narrowed.Set (I, Long_Long_Integer'(3));
+         Narrowed.Set (J, Long_Long_Integer'(6));
+         T.Assert (Data.Get (I) = Long_Long_Integer'(1), "Narrowing restriction widened by the outer scope");
+         T.Assert (Data.Get (J) = Long_Long_Integer'(6), "Value inside both restrictions not set");
+
+         Still_Narrowed.Set (I, Long_Long_Integer'(3));
+         Still_Narrowed.Set (J, Long_Long_Integer'(4));
+         T.Assert (Data.Get (I) = Long_Long_Integer'(1), "Restriction widened by a wider scope");
+         T.Assert (Data.Get (J) = Long_Long_Integer'(4), "Value inside both restrictions not set");
+
+         --  The live value of i is written back as a module writing its whole configuration does.
+         Only_J.Set (I, Long_Long_Integer'(1));
+         Only_J.Save;
+      end;
+
+      File.Reset_Live_To_Stored;
+
+      declare
+         Data : constant Config_Data := File.Get_Data ("M");
+      begin
+         T.Assert (Data.Get (I) = Long_Long_Integer'(9), "Saving a restricted write reverted the patched value");
+         T.Assert (Data.Get (J) = Long_Long_Integer'(4), "Restricted write not saved");
+      end;
+   end Test_Config_Restrict_Writes;
+
    procedure Test_Config_Overrides_Reset_Reapplies_Overrides (T : in out Trendy_Test.Operation'Class) is
    begin
       T.Register;
@@ -4999,6 +5079,8 @@ package body Prunt.Config.Test is
          Test_Set_Migration_Config_Not_Object'Access,
          Test_Config_Overrides_Hidden_From_Stored_And_Schema'Access,
          Test_Config_Overrides_Reject_Writes'Access,
+         Test_Config_Overrides_Is_Overridden'Access,
+         Test_Config_Restrict_Writes'Access,
          Test_Config_Overrides_Reset_Reapplies_Overrides'Access,
          Test_Config_Overrides_Variant_Selected_Rehydrates_Defaults'Access,
          Test_Config_Overrides_Hide_Whole_Nodes'Access,
