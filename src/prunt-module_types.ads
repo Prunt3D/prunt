@@ -180,7 +180,9 @@ package Prunt.Module_Types is
    --  already queued, this is the latest primary corner that must execute before the newly planned state becomes
    --  committed. If no primary corner is pending, this is the already-executed/cancelled state anchor and the state
    --  may be committed immediately. Pause planner motion does not create primary corner anchors, but may still observe
-   --  the current primary anchor for cancellation consistency.
+   --  the current primary anchor for cancellation consistency. Once a cancellation has discarded primary planner
+   --  input, this is Planner_Corner_ID'Last, which never executes, until the planner is reset: state planned with a
+   --  command that was dropped must not be committed, and the cancellation then restores the committed state.
 
    function Get_Last_Executed_Corner_ID (This : Planner_Interface) return Planner_Corner_ID is abstract;
    --  Returns the last primary planner corner that step generation has actually reached, including dummy corners used

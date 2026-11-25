@@ -43,10 +43,24 @@ package Prunt.Motion_Planner.Planner.Preprocessor is
      (Comm : Command; Ignore_Bounds : Boolean := False; Extra : access constant Corner_Extra_Data_Type := null);
    --  Add a new command to the processing queue. Commands are processed in FIFO order. If Ignore_Bounds is True,
    --  position bounds checking is bypassed for this command (useful for homing operations). May block if the queue is
-   --  full.
+   --  full or a homing boundary is pending. Returns without queueing anything while input is discarded.
+
+   procedure Wait_For_Input_Space
+   with Pre => Input_Queue_Wait_Threshold <= Input_Queue_Length;
+   --  Block until Input_Queue_Wait_Threshold commands can be enqueued without waiting for queue space or for a pending
+   --  homing boundary, or until input is discarded or reset. The space stays available only while the caller is the
+   --  only task enqueueing. Extra-data storage is not counted.
+
+   procedure Discard_Input;
+   --  Until the next Reset, make Enqueue return without queueing its command, including calls already waiting for
+   --  queue space, and make Wait_For_Homing_Tail_Offset report a reset. Discarded commands get no corner IDs.
 
    function Get_Last_Assigned_Corner_ID return Planner_Corner_ID;
    --  Returns the highest corner ID assigned to accepted input. This value is monotonic and is not reset by Reset.
+
+   function Get_State_Anchor_Corner_ID return Planner_Corner_ID;
+   --  Returns Get_Last_Assigned_Corner_ID, or Discarded_Input_Anchor_ID once a command has been discarded, until the
+   --  next Reset.
 
    procedure Reset;
    --  Cause Run to immediately return with Reset_Called set to True and resets the planner back to its initial
@@ -104,11 +118,14 @@ private
       entry High_Priority_Enqueue
         (Comm : Command; Ignore_Bounds : Boolean := False; Extra : access constant Corner_Extra_Data_Type := null)
       with Pre => (if Comm.Kind = Corner_Extra_Data_Kind then Extra /= null else Extra = null);
+      entry Wait_For_Input_Space;
+      procedure Discard_Input;
       entry Dequeue (Comm : out Command; Reset_Called : out Boolean);
       procedure Append_Extra_Data (Target : in out Corner_Extra_Data_Vectors.Vector; Reset_Called : out Boolean);
       --  Append the dequeued extra data to Target. Raises the vector's error, leaving the transaction open, if it
       --  does not fit.
       function Get_Last_Assigned_Corner_ID return Planner_Corner_ID;
+      function Get_State_Anchor_Corner_ID return Planner_Corner_ID;
       entry Wait_For_Corner_Continuation (Has_Extra_Data : out Boolean; Reset_Called : out Boolean);
       procedure Publish_Homing_Tail_Offset (Tail_Offset : Position_Offset);
       entry Wait_For_Homing_Tail_Offset (Tail_Offset : out Position_Offset; Reset_Called : out Boolean);
@@ -122,8 +139,12 @@ private
    private
       procedure Assign_Corner_ID (Kind : Command_Kind);
       procedure Append_To_Queue (Comm : Command);
+      function Has_Input_Space return Boolean;
 
       Setup_Done               : Boolean := False;
+      Discarding_Input         : Boolean := False;
+      Dropped_Input            : Boolean := False;
+      --  Whether a command has been discarded since the last Reset.
       In_Dequeue               : Boolean := False;
       Is_Full                  : Boolean := False;
       Next_Read, Next_Write    : Count_Type := Command_Queue_Array_Type'First;

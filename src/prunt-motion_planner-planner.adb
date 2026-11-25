@@ -360,6 +360,16 @@ package body Prunt.Motion_Planner.Planner is
       Runner.Reset_Do_Not_Call_From_Other_Packages;
    end Reset;
 
+   procedure Wait_For_Input_Space is
+   begin
+      My_Preprocessor.Wait_For_Input_Space;
+   end Wait_For_Input_Space;
+
+   procedure Discard_Input is
+   begin
+      My_Preprocessor.Discard_Input;
+   end Discard_Input;
+
    procedure Enqueue_Move
      (Pos : Position; Feedrate : Velocity; Dwell_After : Time := 0.0 * s; Ignore_Bounds : Boolean := False) is
    begin
@@ -389,6 +399,11 @@ package body Prunt.Motion_Planner.Planner is
    begin
       return My_Preprocessor.Get_Last_Assigned_Corner_ID;
    end Get_Last_Assigned_Corner_ID;
+
+   function Get_State_Anchor_Corner_ID return Planner_Corner_ID is
+   begin
+      return My_Preprocessor.Get_State_Anchor_Corner_ID;
+   end Get_State_Anchor_Corner_ID;
 
    procedure Enqueue_Corner_Extra_Data (Data : Corner_Extra_Data_Type) is
       Data_Copy : aliased Corner_Extra_Data_Type := Data;
