@@ -139,13 +139,6 @@ package body Prunt.Default_Modules.TMC2240_Drivers.Test is
       end loop;
    end Test_Constant_Off_Time_Offset_Range;
 
-   function Create_UART_Manager return UART_Motor_Manager;
-
-   function Create_UART_Manager return UART_Motor_Manager is
-   begin
-      return Result : UART_Motor_Manager;
-   end Create_UART_Manager;
-
    procedure Test_Disable_After_Manager_Termination (T : in out Trendy_Test.Operation'Class) is
       Motor              : constant Motor_Name := Motor_Name'First;
       Disabled_In_Config : constant TMC2240_Registers :=
@@ -419,6 +412,97 @@ package body Prunt.Default_Modules.TMC2240_Drivers.Test is
       T.Assert (not Disabled, "release does not wait on the stuck UART to disable the driver");
       T.Assert (Orphan.Get.Element.all'Terminated, "the abandoned manager stops once its read returns");
    end Test_Stalled_Manager_Release;
+
+   procedure Test_Release_With_Shared_UART_Stalled (T : in out Trendy_Test.Operation'Class) is
+      use type Ada.Real_Time.Time;
+
+      Motor          : constant Motor_Name := Motor_Name'First;
+      Registers      : constant TMC2240_Registers :=
+        Generate_Default_Registers
+          (Config              => (IRUN => 0.5, others => <>),
+           Motor_Enabled       => True,
+           Report_Config_Error => Ignore_Config_Error'Access,
+           Motor               => Motor,
+           Distance_Per_Step   => 0.01 * mm);
+      Emitter        : Status_Manager.Status_Emitter;
+      Stalled_Orphan : UART_Motor_Manager_Pointers.Ref;
+      Idle_Orphan    : UART_Motor_Manager_Pointers.Ref;
+      Read_Stalled   : Boolean := False;
+      Release_Failed : Boolean := False;
+      Disabled       : Boolean;
+      Late_Disable   : Boolean := False;
+      Deadline       : Ada.Real_Time.Time;
+
+      procedure Start_Manager (Manager : in out TMC_Motor_Manager);
+      --  Give Manager a task and write the driver registers through it, as starting the module does.
+
+      procedure Start_Manager (Manager : in out TMC_Motor_Manager) is
+      begin
+         Manager.Kind := TMC2240_UART_Kind;
+         Manager.Motor := Motor;
+         Manager.UART.Set (Create_UART_Manager'Access);
+         Manager.CHOPCONF := Registers.CHOPCONF;
+         Manager.Started := True;
+         Manager.UART.Get.Setup (Registers, Motor, Emitter);
+      end Start_Manager;
+   begin
+      T.Register (Parallelize => False);
+      TMC2240_Test_UART.Reset;
+
+      begin
+         declare
+            --  The test UART is a single bus, so these managers stand for two drivers that share a UART. Idle is
+            --  declared last so that it is finalized first, while Stalled still holds the bus.
+            Stalled : TMC_Motor_Manager;
+            Idle    : TMC_Motor_Manager;
+         begin
+            Start_Manager (Stalled);
+            Start_Manager (Idle);
+
+            --  Stalled's first status poll gets stuck holding the bus. Idle does not poll, as a manager between polls
+            --  does not, so it accepts Stop at once.
+            TMC2240_Test_UART.Reads.Reset (Worker_Release_Test_Support.Stall);
+            Stalled.UART.Get.Start_Polling;
+            Read_Stalled := Worker_Release_Test_Support.Read_Seen (TMC2240_Test_UART.Reads, Timeout => 30.0);
+            Stalled_Orphan := Stalled.UART;
+            Idle_Orphan := Idle.UART;
+         end;
+      exception
+         when Program_Error =>
+            --  Finalize gives up on the managers, which is re-raised as Program_Error after leaving the block.
+            Release_Failed := True;
+      end;
+      Disabled := TMC2240_Test_UART.CHOPCONF.TOFF = Disable_Driver;
+
+      --  Free the bus, then let the abandoned managers finish so that they cannot keep the test program running or
+      --  reach the bus during a later test.
+      TMC2240_Test_UART.Reads.Reset (Worker_Release_Test_Support.Succeed);
+      select
+         Idle_Orphan.Get.Finish (Late_Disable);
+      or
+         delay 30.0;
+      end select;
+      select
+         Stalled_Orphan.Get.Stop;
+      or
+         delay 30.0;
+      end select;
+      Deadline := Ada.Real_Time.Clock + Ada.Real_Time.Seconds (30);
+      while not (Idle_Orphan.Get.Element.all'Terminated and Stalled_Orphan.Get.Element.all'Terminated)
+        and then Ada.Real_Time.Clock < Deadline
+      loop
+         delay 0.001;
+      end loop;
+
+      T.Assert (Read_Stalled, "the first manager polls the driver");
+      T.Assert (Release_Failed, "release gives up on a driver disable that waits for the stalled bus");
+      T.Assert (Worker_Was_Abandoned, "giving up on the disable stops the controller from starting another run");
+      T.Assert (not Disabled, "the disable cannot reach the driver while the bus is stalled");
+      T.Assert (Late_Disable, "the abandoned disable reaches the driver once the bus is free");
+      T.Assert
+        (Idle_Orphan.Get.Element.all'Terminated and Stalled_Orphan.Get.Element.all'Terminated,
+         "the abandoned managers stop once the bus is free");
+   end Test_Release_With_Shared_UART_Stalled;
 
    procedure Test_Malformed_Replies_Are_UART_Errors (T : in out Trendy_Test.Operation'Class) is
       Motor     : constant Motor_Name := Motor_Name'First;
@@ -836,6 +920,58 @@ package body Prunt.Default_Modules.TMC2240_Drivers.Test is
         (not TMC2240_Test_UART.Capture_Running, "releasing the module stops a running capture, which holds the UART");
    end Test_Release_Stops_StallGuard_Capture;
 
+   procedure Test_Failed_StallGuard_Capture_Start (T : in out Trendy_Test.Operation'Class) is
+      Motor  : constant Motor_Name := Motor_Name'First;
+      SG2    : constant Homing_Driver_Parameters :=
+        (Kind => StallGuard2_Homing_Detector, Motor => Motor, Enable_Filter => False, SG2_Threshold => 0);
+      Config : constant User_Config_TMC2240 := (IRUN => 0.5, IRUN_During_Homing => 0.25, others => <>);
+      Failed : Boolean := False;
+   begin
+      T.Register (Parallelize => False);
+      TMC2240_Test_UART.Reset;
+      Write_Homing_Registers (Normal_Registers (Config), Motor);
+
+      --  A start that raises has ended whatever it started, so Prunt must not stop it later: a board's stop after a
+      --  failed start could end a bus access that another caller holds.
+      declare
+         Instance_Ref : constant My_Modules.Module_Instance_Shared_Pointers.Ref := Create_Instance (Config);
+         Instance     : Module_Instance renames Module_Instance (Instance_Ref.Get.Element.all);
+      begin
+         TMC2240_Test_UART.Fail_Next_Capture_Start;
+         begin
+            Instance.Begin_StallGuard_Capture (SG2);
+         exception
+            when Hardware_Communication_Error =>
+               Failed := True;
+         end;
+         T.Assert (Failed, "an unconfirmed start reaches the caller as Hardware_Communication_Error");
+
+         Failed := False;
+         begin
+            declare
+               Unused : TMC2240_Capture;
+            begin
+               Instance.End_StallGuard_Capture (Motor, Unused);
+            end;
+         exception
+            when Constraint_Error =>
+               Failed := True;
+         end;
+         T.Assert (Failed, "a failed start leaves no capture to end");
+
+         Instance.Handle_Cancel
+           (Executed_Corner_ID => 0, Cancellation_Barrier_ID => 0, Current_Position => [others => 0.0 * mm]);
+         T.Assert (TMC2240_Test_UART.Capture_Stop_Count = 0, "a cancellation after a failed start stops nothing");
+
+         Instance.Begin_StallGuard_Capture (SG2);
+         T.Assert (TMC2240_Test_UART.Capture_Running, "a capture can start again after a failed start");
+      end;
+
+      T.Assert
+        (TMC2240_Test_UART.Capture_Stop_Count = 1 and then not TMC2240_Test_UART.Capture_Running,
+         "releasing the module stops only the capture that started");
+   end Test_Failed_StallGuard_Capture_Start;
+
    procedure Test_StallGuard_Capture_Query (T : in out Trendy_Test.Operation'Class) is
       Motor : constant Motor_Name := Motor_Name'First;
       SG4   : constant TMC_Types.TMC2240.UART_Query_Message :=
@@ -923,6 +1059,7 @@ package body Prunt.Default_Modules.TMC2240_Drivers.Test is
           Test_UART_Failures_Are_Recoverable'Unrestricted_Access,
           Test_Disable_Without_Readback'Unrestricted_Access,
           Test_Stalled_Manager_Release'Unrestricted_Access,
+          Test_Release_With_Shared_UART_Stalled'Unrestricted_Access,
           Test_Malformed_Replies_Are_UART_Errors'Unrestricted_Access,
           Test_Excessive_Hysteresis_Reports_Config_Error'Unrestricted_Access,
           Test_Constant_Off_Time_Offset_Range'Unrestricted_Access,
@@ -933,6 +1070,7 @@ package body Prunt.Default_Modules.TMC2240_Drivers.Test is
           Test_StallGuard_Capture_Query'Unrestricted_Access,
           Test_StallGuard_Capture_Steps_Per_Read'Unrestricted_Access,
           Test_Release_Stops_StallGuard_Capture'Unrestricted_Access,
+          Test_Failed_StallGuard_Capture_Start'Unrestricted_Access,
           Test_StallGuard2_Requires_SpreadCycle'Unrestricted_Access]);
 
 end Prunt.Default_Modules.TMC2240_Drivers.Test;

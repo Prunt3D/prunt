@@ -92,7 +92,8 @@ package Prunt.Default_Modules.TMC2240_Drivers is
    --  Install the homing settings as Configure_Homing does and start capturing the motor's StallGuard result:
    --  SG4_RESULT for StallGuard4 and DRV_STATUS for StallGuard2. Call it from a block-end handler before the motion to
    --  capture, as Configure_Homing is called. Raises Constraint_Error if Parameters has no StallGuard detector, if
-   --  StallGuard_Capture_Is_Supported is False for its motor, or if a capture is already running.
+   --  StallGuard_Capture_Is_Supported is False for its motor, or if a capture is already running. Raises
+   --  Hardware_Communication_Error, with no capture running, if the board did not confirm the start.
 
    procedure End_StallGuard_Capture
      (This : in out Module_Instance_Interface; Motor : Motor_Name; Result : out TMC2240_Capture)
@@ -497,8 +498,9 @@ private
 
    procedure Disable_Hardware (Motor : Motor_Name; Configured : TMC_Types.TMC2240.CHOPCONF);
    --  Write Configured, the CHOPCONF that the module configures for Motor, with TOFF cleared, and validate the write.
-   --  Call it after the UART manager has stopped. Nothing is read before the write, so a driver whose replies are
-   --  lost still receives it.
+   --  Raises TMC_UART_Error if the driver does not confirm it. The UART manager calls this once it has stopped, when
+   --  asked to with Stop_And_Disable. Nothing is read before the write, so a driver whose replies are lost still
+   --  receives it.
 
    procedure Write_And_Validate (Message : TMC_Types.TMC2240.UART_Data_Message; Motor : Motor_Name)
    with Pre => Motor_Hardware (Motor).Kind = TMC2240_UART_Kind;
@@ -529,9 +531,19 @@ private
       entry Enable;
       entry Disable;
       entry Stop;
+      --  Stop without accessing the driver again.
+      entry Stop_And_Disable (Motor : Motor_Name; Configured : TMC_Types.TMC2240.CHOPCONF);
+      --  Stop, then disable Motor's driver with Disable_Hardware and wait for Finish. The disable happens after the
+      --  rendezvous, so the caller can give up on it when it waits for a UART that another manager holds.
+      entry Finish (Confirmed : out Boolean);
+      --  Wait for the disable that Stop_And_Disable asked for and return whether the driver confirmed it. The manager
+      --  then terminates.
    end UART_Motor_Manager;
 
    package UART_Motor_Manager_Pointers is new Limited_Shared_Pointers (UART_Motor_Manager);
+
+   function Create_UART_Manager return UART_Motor_Manager;
+   --  Return a new manager, which waits for Setup or for a stop.
 
    type TMC_Motor_Manager is new Ada.Finalization.Limited_Controlled with record
       --  GCC bugs mean we can not use a variant record here, but we can use a dynamic predicate to get approximately
@@ -553,8 +565,11 @@ private
 
    overriding
    procedure Finalize (Object : in out TMC_Motor_Manager);
-   --  Stop the UART manager and disable the driver if the module was started. A manager that does not stop within
-   --  Worker_Stop_Timeout is abandoned without disabling the driver, and Hardware_Communication_Error is raised.
+   --  Stop the UART manager and, if the module was started, have it disable the driver. A new manager disables the
+   --  driver if the old one has terminated. A manager that does not accept the stop within Worker_Stop_Timeout is
+   --  abandoned without disabling the driver, and one that then does not finish the disable within
+   --  Worker_Stop_Timeout, as when another manager holds a shared UART, is abandoned too. Either raises
+   --  Hardware_Communication_Error, as does a disable that the driver does not confirm.
 
    type Motor_Manager_Map is array (Motor_Name) of TMC_Motor_Manager;
 

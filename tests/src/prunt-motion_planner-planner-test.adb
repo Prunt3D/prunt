@@ -2591,7 +2591,9 @@ package body Prunt.Motion_Planner.Planner.Test is
           Move_Limits => No_Motion_Limits),
          Ignore_Bounds => True);
       Boundary_Preprocessor.Enqueue
-        ((Kind => Homing_Flush_Kind, Flush_Resetting_Data => Flush_Resetting_Data_Type_Default));
+        ((Kind                 => Homing_Flush_Kind,
+          Flush_Resetting_Data => Flush_Resetting_Data_Type_Default,
+          Settle_Time          => 0.0 * s));
       Boundary_Preprocessor.Run (Homing_Block'Access, Extra_Data, Initial_Position, Reset_Called);
 
       T.Assert (not Reset_Called and then Homing_Block.Is_Homing_Move, "The boundary produces a homing block");

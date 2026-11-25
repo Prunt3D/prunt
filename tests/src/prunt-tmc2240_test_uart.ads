@@ -22,13 +22,16 @@ with Prunt.TMC_Types.TMC2240;
 with Prunt.Worker_Release_Test_Support;
 
 package Prunt.TMC2240_Test_UART is
-   --  A simulated TMC2240 register file shared by every motor that uses these callbacks. Calls must not overlap.
+   --  A simulated TMC2240 register file shared by every motor that uses these callbacks. Write and Read take turns on
+   --  one bus, as on a board whose drivers share a UART, so a call waits while another is in progress.
 
    Reads : Worker_Release_Test_Support.Read_Fault;
-   --  Every read passes through Reads first, so a test can stall reads or fail them as a board would.
+   --  Every read passes through Reads first, so a test can stall reads or fail them as a board would. A stalled read
+   --  keeps the bus until it is released.
 
    procedure Reset;
-   --  Forget all register contents, pending readback faults and reported errors, and let Reads succeed.
+   --  Forget all register contents, pending readback and capture faults, capture stops and reported errors, and let
+   --  Reads succeed.
 
    procedure Drop_Next_Readback (Register : TMC_Types.TMC2240.UART_Register_Address);
    --  Report the next read of Register as missing. Writes still update the register.
@@ -62,10 +65,17 @@ package Prunt.TMC2240_Test_UART is
    --  Reply with the stored register, or report a failure for an unwritten register or a dropped readback.
 
    procedure Start_Capture (Message : TMC_Types.TMC2240.UART_Query_Byte_Array; Steps_Per_Read : Positive);
-   --  Record a capture of the register that Message reads.
+   --  Record a capture of the register that Message reads, or, after Fail_Next_Capture_Start, raise
+   --  Hardware_Communication_Error and start nothing, as a board that could not confirm the start does.
+
+   procedure Fail_Next_Capture_Start;
+   --  Make the next Start_Capture fail.
 
    procedure Note_Capture_Stopped;
    --  Record that the capture has stopped. The motor test hardware's stop callback calls this.
+
+   function Capture_Stop_Count return Natural;
+   --  Return how many times the capture has been stopped since the last Reset.
 
    function Capture_Running return Boolean;
    --  Return whether a capture has started and not stopped.

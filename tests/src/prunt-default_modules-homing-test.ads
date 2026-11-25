@@ -27,7 +27,7 @@ package Prunt.Default_Modules.Homing.Test is
 
 private
 
-   protected type Cartesian_Kinematics is
+   protected type Cartesian_Kinematics (Drives_X : Boolean := False) is
      new My_Modules.Module_Instance and Kinematics_Module.Module_Instance_Interface
    with
       overriding
@@ -46,7 +46,8 @@ private
       overriding
       function Get_Homing_Configuration return Kinematics_Module.Kinematics_Homing_Configuration;
    end Cartesian_Kinematics;
-   --  Kinematics that are not linear delta, for homing that drives no motor, such as Set_To_Value homing.
+   --  Kinematics that are not linear delta, in which only the first motor drives anything: X, if Drives_X. Without it,
+   --  they suit homing that drives no motor, such as Set_To_Value homing.
 
    overriding
    procedure Gcode_Dispatch

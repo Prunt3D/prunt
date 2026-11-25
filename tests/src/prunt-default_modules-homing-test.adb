@@ -28,10 +28,12 @@ package body Prunt.Default_Modules.Homing.Test is
    procedure Test_Input_Switch_Two_Passes (T : in out Trendy_Test.Operation'Class);
    procedure Test_Live_StallGuard_Threshold (T : in out Trendy_Test.Operation'Class);
    procedure Test_Prerequisites_Only (T : in out Trendy_Test.Operation'Class);
+   procedure Test_Estimate_Queues_No_Passes (T : in out Trendy_Test.Operation'Class);
 
    type Operation_Kind is (Reset_Operation, Corner_Operation, Flush_Operation, Loop_Operation, Resolve_Operation);
 
-   type Event_Kind is (No_Event, Start_Event, Loop_Move_Event, Finish_Event, Released_Event, Other_Event);
+   type Event_Kind is
+     (No_Event, Start_Event, Loop_Move_Event, Finish_Event, Released_Event, Estimate_Event, Other_Event);
 
    type Operation is record
       Kind               : Operation_Kind;
@@ -39,6 +41,8 @@ package body Prunt.Default_Modules.Homing.Test is
       Feedrate           : Velocity := 0.0 * mm / s;
       Event              : Event_Kind := No_Event;
       Maximum_Travel     : Length := 0.0 * mm;
+      Settle_Time        : Time := 0.0 * s;
+      --  For a loop move, how long it runs at full speed before its detector is watched.
       Live_Scales        : Boolean := True;
       --  For a flush, whether it lets the live feedrate and flow scales apply to its block.
    end record;
@@ -91,7 +95,8 @@ package body Prunt.Default_Modules.Homing.Test is
      (This            : Recording_Planner;
       Stop_Conditions : My_Modules.Loop_Move_Stop_Condition_Array;
       Maximum_Travel  : Length;
-      Extra_Data      : Extra_Block_Resetting_Data'Class := Extra_Block_Resetting_Data'(null record))
+      Extra_Data      : Extra_Block_Resetting_Data'Class := Extra_Block_Resetting_Data'(null record);
+      Settle_Time     : Time := 0.0 * s)
       return Position_Offset;
 
    overriding
@@ -100,7 +105,8 @@ package body Prunt.Default_Modules.Homing.Test is
       Motor          : Motor_Name;
       Stop_Condition : My_Modules.Loop_Move_Stop_Condition;
       Maximum_Travel : Length;
-      Extra_Data     : Extra_Block_Resetting_Data'Class := Extra_Block_Resetting_Data'(null record))
+      Extra_Data     : Extra_Block_Resetting_Data'Class := Extra_Block_Resetting_Data'(null record);
+      Settle_Time    : Time := 0.0 * s)
       return Position_Offset
    is (raise Program_Error with "Single-axis homing does not queue motor loop moves.");
 
@@ -120,6 +126,8 @@ package body Prunt.Default_Modules.Homing.Test is
        then Finish_Event
        elsif Extra_Data in Check_Released_Event
        then Released_Event
+       elsif Extra_Data in Homing_Estimate_Event
+       then Estimate_Event
        elsif Extra_Data in Extra_Block_Resetting_Data
        then No_Event
        else Other_Event);
@@ -185,16 +193,20 @@ package body Prunt.Default_Modules.Homing.Test is
      (This            : Recording_Planner;
       Stop_Conditions : My_Modules.Loop_Move_Stop_Condition_Array;
       Maximum_Travel  : Length;
-      Extra_Data      : Extra_Block_Resetting_Data'Class := Extra_Block_Resetting_Data'(null record))
+      Extra_Data      : Extra_Block_Resetting_Data'Class := Extra_Block_Resetting_Data'(null record);
+      Settle_Time     : Time := 0.0 * s)
       return Position_Offset
    is
-      pragma Unreferenced (Stop_Conditions);
    begin
+      if (for some Condition of Stop_Conditions => not Condition.Watches_Input) then
+         raise Program_Error with "Homing always watches a detector.";
+      end if;
       This.Data.Operations.Append
         (Operation'(Kind               => Loop_Operation,
           Pos                => This.Data.Pos,
           Event              => Event_Of (Extra_Data),
           Maximum_Travel     => Maximum_Travel,
+          Settle_Time        => Settle_Time,
           others             => <>));
       return [others => 0.0 * mm];
    end Flush_Loop_Move;
@@ -213,6 +225,8 @@ package body Prunt.Default_Modules.Homing.Test is
 
    Fast_Travel : constant Length := 111.0 * mm;
    Slow_Travel : constant Length := 222.0 * mm;
+   Fast_Settle : constant Time := 13.0 * ms;
+   Slow_Settle : constant Time := 17.0 * ms;
 
    procedure Queue_Passes
      (Data : in out Recording; Method : User_Config_Homing_To_Detector; Initially_Active : Boolean);
@@ -231,8 +245,10 @@ package body Prunt.Default_Modules.Homing.Test is
          Axis                 => X_Axis,
          Method               => Method,
          Motion               => (others => <>),
-         Fast_Setup           => (Stop_Conditions => [others => <>], Maximum_Travel => Fast_Travel),
-         Slow_Setup           => (Stop_Conditions => [others => <>], Maximum_Travel => Slow_Travel),
+         Fast_Setup           =>
+           (Stop_Conditions => [others => <>], Maximum_Travel => Fast_Travel, Settle_Time => Fast_Settle),
+         Slow_Setup           =>
+           (Stop_Conditions => [others => <>], Maximum_Travel => Slow_Travel, Settle_Time => Slow_Settle),
          Any_Initially_Active => Initially_Active);
       Data := Stored;
    end Queue_Passes;
@@ -266,6 +282,16 @@ package body Prunt.Default_Modules.Homing.Test is
          and then not Uses_Slow_Approach ((Kind => StallGuard4, StallGuard4_Parameters => (others => <>)))
          and then Uses_Slow_Approach ((Kind => Input_Switch, Switch => Input_Switch_Name'First)),
          "Only StallGuard detectors skip the slow approach");
+      T.Assert
+        (Detector_Settle_Time ((Kind => StallGuard2, StallGuard2_Parameters => (others => <>))) = 20.0 * ms
+         and then
+           Detector_Settle_Time ((Kind => StallGuard4, StallGuard4_Parameters => (others => <>))) = 20.0 * ms
+         and then
+           Detector_Settle_Time
+             ((Kind => StallGuard4, StallGuard4_Parameters => (Settle_Time => 5.0 * ms, others => <>)))
+           = 5.0 * ms
+         and then Detector_Settle_Time ((Kind => Input_Switch, Switch => Input_Switch_Name'First)) = 0.0 * s,
+         "StallGuard detectors settle for their settle time, 20 ms by default, and input switches not at all");
 
       Data.Pos := [others => 7.0 * mm];
       Queue_Passes
@@ -288,6 +314,7 @@ package body Prunt.Default_Modules.Homing.Test is
       T.Assert
         (Is_Operation (Data, 3, Loop_Operation, -1.0 * mm, Finish_Event, Travel => Fast_Travel),
          "The fast pass is the last pass, so it finishes homing the axis");
+      T.Assert (Data.Operations (3).Settle_Time = Fast_Settle, "The pass waits for its detector to settle");
       T.Assert
         (Is_Operation (Data, 4, Resolve_Operation, 3.0 * mm), "The stop of the pass is the home position");
    end Test_StallGuard_Single_Pass;
@@ -342,6 +369,7 @@ package body Prunt.Default_Modules.Homing.Test is
       T.Assert
         (Is_Operation (Data, 3, Loop_Operation, 1.0 * mm, Loop_Move_Event, Travel => Fast_Travel),
          "The fast pass does not finish homing");
+      T.Assert (Data.Operations (3).Settle_Time = Fast_Settle, "The fast pass settles as its setup says");
       T.Assert (Is_Operation (Data, 4, Resolve_Operation, 200.0 * mm), "The fast pass stops at the home position");
       T.Assert
         (Is_Operation (Data, 5, Corner_Operation, 198.0 * mm, Feedrate => Defaults.Slow_Approach_Velocity),
@@ -356,6 +384,7 @@ package body Prunt.Default_Modules.Homing.Test is
       T.Assert
         (Is_Operation (Data, 8, Loop_Operation, 199.0 * mm, Finish_Event, Travel => Slow_Travel),
          "The slow pass uses the slow setup and finishes homing the axis");
+      T.Assert (Data.Operations (8).Settle_Time = Slow_Settle, "The slow pass settles as the slow setup says");
       T.Assert (Is_Operation (Data, 9, Resolve_Operation, 200.0 * mm), "The slow pass stops at the home position");
    end Test_Input_Switch_Two_Passes;
 
@@ -526,10 +555,11 @@ package body Prunt.Default_Modules.Homing.Test is
    type Axis_Flags is array (Axis_Name) of Boolean;
 
    type Homing_Planner is new Recording_Planner with record
-      Homed : access Axis_Flags;
+      Homed    : access Axis_Flags;
+      Estimate : Boolean := False;
    end record;
    --  A recording planner which also keeps which axes are homed, for homing beyond the detector passes. Its moves may
-   --  require homed axes, and its workspace contains every position used here.
+   --  require homed axes, and its workspace contains every position used here. It plans an estimate if Estimate.
 
    overriding
    procedure Add_Corner
@@ -566,7 +596,7 @@ package body Prunt.Default_Modules.Homing.Test is
 
    overriding
    function Is_Estimate (This : Homing_Planner) return Boolean
-   is (False);
+   is (This.Estimate);
 
    overriding
    procedure Add_Corner
@@ -606,9 +636,8 @@ package body Prunt.Default_Modules.Homing.Test is
       function Axis_Is_Motor_Separable (Axis : Axis_Name with Unreferenced) return Boolean
       is (True);
 
-      function Motor_Affects_Axis (Motor : Motor_Name with Unreferenced; Axis : Axis_Name with Unreferenced)
-         return Boolean
-      is (False);
+      function Motor_Affects_Axis (Motor : Motor_Name; Axis : Axis_Name) return Boolean
+      is (Drives_X and then Motor = Motor_Name'First and then Axis = X_Axis);
 
       function Get_Homing_Configuration return Kinematics_Module.Kinematics_Homing_Configuration
       is ((Kind => Kinematics_Module.Non_Delta_Kinematics));
@@ -617,7 +646,8 @@ package body Prunt.Default_Modules.Homing.Test is
    procedure Test_Prerequisites_Only (T : in out Trendy_Test.Operation'Class) is
       Stored         : aliased Recording;
       Homed          : aliased Axis_Flags := [X_Axis | Y_Axis | E_Axis => True, Z_Axis => False];
-      Planner        : constant Homing_Planner := (Data => Stored'Unchecked_Access, Homed => Homed'Unchecked_Access);
+      Planner        : constant Homing_Planner :=
+        (Data => Stored'Unchecked_Access, Homed => Homed'Unchecked_Access, Estimate => False);
       Homing_Config  : User_Config := (others => <>);
       Kinematics_Ref : My_Modules.Module_Instance_Shared_Pointers.Ref;
       Homing_Ref     : My_Modules.Module_Instance_Shared_Pointers.Ref;
@@ -681,12 +711,74 @@ package body Prunt.Default_Modules.Homing.Test is
          "X itself is neither homed again nor moved");
    end Test_Prerequisites_Only;
 
+   procedure Test_Estimate_Queues_No_Passes (T : in out Trendy_Test.Operation'Class) is
+      Stored         : aliased Recording;
+      Homed          : aliased Axis_Flags := [others => True];
+      Planner        : constant Homing_Planner :=
+        (Data => Stored'Unchecked_Access, Homed => Homed'Unchecked_Access, Estimate => True);
+      Homing_Config  : User_Config := (others => <>);
+      Kinematics_Ref : My_Modules.Module_Instance_Shared_Pointers.Ref;
+      Homing_Ref     : My_Modules.Module_Instance_Shared_Pointers.Ref;
+
+      function New_Homing return My_Modules.Module_Instance_Parent'Class;
+      --  Return a homing instance with Homing_Config and the kinematics of Kinematics_Ref.
+
+      function New_Kinematics return My_Modules.Module_Instance_Parent'Class;
+
+      function New_Homing return My_Modules.Module_Instance_Parent'Class is
+         Null_Ref : constant My_Modules.Module_Instance_Shared_Pointers.Ref :=
+           My_Modules.Module_Instance_Shared_Pointers.Null_Ref;
+         Data     : Config.Config_Data;
+      begin
+         return Result : Module_Instance do
+            Result.Initialize (Homing_Config, Data, Null_Ref, Kinematics_Ref, Null_Ref, Linear_Delta_In => False);
+         end return;
+      end New_Homing;
+
+      function New_Kinematics return My_Modules.Module_Instance_Parent'Class is
+      begin
+         return Result : Cartesian_Kinematics (Drives_X => True);
+      end New_Kinematics;
+   begin
+      T.Register;
+
+      Homing_Config.Homing.Axes (X_Axis).Homing_Method :=
+        (Kind             => Home_To_Detector,
+         Home_To_Detector =>
+           (Detector                       =>
+              (Kind => StallGuard2, StallGuard2_Parameters => (Motor => Motor_Name'First, others => <>)),
+            Move_Towards_Negative_Infinity => True,
+            Home_Position                  => 3.0 * mm));
+      Homing_Config.Homing.Axes (X_Axis).Move_To_After := 5.0 * mm;
+
+      Kinematics_Ref.Set (New_Kinematics'Access);
+      Homing_Ref.Set (New_Homing'Access);
+
+      Stored.Pos := [X_Axis => 20.0 * mm, others => 0.0 * mm];
+      Home_Axes (Homing_Ref, Planner, X => True, Y => False, Z => False);
+
+      T.Assert (Natural (Stored.Operations.Length) = 3, "An estimate queues no detector passes");
+      T.Assert
+        (Is_Operation (Stored, 1, Reset_Operation, 3.0 * mm, Estimate_Event),
+         "The axis is taken straight to its home position at the estimate's homing block end");
+      T.Assert
+        (Is_Operation (Stored, 2, Corner_Operation, 5.0 * mm, Feedrate => Defaults.Slow_Approach_Velocity)
+         and then Stored.Operations (3).Kind = Flush_Operation,
+         "The axis then moves to its position after homing as on the machine");
+      T.Assert (Homed (X_Axis), "The axis is homed");
+      T.Assert
+        (Describe_Block_End (Homing_Estimate_Event'(null record))
+         = (Reason => "Homing", Unknown_Duration => True, others => <>),
+         "The estimate's homing block end takes an unknown time");
+   end Test_Estimate_Queues_No_Passes;
+
    function All_Tests return Trendy_Test.Test_Group
    is (Trendy_Test.Test_Group'
          [Test_StallGuard_Single_Pass'Unrestricted_Access,
           Test_StallGuard_Initially_Active'Unrestricted_Access,
           Test_Input_Switch_Two_Passes'Unrestricted_Access,
           Test_Live_StallGuard_Threshold'Unrestricted_Access,
-          Test_Prerequisites_Only'Unrestricted_Access]);
+          Test_Prerequisites_Only'Unrestricted_Access,
+          Test_Estimate_Queues_No_Passes'Unrestricted_Access]);
 
 end Prunt.Default_Modules.Homing.Test;

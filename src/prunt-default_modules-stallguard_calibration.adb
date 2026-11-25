@@ -143,20 +143,24 @@ package body Prunt.Default_Modules.StallGuard_Calibration is
                declare
                   Target : constant Length := Planner.Get_Last_Position (This.Axis) + Step.Distance;
                begin
-                  --  As a homing pass: the loop repeats the approach until the detector stops it.
+                  --  As a homing pass: the loop repeats the approach until the detector stops it, or for its whole
+                  --  travel when it ignores the detector.
                   Planner.Add_Corner
                     (At_Axis (Target), Feedrate => Step.Feedrate, Require_Homed => False, Ignore_Bounds => True);
                   declare
                      Tail : constant Position_Offset :=
                        Loop_Planner.Flush_Loop_Move
-                         (Stop_Conditions => This.Stop_Conditions,
+                         (Stop_Conditions =>
+                            (if Step.Ignore_Detector then [others => My_Modules.No_Stop_Condition]
+                             else This.Stop_Conditions),
                           Maximum_Travel  => Step.Travel,
                           Extra_Data      =>
                             Driver_Event'
                               (Instance_Ref => This.Instance_Ref,
                                TMC_Ref      => This.TMC_Ref,
                                Kind         => End_Capture,
-                               Parameters   => Step.Parameters));
+                               Parameters   => Step.Parameters),
+                          Settle_Time     => Step.Settle_Time);
                   begin
                      Module_Instance (This.Instance_Ref.Get.Element.all).Store_Tail (Tail (This.Axis));
                      --  Where the loop stopped is only known from the capture, so the run resets the position
@@ -220,16 +224,9 @@ package body Prunt.Default_Modules.StallGuard_Calibration is
            Velocity'Min
              (Velocity'Max (Params.Axial_Velocity_Maxes (This.Axis), 0.001 * mm / s),
               Velocity'Max (Params.Tangential_Velocity_Max, 0.001 * mm / s)));
-      Accel : constant Acceleration :=
-        Acceleration'Max
-          (Acceleration'Min (Params.Axial_Acceleration_Maxes (This.Axis), Params.Tangential_Acceleration_Max),
-           0.001 * mm / s**2);
-      Jerks : constant Jerk :=
-        Jerk'Max (Jerk'Min (Params.Axial_Jerk_Maxes (This.Axis), Params.Tangential_Jerk_Max), 0.001 * mm / s**3);
-
-      Ramp : constant Length := Speed * (Speed / Accel + Accel / Jerks);
-      --  Twice the distance an S-curve with these limits takes to reach Speed, as snap and crackle limits make the
-      --  planner's ramps somewhat longer. Readings are only taken at full speed.
+      --  The fastest that homing approaches. The planner slows an approach further when its acceleration, settle time
+      --  and deceleration do not fit in Maximum_Overtravel, and the wizard's approaches are planned as homing's are,
+      --  so they run at whatever speed homing does.
 
       Reading_Spacing : constant Length :=
         Dimensionless
@@ -243,10 +240,9 @@ package body Prunt.Default_Modules.StallGuard_Calibration is
       Stall_Run : constant Length :=
         Length'Max
           (Length'Max (Setup.Maximum_Overtravel, 4.0 * mm),
-           0.5 * mm + Dimensionless (Analysis.Minimum_Stall_Readings + 1) * Reading_Spacing);
+           0.5 * mm + Analysis.Span_For_Readings (Analysis.Minimum_Stall_Readings, Reading_Spacing));
       --  How far a measuring move drives the motor at full speed past the end, stalled. On a coarse axis, where
       --  readings are far apart, it is longer, so that the readings past 0.5 mm are more than the measurement needs.
-      Overrun   : constant Length := Stall_Run + Ramp;
       Guard     : constant Length := 2.0 * mm;
       --  Readings this close to the end are not counted as free running.
       Tolerance : constant Length := 1.0 * mm;
@@ -256,13 +252,32 @@ package body Prunt.Default_Modules.StallGuard_Calibration is
       --  end is only known to a few full steps, and the drive gives a little before the motor stalls, so this is
       --  wider than Tolerance.
 
-      Minimum_Distance : constant Length := 2.0 * Ramp + Guard + 10.0 * mm;
+      Free_Run : constant Length :=
+        Length'Max (10.0 * mm, Analysis.Span_For_Readings (Analysis.Minimum_Free_Readings, Reading_Spacing));
+      --  How far a measuring move runs freely at full speed, at least, before Guard. On a coarse axis it is longer, so
+      --  that the readings in it are more than the measurement needs.
+      Coarse   : constant Boolean := Free_Run > 10.0 * mm;
+      --  Whether the spacing of the readings, rather than the 10 mm floor, sets Free_Run.
+
+      Minimum_Distance : constant Length :=
+        Dimensionless'Ceiling ((Setup.Maximum_Overtravel + Guard + Free_Run) / mm * 10.0) / 10.0 * mm;
+      --  An approach speeds up, settles and slows down within Maximum_Overtravel, as homing does, so this leaves at
+      --  least Free_Run of free running at full speed, watched as homing watches it, before Guard. It is rounded up
+      --  to a tenth of a millimetre so that the value shown in the wizard's text can be entered.
       Maximum_Distance : constant Length := 1000.0 * mm;
       Distance         : Length := Length'Max (Minimum_Distance, Length'Min (50.0 * mm, Setup.Fast_Maximum_Travel));
 
+      Spacing_Text : constant Virtual_String :=
+        "the detector gives a reading only every "
+        & Format (Long_Float (Reading_Spacing / mm), Decimals => 2)
+        & " mm of travel, and a measurement needs "
+        & Image (Analysis.Minimum_Free_Readings)
+        & " of them at full speed";
+      --  Why the approach is long on a coarse axis.
+
       Result_Name : constant Virtual_String := (if Is_SG4 then "SG4_RESULT" else "SG_RESULT");
       Plot_Series : constant Wizards.String_Vectors.Vector :=
-        ["Free running", "Driven against the end", "Speeding up or slowing down"];
+        ["Free running", "Driven against the end", "Speeding up, settling or slowing down"];
 
       function Build_Stops return My_Modules.Loop_Move_Stop_Condition_Array;
       --  Stop every motor of the axis when the detector motor's DIAG0 shows a stall, as homing does.
@@ -273,8 +288,9 @@ package body Prunt.Default_Modules.StallGuard_Calibration is
          for M in Motor_Name loop
             if Kinematics_Instance.Motor_Affects_Axis (M, This.Axis) then
                Result (M) :=
-                 (Input_Switch => TMC.Motor_Hardware (Motor).TMC2240_Diag_0,
-                  Stop_State   => TMC.Motor_Hardware (Motor).TMC2240_Diag_0_Push_Pull);
+                 (Watches_Input => True,
+                  Input_Switch  => TMC.Motor_Hardware (Motor).TMC2240_Diag_0,
+                  Stop_State    => TMC.Motor_Hardware (Motor).TMC2240_Diag_0_Push_Pull);
             end if;
          end loop;
          return Result;
@@ -347,8 +363,23 @@ package body Prunt.Default_Modules.StallGuard_Calibration is
       is (-Distance + (Dimensionless (Steps) / Steps_Per_mm) * mm);
       --  The position, from the end, of a sample taken this many steps after a run started at -Distance.
 
+      function Approach
+        (Parameters : TMC.Homing_Driver_Parameters; Ignore_Detector : Boolean := False) return Motion_Step
+      is ((Kind            => Loop_Approach,
+           Distance        => Toward * Setup.Maximum_Overtravel,
+           Feedrate        => Setup.Fast_Approach_Velocity,
+           Event           => Configure_Drivers,
+           Parameters      => Parameters,
+           Travel          => Distance + Stall_Run,
+           Settle_Time     => Setup.Settle_Time,
+           Ignore_Detector => Ignore_Detector));
+      --  A single-pass homing approach from Distance away, planned exactly as G28 plans one, with its feedrate, safe
+      --  move and settle time. With Ignore_Detector, its loop has no stop condition and carries the axis Stall_Run
+      --  past the end.
+
       procedure Measure (Parameters : TMC.Homing_Driver_Parameters; Result : out Analysis.Measurement);
-      --  Run into the end at full speed from Distance away, past it by Overrun, and summarise the readings.
+      --  Run into the end along a homing approach from Distance away, Stall_Run past it with the detector ignored, and
+      --  summarise the readings.
 
       procedure Measure (Parameters : TMC.Homing_Driver_Parameters; Result : out Analysis.Measurement) is
          Script : Motion_Script := New_Script;
@@ -359,9 +390,9 @@ package body Prunt.Default_Modules.StallGuard_Calibration is
                "Measuring",
                "The carriage backs off by "
                & Millimetres (Distance)
-               & " and runs into the end at "
+               & " and runs into the end as G28 does, at up to "
                & Format (Long_Float (Speed / (mm / s)))
-               & " mm/s. The motor stalls against the end for a moment."));
+               & " mm/s, but keeps going after the stall. The motor stalls against the end for a moment."));
 
          Script.Steps.Append
            (Motion_Step'
@@ -370,19 +401,22 @@ package body Prunt.Default_Modules.StallGuard_Calibration is
                Feedrate => Setup.Slow_Approach_Velocity,
                others   => <>));
          Script.Steps.Append (Driver_Action (Begin_Capture, Parameters));
-         Script.Steps.Append
-           (Motion_Step'(Kind => Move_To, Distance => Toward * Overrun, Feedrate => Speed, others => <>));
-         Script.Steps.Append (Driver_Action (End_Capture, Parameters));
+         Script.Steps.Append (Approach (Parameters, Ignore_Detector => True));
          --  The motor stalled against the end and skipped the rest of the move, so the carriage is at the end.
          Script.Steps.Append (Motion_Step'(Kind => Reset_To, Distance => 0.0 * mm, others => <>));
          Run_Script (Script);
 
          declare
-            Capture  : constant TMC2240_Capture := Instance.Last_Capture;
-            Readings : Analysis.Reading_Array (1 .. Capture.Count);
-            Free     : Wizards.Plot_Point_Vectors.Vector;
-            Stalled  : Wizards.Plot_Point_Vectors.Vector;
-            Other    : Wizards.Plot_Point_Vectors.Vector;
+            Armed_From : constant Length :=
+              -Distance + Setup.Maximum_Overtravel - Toward * Instance.Last_Tail;
+            --  Where the loop command, which in G28 arms the detector, may start at the earliest: the end of the safe
+            --  move that begins at -Distance, less the retained tail that the planner publishes from there. That is
+            --  after the ramp and the settle time, and the loop command follows it within one interpolation period.
+            Capture    : constant TMC2240_Capture := Instance.Last_Capture;
+            Readings   : Analysis.Reading_Array (1 .. Capture.Count);
+            Free       : Wizards.Plot_Point_Vectors.Vector;
+            Stalled    : Wizards.Plot_Point_Vectors.Vector;
+            Other      : Wizards.Plot_Point_Vectors.Vector;
          begin
             for I in Readings'Range loop
                Readings (I) :=
@@ -394,7 +428,7 @@ package body Prunt.Default_Modules.StallGuard_Calibration is
                   Point : constant Wizards.Plot_Point :=
                     (X => Long_Float (Readings (I).Position / mm), Y => Long_Float (Readings (I).Value));
                begin
-                  if Readings (I).Position >= -Distance + Ramp and then Readings (I).Position <= -Guard then
+                  if Readings (I).Position >= Armed_From and then Readings (I).Position <= -Guard then
                      Free.Append (Point);
                   elsif Readings (I).Position >= 0.5 * mm and then Readings (I).Position <= Stall_Run then
                      Stalled.Append (Point);
@@ -411,7 +445,7 @@ package body Prunt.Default_Modules.StallGuard_Calibration is
             Result :=
               Analysis.Measure
                 (Readings,
-                 Free_From  => -Distance + Ramp,
+                 Free_From  => Armed_From,
                  Free_To    => -Guard,
                  Stall_From => 0.5 * mm,
                  Stall_To   => Stall_Run);
@@ -489,14 +523,7 @@ package body Prunt.Default_Modules.StallGuard_Calibration is
                Feedrate => Setup.Slow_Approach_Velocity,
                others   => <>));
          Script.Steps.Append (Driver_Action (Begin_Capture, Parameters));
-         Script.Steps.Append
-           (Motion_Step'
-              (Kind       => Loop_Approach,
-               Distance   => Toward * Setup.Maximum_Overtravel,
-               Feedrate   => Speed,
-               Parameters => Parameters,
-               Travel     => Distance + Stall_Run,
-               others     => <>));
+         Script.Steps.Append (Approach (Parameters));
          Run_Script (Script);
 
          declare
@@ -531,6 +558,8 @@ package body Prunt.Default_Modules.StallGuard_Calibration is
       --  How the check before the last change of threshold failed, or At_End before any change.
       Margin        : Check;
       Margin_Value  : Integer;
+      Has_Margin    : Boolean;
+      --  Whether Margin holds a check, which it does not when the threshold is already the most sensitive.
    begin
       if not Setup.Uses_StallGuard then
          raise Calibration_Error with "The axis no longer homes to a StallGuard detector.";
@@ -541,14 +570,22 @@ package body Prunt.Default_Modules.StallGuard_Calibration is
          raise Calibration_Error
            with
              Conversions.To_UTF_8_String
-               ("The axis needs an approach of at least "
+               ("With a maximum overtravel of "
+                & Millimetres (Setup.Maximum_Overtravel)
+                & ", the axis needs an approach of at least "
                 & Millimetres (Minimum_Distance)
-                & " to reach "
-                & Format (Long_Float (Speed / (mm / s)))
-                & " mm/s within its acceleration and jerk limits, more than the "
+                & ", more than the "
                 & Millimetres (Maximum_Distance)
-                & " that the wizard allows. Lower the fast approach velocity, or raise the axis' acceleration and "
-                & "jerk limits, and run the wizard again.");
+                & " that the wizard allows. It needs room to speed up and settle within the axis' maximum overtravel"
+                & Virtual_String'(if Coarse then ", and then a long free run, as " & Spacing_Text else "")
+                & ". Lower the axis' maximum overtravel"
+                & Virtual_String'
+                    (if Coarse and then not Is_SG4 and then Setup.Driver_Parameters.Enable_Filter
+                     then
+                       ", or turn off Enable_Filter in the axis' StallGuard2 homing settings, which makes the "
+                       & "detector read only every four full steps"
+                     else "")
+                & ", and run the wizard again.");
       end if;
 
       --  1. What will happen, and how much room the axis needs.
@@ -560,12 +597,16 @@ package body Prunt.Default_Modules.StallGuard_Calibration is
                  "Before you start",
                  "The wizard drives the carriage of the "
                  & Axis_Image (This.Axis)
-                 & " into the end that it homes to, several times, at the fast approach velocity and the homing "
+                 & " into the end that it homes to, several times, with the same approach as G28 and at the homing "
                  & "current. Each time, the motor stalls against the end as it does during sensorless homing. "
                  & "First, as G28 does, it homes and positions any other axes that the homing prerequisites of the "
                  & Axis_Image (This.Axis)
-                 & " require. The axis needs the approach distance below free of obstacles, away from that end. If a "
-                 & "check misses the stall, Prunt stops with a homing error, as a failed G28 does.",
+                 & " require. The axis needs the approach distance below free of obstacles, away from that end. The "
+                 & "approach must be at least "
+                 & Millimetres (Minimum_Distance)
+                 & Virtual_String'
+                     (if Coarse then ", as " & Spacing_Text else ", to reach full speed and take enough readings")
+                 & ". If a check misses the stall, Prunt stops with a homing error, as a failed G28 does.",
                  [Action ("start", "Continue", Wizards.Primary_Action)]);
          begin
             Intro.Widgets.Append
@@ -587,6 +628,13 @@ package body Prunt.Default_Modules.StallGuard_Calibration is
                   Label  => "Approach velocity",
                   Unit   => "mm/s",
                   Value  => Format (Long_Float (Speed / (mm / s))),
+                  others => <>));
+            Intro.Widgets.Append
+              (Wizards.Wizard_Widget'
+                 (Kind   => Wizards.Readout_Widget,
+                  Label  => "Settle time",
+                  Unit   => "ms",
+                  Value  => Format (Long_Float (Setup.Settle_Time / ms)),
                   others => <>));
             Intro.Widgets.Append (Distance_Input);
             Answer := Context.Ask (Intro);
@@ -840,15 +888,14 @@ package body Prunt.Default_Modules.StallGuard_Calibration is
          end loop;
 
          Margin_Value := (if Is_SG4 then Threshold + 1 else Threshold - 1);
-         if Margin_Value in (if Is_SG4 then 0 else -64) .. (if Is_SG4 then 255 else 63) then
+         Has_Margin := Margin_Value in (if Is_SG4 then 0 else -64) .. (if Is_SG4 then 255 else 63);
+         if Has_Margin then
             Context.Show_Progress
               (Step
                  ("checking",
                   "Checking",
                   "Homing approach with threshold " & Image (Margin_Value) & ", one step more sensitive."));
             Check_Threshold (Margin_Value, Margin);
-         else
-            Margin := (Threshold => Margin_Value, Trigger => 0.0 * mm, Outcome => Early);
          end if;
 
          Restore_Drivers;
@@ -864,16 +911,19 @@ package body Prunt.Default_Modules.StallGuard_Calibration is
                  "Threshold "
                  & Image (Threshold)
                  & " stopped every homing approach at the end. "
-                 & (case Margin.Outcome is
-                      when At_End =>
-                        "One step more sensitive, " & Image (Margin_Value) & ", did too, so there is some margin.",
-                      when Early  =>
-                        "One step more sensitive tripped early, so free running comes close to the threshold. It "
-                        & "works now, but may trip early if the axis gets stiffer.",
-                      when Late   =>
-                        "One step more sensitive, "
-                        & Image (Margin_Value)
-                        & ", stopped late, so the margin could not be checked."),
+                 & (if not Has_Margin
+                    then "It is already the most sensitive threshold, so the margin could not be checked."
+                    else
+                      (case Margin.Outcome is
+                         when At_End =>
+                           "One step more sensitive, " & Image (Margin_Value) & ", did too, so there is some margin.",
+                         when Early  =>
+                           "One step more sensitive tripped early, so free running comes close to the threshold. It "
+                           & "works now, but may trip early if the axis gets stiffer.",
+                         when Late   =>
+                           "One step more sensitive, "
+                           & Image (Margin_Value)
+                           & ", stopped late, so the margin could not be checked.")),
                  [Action ("apply_save", "Apply and save", Wizards.Primary_Action),
                   Action ("apply", "Apply until restart"),
                   Action ("discard", "Discard", Wizards.Danger_Action)]);
@@ -882,16 +932,19 @@ package body Prunt.Default_Modules.StallGuard_Calibration is
                Rows.Append
                  (Wizards.String_Vectors.Vector'[Image (C.Threshold), Millimetres (C.Trigger), "Stopped at the end"]);
             end loop;
-            Rows.Append
-              (Wizards.String_Vectors.Vector'
-                 [Image (Margin.Threshold),
-                  (if Margin.Trigger = 0.0 * mm and then Margin.Outcome = Early
-                   then "-"
-                   else Millimetres (Margin.Trigger)),
-                  (case Margin.Outcome is
-                     when At_End => "Stopped at the end (margin)",
-                     when Early  => "Tripped early (margin only)",
-                     when Late   => "Stopped late (margin only)")]);
+            if Has_Margin then
+               Rows.Append
+                 (Wizards.String_Vectors.Vector'
+                    [Image (Margin.Threshold),
+                     Millimetres (Margin.Trigger),
+                     (case Margin.Outcome is
+                        when At_End => "Stopped at the end (margin)",
+                        when Early  => "Tripped early (margin only)",
+                        when Late   => "Stopped late (margin only)")]);
+            else
+               Rows.Append
+                 (Wizards.String_Vectors.Vector'["-", "-", "Margin unavailable (no more sensitive threshold)"]);
+            end if;
 
             if Is_SG4 then
                Lines.Append

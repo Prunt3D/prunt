@@ -137,39 +137,80 @@ package body Prunt.Default_Modules.TMC2240_Drivers is
 
    overriding
    procedure Finalize (Object : in out TMC_Motor_Manager) is
-   begin
-      case Object.Kind is
-         when TMC2240_UART_Kind =>
-            if not Object.UART.Is_Null then
-               begin
-                  select
-                     Object.UART.Get.Stop;
-                  or
-                     delay Worker_Stop_Timeout;
-                     --  The manager is stuck in a UART call. A disable through the same UART would most likely wait
-                     --  forever too, and release could then never cut smart plug power or release the other modules,
-                     --  so leave the driver to that power cut or the next board reset.
-                     Abandon_Worker ("The TMC2240 UART manager for motor " & Object.Motor'Image);
-                  end select;
-               exception
-                  when Tasking_Error =>
-                     --  An exception escaping an entry body, such as the Constraint_Error from enabling a motor that
-                     --  the configuration disables, terminates the manager and is reported by the task termination
-                     --  handler. The manager no longer uses the UART, so the disable below must still be attempted.
-                     null;
-               end;
-               while not Object.UART.Get.Element.all'Terminated loop
-                  delay 0.001;
-               end loop;
-            end if;
-            if Object.Started then
-               Object.Started := False;
-               Disable_Hardware (Object.Motor, Object.CHOPCONF);
-            end if;
+      Disable   : constant Boolean := Object.Started;
+      Confirmed : Boolean := False;
+      Name      : constant String := "The TMC2240 UART manager for motor " & Object.Motor'Image;
 
-         when others            =>
-            null;
-      end case;
+      procedure Stop_Manager;
+      --  Ask the manager to stop, and to disable the driver if Disable.
+
+      procedure Stop_Manager is
+      begin
+         --  A manager that does not accept is stuck in a UART call. A disable through the same UART would most likely
+         --  wait forever too, and release could then never cut smart plug power or release the other modules, so
+         --  leave the driver to that power cut or the next board reset.
+         if Disable then
+            select
+               Object.UART.Get.Stop_And_Disable (Object.Motor, Object.CHOPCONF);
+            or
+               delay Worker_Stop_Timeout;
+               Abandon_Worker (Name);
+            end select;
+         else
+            select
+               Object.UART.Get.Stop;
+            or
+               delay Worker_Stop_Timeout;
+               Abandon_Worker (Name);
+            end select;
+         end if;
+      end Stop_Manager;
+   begin
+      if Object.Kind /= TMC2240_UART_Kind or else (Object.UART.Is_Null and then not Disable) then
+         return;
+      end if;
+      Object.Started := False;
+
+      if Object.UART.Is_Null then
+         Object.UART.Set (Create_UART_Manager'Access);
+      end if;
+      begin
+         Stop_Manager;
+      exception
+         when Tasking_Error =>
+            --  An exception escaping an entry body, such as the Constraint_Error from enabling a motor that the
+            --  configuration disables, terminates the manager and is reported by the task termination handler. The
+            --  manager no longer uses the UART, so a new one must still disable the driver.
+            if Disable then
+               Object.UART.Set (Create_UART_Manager'Access);
+               Stop_Manager;
+            end if;
+      end;
+
+      if Disable then
+         --  A board serializes the drivers that share a UART, so the disable may wait behind another manager that is
+         --  stuck in a call. Waiting for it without a limit would then block release as that manager would.
+         begin
+            select
+               Object.UART.Get.Finish (Confirmed);
+            or
+               delay Worker_Stop_Timeout;
+               Abandon_Worker (Name & ", which was disabling the driver,");
+            end select;
+         exception
+            when Tasking_Error =>
+               --  The disable raised an unexpected exception, which the task termination handler reports.
+               Confirmed := False;
+         end;
+      end if;
+
+      while not Object.UART.Get.Element.all'Terminated loop
+         delay 0.001;
+      end loop;
+
+      if Disable and then not Confirmed then
+         raise Hardware_Communication_Error with "Unable to confirm motor disable for " & Object.Motor'Image;
+      end if;
    end Finalize;
 
    function Generate_Default_Registers
@@ -753,9 +794,6 @@ package body Prunt.Default_Modules.TMC2240_Drivers is
              CHOPCONF_Data => (Configured with delta TOFF => Disable_Driver),
              others        => <>)),
          Motor);
-   exception
-      when TMC_UART_Error =>
-         raise Hardware_Communication_Error with "Unable to confirm motor disable for " & Motor'Image;
    end Disable_Hardware;
 
    overriding
@@ -767,13 +805,18 @@ package body Prunt.Default_Modules.TMC2240_Drivers is
    task body UART_Motor_Manager is
       use type Ada.Real_Time.Time;
 
-      My_Regs         : TMC2240_Registers;
-      My_Motor        : Motor_Name;
-      Status_Ref      : Status_Manager.Status_Emitter;
-      Stop_Requested  : Boolean := False;
-      Polling_Started : Boolean := False;
-      Hardware_Failed : Boolean := False;
-      Next_Poll_Time  : Ada.Real_Time.Time := Ada.Real_Time.Time_Last;
+      My_Regs           : TMC2240_Registers;
+      My_Motor          : Motor_Name;
+      Status_Ref        : Status_Manager.Status_Emitter;
+      Stop_Requested    : Boolean := False;
+      Polling_Started   : Boolean := False;
+      Hardware_Failed   : Boolean := False;
+      Next_Poll_Time    : Ada.Real_Time.Time := Ada.Real_Time.Time_Last;
+      Disable_Requested : Boolean := False;
+      Cleanup_Motor     : Motor_Name := Motor_Name'First;
+      Cleanup_CHOPCONF  : TMC_Types.TMC2240.CHOPCONF;
+      --  The driver that Stop_And_Disable asked to disable, and its configured CHOPCONF.
+      Disable_Confirmed : Boolean := False;
 
       procedure Check_Connection;
 
@@ -854,6 +897,13 @@ package body Prunt.Default_Modules.TMC2240_Drivers is
          or
             accept Stop;
             Stop_Requested := True;
+         or
+            accept Stop_And_Disable (Motor : Motor_Name; Configured : TMC_Types.TMC2240.CHOPCONF) do
+               Cleanup_Motor := Motor;
+               Cleanup_CHOPCONF := Configured;
+            end Stop_And_Disable;
+            Stop_Requested := True;
+            Disable_Requested := True;
          end select;
       exception
          when Hardware_Communication_Error =>
@@ -901,6 +951,13 @@ package body Prunt.Default_Modules.TMC2240_Drivers is
             or
                accept Stop;
                Stop_Requested := True;
+            or
+               accept Stop_And_Disable (Motor : Motor_Name; Configured : TMC_Types.TMC2240.CHOPCONF) do
+                  Cleanup_Motor := Motor;
+                  Cleanup_CHOPCONF := Configured;
+               end Stop_And_Disable;
+               Stop_Requested := True;
+               Disable_Requested := True;
             or
                when Polling_Started and not Hardware_Failed =>
                   delay until Next_Poll_Time;
@@ -1009,7 +1066,32 @@ package body Prunt.Default_Modules.TMC2240_Drivers is
                Hardware_Failed := True;
          end;
       end loop;
+
+      if Disable_Requested then
+         --  Try even after a connection failure, which may have been temporary.
+         begin
+            Disable_Hardware (Cleanup_Motor, Cleanup_CHOPCONF);
+            Disable_Confirmed := True;
+         exception
+            when TMC_UART_Error | Hardware_Communication_Error =>
+               null;
+         end;
+
+         select
+            accept Finish (Confirmed : out Boolean) do
+               Confirmed := Disable_Confirmed;
+            end Finish;
+         or
+            --  Finalize gave up waiting for the disable.
+            terminate;
+         end select;
+      end if;
    end UART_Motor_Manager;
+
+   function Create_UART_Manager return UART_Motor_Manager is
+   begin
+      return Result : UART_Motor_Manager;
+   end Create_UART_Manager;
 
    protected body Module_Instance is
       procedure Initialize
@@ -1021,13 +1103,6 @@ package body Prunt.Default_Modules.TMC2240_Drivers is
       is
          Motor_Drivers_Module_Instance : Motor_Drivers_Module.Module_Instance_Interface'Class renames
            Motor_Drivers_Module.Module_Instance_Interface'Class (Motor_Drivers_Module_Instance_Ref.Get.Element.all);
-
-         function Create_UART_Manager return UART_Motor_Manager;
-
-         function Create_UART_Manager return UART_Motor_Manager is
-         begin
-            return Result : UART_Motor_Manager;
-         end Create_UART_Manager;
       begin
          Config := Config_In;
          Status_Emitter := Status_Emitter_In;
@@ -1195,6 +1270,9 @@ package body Prunt.Default_Modules.TMC2240_Drivers is
          end if;
 
          Configure_Homing (Parameters);
+         --  A start that raises leaves no capture running and the bus free, as TMC2240_Start_Capture requires, so only
+         --  a start that returned needs a stop, and the register restore or driver disable after the error does not
+         --  wait for one.
          Motor_Hardware (Parameters.Motor).TMC2240_Start_Capture
            (StallGuard_Capture_Query (Parameters).Bytes,
             StallGuard_Capture_Steps_Per_Read (Parameters));

@@ -549,8 +549,11 @@ package body Prunt.Integration_Test_Harness is
                   Executed_Loops     : Loop_Move_Count;
                begin
                   Any_Moving_Motor := True;
+                  --  A motor that watches no input runs the whole count, and is not timed out by reaching it.
                   Trigger_Loop_Count :=
-                    (if Next_Loop_Travel > 0.0 * mm
+                    (if not Condition.Watches_Input
+                     then Setup.Maximum_Loop_Count
+                     elsif Next_Loop_Travel > 0.0 * mm
                      then
                        Loop_Move_Count
                          (Dimensionless'Ceiling

@@ -421,7 +421,9 @@ package Prunt.Module_Types is
    function Is_Estimate (This : Planner_Interface) return Boolean is abstract;
    --  Return whether This plans a print-time estimate on estimation instances rather than motion for the machine.
    --  Code reached from Gcode_Dispatch or Prepare_For_Motion with such a planner must not touch hardware, for example
-   --  to read a switch, and must assume a value instead. Nothing it queues is ever executed.
+   --  to read a switch, and must assume a value instead. Where no value fits, as for the motion of G28's detector
+   --  passes, it can queue a block end whose Describe_Block_End reports an unknown duration in place of the work.
+   --  Nothing it queues is ever executed.
 
    procedure Validate_Extrusion (This : Planner_Interface; E_Delta : Length) is null;
    --  Preflight user-command extrusion before changing motion state or queuing any part of a compound move.  Zero

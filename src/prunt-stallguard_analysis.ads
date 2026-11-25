@@ -54,6 +54,11 @@ package Prunt.StallGuard_Analysis is
    Minimum_Free_Readings  : constant := 20;
    Minimum_Stall_Readings : constant := 3;
 
+   function Span_For_Readings (Count : Natural; Spacing : Length) return Length
+   is (Dimensionless (Count + 1) * Spacing);
+   --  Return a span that holds more than Count readings taken Spacing apart wherever they start, so that rounding at
+   --  its ends cannot leave fewer than Count.
+
    function Minimum_Gap (Free_Minimum : Natural) return Natural
    is (Natural'Max (20, Free_Minimum / 10));
    --  The least difference between the free-running and stalled StallGuard4 readings that a threshold is placed in.

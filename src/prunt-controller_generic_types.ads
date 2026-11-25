@@ -60,9 +60,13 @@ package Prunt.Controller_Generic_Types is
    --  ignored.
    --  Maximum_Loop_Count bounds the repetitions of every participating motor.
    --
+   --  A participating motor whose condition watches no input, as with No_Stop_Condition, repeats its command offset
+   --  exactly Maximum_Loop_Count times and then executes its tail. Reaching the count is not an error for it.
+   --
    --  The hardware must retain the complete tail until every participating motor has stopped; its length is bounded by
-   --  Maximum_Loop_Move_Tail_Length in the controller generic contract. If a motor has not met its condition after
-   --  Maximum_Loop_Count repetitions, the hardware must execute that motor's tail and then call Report_External_Error.
+   --  Maximum_Loop_Move_Tail_Length in the controller generic contract. If a motor that watches an input has not met
+   --  its condition after Maximum_Loop_Count repetitions, the hardware must execute that motor's tail and then call
+   --  Report_External_Error.
 
    type Queued_Command is record
       Index           : Command_Index;
@@ -164,13 +168,16 @@ package Prunt.Controller_Generic_Types is
             --  as a TMC2240_Capture_Sample with this motor's step count, counted from zero now, until
             --  TMC2240_Stop_Capture. The first read starts at once, and each later one once the motor has moved at
             --  least Steps_Per_Read steps, in either direction, from where the previous one started. Other UART
-            --  traffic on the same bus waits until the stop. Only one capture runs at a time.
+            --  traffic on the same bus waits until the stop. Only one capture runs at a time. Raises
+            --  Hardware_Communication_Error if the board did not confirm the start. Prunt calls TMC2240_Stop_Capture
+            --  only after a start that returned, so a start that raises must first end any capture it may have
+            --  started, including one whose confirmation was lost, and other UART traffic must not wait for it.
 
             TMC2240_Stop_Capture : access procedure (Result : out TMC2240_Capture);
             --  Stop the capture that TMC2240_Start_Capture started and return its samples. Non-null exactly when
-            --  TMC2240_Start_Capture is. Prunt calls it once per capture, so the capture must end, and other UART
-            --  traffic on the bus must stop waiting for it, even when the board cannot confirm the stop. Raises
-            --  Hardware_Communication_Error, after ending the capture, if the board did not confirm the stop.
+            --  TMC2240_Start_Capture is. Prunt calls it once per start that returned, so the capture must end, and
+            --  other UART traffic on the bus must stop waiting for it, even when the board cannot confirm the stop.
+            --  Raises Hardware_Communication_Error, after ending the capture, if the board did not confirm the stop.
       end case;
    end record;
 

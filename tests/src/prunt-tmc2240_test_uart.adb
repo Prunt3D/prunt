@@ -32,21 +32,59 @@ package body Prunt.TMC2240_Test_UART is
 
    Capturing     : Boolean := False;
    Capture_Query : UART_Query_Byte_Array := [others => 0];
+   Fail_Start    : Boolean := False;
+   Stop_Count    : Natural := 0;
 
    Reported_Count : Natural := 0;
    Last_Reported  : Ada.Exceptions.Exception_Occurrence;
 
+   protected Bus is
+      entry Acquire;
+      --  Wait until no other Write or Read is in progress and take the bus.
+
+      procedure Release;
+      --  Give the bus up.
+   private
+      Taken : Boolean := False;
+   end Bus;
+
+   protected body Bus is
+      entry Acquire when not Taken is
+      begin
+         Taken := True;
+      end Acquire;
+
+      procedure Release is
+      begin
+         Taken := False;
+      end Release;
+   end Bus;
+
    procedure Start_Capture (Message : UART_Query_Byte_Array; Steps_Per_Read : Positive) is
       pragma Unreferenced (Steps_Per_Read);
    begin
+      if Fail_Start then
+         Fail_Start := False;
+         raise Hardware_Communication_Error with "The test board did not confirm the capture start.";
+      end if;
+
       Capturing := True;
       Capture_Query := Message;
    end Start_Capture;
 
+   procedure Fail_Next_Capture_Start is
+   begin
+      Fail_Start := True;
+   end Fail_Next_Capture_Start;
+
    procedure Note_Capture_Stopped is
    begin
       Capturing := False;
+      Stop_Count := @ + 1;
    end Note_Capture_Stopped;
+
+   function Capture_Stop_Count return Natural
+   is (Stop_Count);
 
    function Capture_Running return Boolean
    is (Capturing);
@@ -63,6 +101,8 @@ package body Prunt.TMC2240_Test_UART is
       Written := [others => False];
       Dropped := [others => False];
       Corrupted := [others => False];
+      Fail_Start := False;
+      Stop_Count := 0;
       Reported_Count := 0;
       Reads.Reset (Worker_Release_Test_Support.Succeed);
    end Reset;
@@ -123,12 +163,33 @@ package body Prunt.TMC2240_Test_UART is
    procedure Write (Message : UART_Data_Byte_Array) is
       Frame : UART_Data_Message;
    begin
+      Bus.Acquire;
       Frame.Bytes := Message;
       Stored (Frame.Content.Register) := Message;
       Written (Frame.Content.Register) := True;
+      Bus.Release;
    end Write;
 
+   procedure Read_On_Bus
+     (Message : UART_Query_Byte_Array; Receive_Failed : out Boolean; Reply : out UART_Data_Byte_Array);
+   --  Read as Read does once the bus is taken.
+
    procedure Read (Message : UART_Query_Byte_Array; Receive_Failed : out Boolean; Reply : out UART_Data_Byte_Array) is
+   begin
+      Bus.Acquire;
+      begin
+         Read_On_Bus (Message, Receive_Failed, Reply);
+      exception
+         when others =>
+            Bus.Release;
+            raise;
+      end;
+      Bus.Release;
+   end Read;
+
+   procedure Read_On_Bus
+     (Message : UART_Query_Byte_Array; Receive_Failed : out Boolean; Reply : out UART_Data_Byte_Array)
+   is
       Query : UART_Query_Message;
       Frame : UART_Data_Message;
    begin
@@ -159,6 +220,6 @@ package body Prunt.TMC2240_Test_UART is
          Receive_Failed := Dropped (Register);
          Dropped (Register) := False;
       end;
-   end Read;
+   end Read_On_Bus;
 
 end Prunt.TMC2240_Test_UART;

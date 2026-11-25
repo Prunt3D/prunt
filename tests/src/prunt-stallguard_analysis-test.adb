@@ -22,6 +22,7 @@ package body Prunt.StallGuard_Analysis.Test is
    procedure Test_Measure (T : in out Trendy_Test.Operation'Class);
    procedure Test_StallGuard4_Threshold (T : in out Trendy_Test.Operation'Class);
    procedure Test_StallGuard2_Search (T : in out Trendy_Test.Operation'Class);
+   procedure Test_Span_For_Readings (T : in out Trendy_Test.Operation'Class);
 
    function Run_Into_End (Free_Value, Stall_Value : Natural; Free_Count : Natural := 40) return Reading_Array;
    --  Return readings of a move from -50 mm into the end: Free_Count at full speed between -40 mm and -5 mm with values
@@ -126,10 +127,47 @@ package body Prunt.StallGuard_Analysis.Test is
       T.Assert (Exhausted and then Search.Lowest > Search.Highest, "The search ends when no setting is left");
    end Test_StallGuard2_Search;
 
+   procedure Test_Span_For_Readings (T : in out Trendy_Test.Operation'Class) is
+      function Readings_In_Span (Count : Natural; Spacing : Length; Phase : Dimensionless) return Natural;
+      --  Return how many readings taken Spacing apart, offset by Phase of a spacing, fall in a free-running window of
+      --  Span_For_Readings (Count, Spacing) that ends 2 mm before the end.
+
+      function Readings_In_Span (Count : Natural; Spacing : Length; Phase : Dimensionless) return Natural is
+         From     : constant Length := -Span_For_Readings (Count, Spacing) - 2.0 * mm;
+         Readings : Reading_Array (1 .. Count + 5);
+      begin
+         for I in Readings'Range loop
+            Readings (I) :=
+              (Position => From + (Dimensionless (I - 2) + Phase) * Spacing, Value => 100, Stalled => False);
+         end loop;
+         return
+           Measure (Readings, Free_From => From, Free_To => -2.0 * mm, Stall_From => 1.0E6 * mm,
+                    Stall_To => 1.0E6 * mm).Free_Count;
+      end Readings_In_Span;
+
+      Spacings : constant array (1 .. 5) of Length := [0.0125 * mm, 0.2 * mm, 0.5 * mm, 2.0 * mm, 3.7 * mm];
+      Phases   : constant array (1 .. 5) of Dimensionless := [0.0, 0.001, 0.25, 0.5, 0.999];
+      Counts   : constant array (1 .. 2) of Natural := [Minimum_Free_Readings, Minimum_Stall_Readings];
+   begin
+      T.Register;
+
+      for Count of Counts loop
+         for Spacing of Spacings loop
+            for Phase of Phases loop
+               T.Assert
+                 (Readings_In_Span (Count, Spacing, Phase) in Count .. Count + 2,
+                  "A span for" & Count'Image & " readings" & Spacing'Image & " mm apart, offset by" & Phase'Image
+                  & " of a spacing, holds at least that many and not many more");
+            end loop;
+         end loop;
+      end loop;
+   end Test_Span_For_Readings;
+
    function All_Tests return Trendy_Test.Test_Group
    is (Trendy_Test.Test_Group'
          [Test_Measure'Unrestricted_Access,
           Test_StallGuard4_Threshold'Unrestricted_Access,
-          Test_StallGuard2_Search'Unrestricted_Access]);
+          Test_StallGuard2_Search'Unrestricted_Access,
+          Test_Span_For_Readings'Unrestricted_Access]);
 
 end Prunt.StallGuard_Analysis.Test;

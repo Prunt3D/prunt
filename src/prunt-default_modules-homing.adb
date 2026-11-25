@@ -36,6 +36,12 @@ package body Prunt.Default_Modules.Homing is
 
    procedure User_Config_To_Config_Data (Data : in out Config.Config_Data; Config : User_Config) is separate;
 
+   function Detector_Settle_Time (Detector : User_Config_Homing_Detector) return Time
+   is (case Detector.Kind is
+         when StallGuard2             => Detector.StallGuard2_Parameters.Settle_Time,
+         when StallGuard4             => Detector.StallGuard4_Parameters.Settle_Time,
+         when Disabled | Input_Switch => 0.0 * s);
+
    function Detector_Stop_State (This : Module_Instance; Detector : User_Config_Homing_Detector) return Boolean is
    begin
       case Detector.Kind is
@@ -857,7 +863,8 @@ package body Prunt.Default_Modules.Homing is
                Fast_Approach_Velocity    => Axis_Config.Motion.Fast_Approach_Velocity,
                Slow_Approach_Velocity    => Axis_Config.Motion.Slow_Approach_Velocity,
                Maximum_Overtravel        => Axis_Config.Motion.Maximum_Overtravel,
-               Fast_Maximum_Travel       => Axis_Config.Motion.Fast_Maximum_Travel);
+               Fast_Maximum_Travel       => Axis_Config.Motion.Fast_Maximum_Travel,
+               Settle_Time               => Detector_Settle_Time (Detector));
          begin
             case Detector.Kind is
                when StallGuard2             =>
@@ -1032,7 +1039,8 @@ package body Prunt.Default_Modules.Homing is
               Loop_Move_Planner.Flush_Loop_Move
                 (Stop_Conditions => Setup.Stop_Conditions,
                  Maximum_Travel  => Setup.Maximum_Travel,
-                 Extra_Data      => Extra_Data);
+                 Extra_Data      => Extra_Data,
+                 Settle_Time     => Setup.Settle_Time);
          begin
             Planner.Resolve_Homing_Move (Home_Position + Tail_Offset);
          end;
@@ -1114,7 +1122,8 @@ package body Prunt.Default_Modules.Homing is
       is (Loop_Move_Planner.Flush_Loop_Move
             (Stop_Conditions => Setup.Stop_Conditions,
              Maximum_Travel  => Setup.Maximum_Travel,
-             Extra_Data      => Extra_Data));
+             Extra_Data      => Extra_Data,
+             Settle_Time     => Setup.Settle_Time));
 
       function Flush_Configured_Motor_Loop_Move
         (Motor : Motor_Name; Setup : Pass_Setup; Extra_Data : Extra_Block_Resetting_Data'Class)
@@ -1123,7 +1132,8 @@ package body Prunt.Default_Modules.Homing is
             (Motor          => Motor,
              Stop_Condition => Setup.Stop_Conditions (Motor),
              Maximum_Travel => Setup.Maximum_Travel,
-             Extra_Data     => Extra_Data));
+             Extra_Data     => Extra_Data,
+             Settle_Time    => Setup.Settle_Time));
 
       procedure Abandon_Homing;
 
@@ -1188,7 +1198,10 @@ package body Prunt.Default_Modules.Homing is
            (Detector : User_Config_Homing_Detector; Maximum_Travel : Length; Approach_Velocity : Velocity)
             return Pass_Setup
          is
-            Result : Pass_Setup := (Stop_Conditions => [others => <>], Maximum_Travel => Maximum_Travel);
+            Result : Pass_Setup :=
+              (Stop_Conditions => [others => <>],
+               Maximum_Travel  => Maximum_Travel,
+               Settle_Time     => Detector_Settle_Time (Detector));
 
             procedure Add_Stop_Condition (Switch : Input_Switch_Name);
 
@@ -1201,7 +1214,9 @@ package body Prunt.Default_Modules.Homing is
                for Motor in Motor_Name loop
                   if This.Motor_Affects_Axis (Motor, Axis) then
                      Result.Stop_Conditions (Motor) :=
-                       (Input_Switch => Switch, Stop_State => Detector_Stop_State (This, Detector));
+                       (Watches_Input => True,
+                        Input_Switch  => Switch,
+                        Stop_State    => Detector_Stop_State (This, Detector));
                   end if;
                end loop;
             end Add_Stop_Condition;
@@ -1312,28 +1327,36 @@ package body Prunt.Default_Modules.Homing is
                   --  StallGuard homing makes no slow pass, so Initialize does not check the loop count of one.
                   Any_Initially_Active : Boolean := False;
                begin
-                  --  As for delta homing, an estimate can not read the detectors, so it assumes that none is active
-                  --  and no back-off is needed.
-                  for Motor in Motor_Name when not Planner.Is_Estimate loop
-                     if This.Motor_Affects_Axis (Motor, Axis)
-                       and then
-                         Input_Switches_Module.Input_Switch_Hardware (Fast_Setup.Stop_Conditions (Motor).Input_Switch)
-                           .Get_State (Fast_Setup.Stop_Conditions (Motor).Input_Switch)
-                         = Fast_Setup.Stop_Conditions (Motor).Stop_State
-                     then
-                        Any_Initially_Active := True;
-                     end if;
-                  end loop;
+                  if Planner.Is_Estimate then
+                     --  An estimate can not read the detectors, so it queues no passes and takes the axis to its home
+                     --  position at a block end of unknown duration instead.
+                     Planner.Flush_And_Reset_Position
+                       (New_Position  => [Planner.Get_Last_Position with delta Axis => Method.Home_Position],
+                        Extra_Data    => Homing_Estimate_Event'(null record),
+                        Ignore_Bounds => True);
+                  else
+                     for Motor in Motor_Name loop
+                        if This.Motor_Affects_Axis (Motor, Axis)
+                          and then
+                            Input_Switches_Module.Input_Switch_Hardware
+                              (Fast_Setup.Stop_Conditions (Motor).Input_Switch)
+                              .Get_State (Fast_Setup.Stop_Conditions (Motor).Input_Switch)
+                            = Fast_Setup.Stop_Conditions (Motor).Stop_State
+                        then
+                           Any_Initially_Active := True;
+                        end if;
+                     end loop;
 
-                  Queue_Detector_Passes
-                    (Planner              => Planner,
-                     Self_Ref             => Self_Ref,
-                     Axis                 => Axis,
-                     Method               => Method,
-                     Motion               => Motion,
-                     Fast_Setup           => Fast_Setup,
-                     Slow_Setup           => Slow_Setup,
-                     Any_Initially_Active => Any_Initially_Active);
+                     Queue_Detector_Passes
+                       (Planner              => Planner,
+                        Self_Ref             => Self_Ref,
+                        Axis                 => Axis,
+                        Method               => Method,
+                        Motion               => Motion,
+                        Fast_Setup           => Fast_Setup,
+                        Slow_Setup           => Slow_Setup,
+                        Any_Initially_Active => Any_Initially_Active);
+                  end if;
                end;
 
             when Disabled         =>
@@ -1419,13 +1442,18 @@ package body Prunt.Default_Modules.Homing is
          end Switch_Is_Shared;
 
          function Setup_For (Maximum_Travel : Length; Approach_Velocity : Velocity) return Pass_Setup is
-            Result : Pass_Setup := (Stop_Conditions => [others => <>], Maximum_Travel => Maximum_Travel);
+            Result : Pass_Setup :=
+              (Stop_Conditions => [others => <>],
+               Maximum_Travel  => Maximum_Travel,
+               Settle_Time     => 0.0 * s);
          begin
             Check_Loop_Count (Maximum_Travel, Approach_Velocity);
             for Tower in Delta_Tower_Name loop
                declare
                   Switch : constant Input_Switch_Name := Detector_Switch (Tower);
                begin
+                  --  The towers move together in one pass, so every detector waits for the slowest to settle.
+                  Result.Settle_Time := Time'Max (Result.Settle_Time, Detector_Settle_Time (Detector (Tower)));
                   if Detector (Tower).Kind = Input_Switch and then not This.Switch_Is_Enabled (Switch) then
                      raise Constraint_Error with "A delta homing detector input is disabled.";
                   end if;
@@ -1433,7 +1461,9 @@ package body Prunt.Default_Modules.Homing is
                   for Motor in Motor_Name loop
                      if Kinematics_Config.Tower_Motors (Tower, Motor) then
                         Result.Stop_Conditions (Motor) :=
-                          (Input_Switch => Switch, Stop_State => Detector_Stop_State (This, Detector (Tower)));
+                          (Watches_Input => True,
+                           Input_Switch  => Switch,
+                           Stop_State    => Detector_Stop_State (This, Detector (Tower)));
                      end if;
                   end loop;
                end;
@@ -1529,9 +1559,12 @@ package body Prunt.Default_Modules.Homing is
             Planner.Mark_Axis_Unhomed (Axis);
          end loop;
 
-         --  An estimate can not read the switches, so it assumes that none is active and no back-off is needed. The
-         --  back-off is short and homing takes an unknown time anyway.
-         if not Planner.Is_Estimate then
+         if Planner.Is_Estimate then
+            --  An estimate can not read the switches, so it queues no passes and takes the towers to their home
+            --  position at a block end of unknown duration instead.
+            Planner.Flush_And_Reset_Position
+              (Home_Position, Homing_Estimate_Event'(null record), Ignore_Bounds => True);
+         else
             for Tower in Delta_Tower_Name loop
                declare
                   Condition : Stop_Condition renames Fast_Setup.Stop_Conditions (Representative_Motor (Tower));
@@ -1544,42 +1577,43 @@ package body Prunt.Default_Modules.Homing is
                   end if;
                end;
             end loop;
-         end if;
 
-         --  As for Home_Axis, the homing moves are in homing coordinates until the towers are marked homed.
-         Planner.Flush_And_Reset_Position
-           (Initial_Position, Delta_Setup_Event'(Module_Instance_Ref => Self_Ref), Ignore_Bounds => True);
+            --  As for Home_Axis, the homing moves are in homing coordinates until the towers are marked homed.
+            Planner.Flush_And_Reset_Position
+              (Initial_Position, Delta_Setup_Event'(Module_Instance_Ref => Self_Ref), Ignore_Bounds => True);
 
-         if Any_Initially_Active then
-            Back_Off_And_Check_Released (Fast_Setup);
-         end if;
-
-         Perform_Pass (Fast_Setup, Delta_Config.Motion.Fast_Approach_Velocity);
-         Back_Off_And_Check_Released (Fast_Setup);
-
-         declare
-            Has_Shared_Switch : constant Boolean := (for some Tower in Delta_Tower_Name => Switch_Is_Shared (Tower));
-         begin
-            Perform_Pass (Slow_Setup, Delta_Config.Motion.Slow_Approach_Velocity);
-
-            if Has_Shared_Switch then
-               Back_Off_And_Check_Released (Slow_Setup);
-
-               for Tower in Delta_Tower_Name loop
-                  if Switch_Is_Shared (Tower) then
-                     declare
-                        Individual_Setup : constant Pass_Setup :=
-                          Setup_For
-                            (Delta_Config.Motion.Fast_Maximum_Travel, Delta_Config.Motion.Slow_Approach_Velocity);
-                     begin
-                        Perform_Motor_Pass (Tower, Individual_Setup, Delta_Config.Motion.Slow_Approach_Velocity);
-                        Back_Off_Tower_And_Check_Released (Tower, Individual_Setup);
-                     end;
-                  end if;
-               end loop;
+            if Any_Initially_Active then
+               Back_Off_And_Check_Released (Fast_Setup);
             end if;
-         end;
-         Planner.Flush (Delta_Clear_Event'(Module_Instance_Ref => Self_Ref), Live_Scales => False);
+
+            Perform_Pass (Fast_Setup, Delta_Config.Motion.Fast_Approach_Velocity);
+            Back_Off_And_Check_Released (Fast_Setup);
+
+            declare
+               Has_Shared_Switch : constant Boolean :=
+                 (for some Tower in Delta_Tower_Name => Switch_Is_Shared (Tower));
+            begin
+               Perform_Pass (Slow_Setup, Delta_Config.Motion.Slow_Approach_Velocity);
+
+               if Has_Shared_Switch then
+                  Back_Off_And_Check_Released (Slow_Setup);
+
+                  for Tower in Delta_Tower_Name loop
+                     if Switch_Is_Shared (Tower) then
+                        declare
+                           Individual_Setup : constant Pass_Setup :=
+                             Setup_For
+                               (Delta_Config.Motion.Fast_Maximum_Travel, Delta_Config.Motion.Slow_Approach_Velocity);
+                        begin
+                           Perform_Motor_Pass (Tower, Individual_Setup, Delta_Config.Motion.Slow_Approach_Velocity);
+                           Back_Off_Tower_And_Check_Released (Tower, Individual_Setup);
+                        end;
+                     end if;
+                  end loop;
+               end if;
+            end;
+            Planner.Flush (Delta_Clear_Event'(Module_Instance_Ref => Self_Ref), Live_Scales => False);
+         end if;
 
          for Axis in X_Axis .. Z_Axis loop
             Planner.Mark_Axis_Homed (Axis);

@@ -32,13 +32,25 @@ generic
    type Input_Switch_Name is (<>);
 package Prunt.Modules is
 
-   type Loop_Move_Stop_Condition is record
-      Input_Switch : Input_Switch_Name := Input_Switch_Name'First;
-      --  Input switch monitored for the corresponding motor when its loop-command offset is nonzero. Motors may share
-      --  an input.
-      Stop_State   : Boolean := True;
-      --  Input-switch state that stops the corresponding motor.
+   type Loop_Move_Stop_Condition (Watches_Input : Boolean := True) is record
+      case Watches_Input is
+         when True =>
+            Input_Switch : Input_Switch_Name := Input_Switch_Name'First;
+            --  Input switch monitored for the corresponding motor when its loop-command offset is nonzero. Motors may
+            --  share an input.
+            Stop_State   : Boolean := True;
+            --  Input-switch state that stops the corresponding motor.
+
+         when False =>
+            null;
+      end case;
    end record;
+   --  What stops the corresponding motor repeating a loop command. A motor that watches no input repeats it for the
+   --  loop's whole count, and reaching the count is not a failure for it.
+
+   No_Stop_Condition : constant Loop_Move_Stop_Condition := (Watches_Input => False);
+   --  A condition that never stops a motor early, for a loop meant to run its whole count, such as one that measures a
+   --  detector along a homing move's exact motion.
 
    type Loop_Move_Stop_Condition_Array is array (Motor_Name) of Loop_Move_Stop_Condition;
 
@@ -49,22 +61,30 @@ package Prunt.Modules is
      (This            : Loop_Move_Planner_Interface;
       Stop_Conditions : Loop_Move_Stop_Condition_Array;
       Maximum_Travel  : Length;
-      Extra_Data      : Extra_Block_Resetting_Data'Class := Extra_Block_Resetting_Data'(null record))
+      Extra_Data      : Extra_Block_Resetting_Data'Class := Extra_Block_Resetting_Data'(null record);
+      Settle_Time     : Time := 0.0 * s)
       return Position_Offset
    is abstract;
    --  Finish the current block as a loop move and return its retained-tail Cartesian offset. A condition is used only
    --  when the corresponding motor has a nonzero loop-command offset. The hardware repeats the loop command
    --  Loop_Repetitions (Maximum_Travel, Step) times at most, where Step is how far the repeated command moves, so the
    --  loop covers Maximum_Travel at whatever speed the planner gives it, before the hardware reports that no condition
-   --  was met. If that count is not a Loop_Move_Count, the move does not start and the controller stops the run with
-   --  an error. Flush_Loop_Move returns before that is known.
+   --  was met. A motor given No_Stop_Condition always repeats it that many times, which is not a failure. If that
+   --  count is not a Loop_Move_Count, the move does not start and the controller stops the run with an error.
+   --  Flush_Loop_Move returns before that is known.
+   --
+   --  The loop command, which arms the stop conditions, comes at least Settle_Time after the move reaches its full
+   --  speed, so that a detector such as StallGuard can settle after the acceleration. The planner lowers the speed
+   --  until the acceleration, that time and the deceleration fit in the move, which the caller limits to how far it
+   --  may safely run before or past the detector.
 
    function Flush_Motor_Loop_Move
      (This           : Loop_Move_Planner_Interface;
       Motor          : Motor_Name;
       Stop_Condition : Loop_Move_Stop_Condition;
       Maximum_Travel : Length;
-      Extra_Data     : Extra_Block_Resetting_Data'Class := Extra_Block_Resetting_Data'(null record))
+      Extra_Data     : Extra_Block_Resetting_Data'Class := Extra_Block_Resetting_Data'(null record);
+      Settle_Time    : Time := 0.0 * s)
       return Position_Offset
    is abstract;
    --  Finish the current block as a loop move in which only the selected motor group executes the planned transformed
@@ -73,7 +93,8 @@ package Prunt.Modules is
    --  multiple Cartesian axes. For delta kinematics the group contains every motor assigned to Motor's tower; the
    --  independent extruder forms a group by itself. An unused Motor is rejected. Stop_Condition applies to every motor
    --  in the group. All motors outside the group are held at their block-start positions throughout the move and its
-   --  retained tail. Maximum_Travel is as for Flush_Loop_Move, measured along the planned Cartesian path.
+   --  retained tail. Maximum_Travel, Settle_Time and No_Stop_Condition are as for Flush_Loop_Move, Maximum_Travel
+   --  measured along the planned Cartesian path.
 
    procedure Flush_Motor_Move
      (This        : Loop_Move_Planner_Interface;

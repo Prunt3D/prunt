@@ -113,8 +113,12 @@ private
       Event      : Driver_Event_Kind := Configure_Drivers;
       --  For Driver_Step. A Loop_Approach always ends its capture after the loop.
       Parameters : TMC.Homing_Driver_Parameters;
-      Travel     : Length := 0.0 * mm;
+      Travel       : Length := 0.0 * mm;
       --  How far a Loop_Approach may travel before the hardware reports that its detector never stopped it.
+      Settle_Time  : Time := 0.0 * s;
+      --  How long a Loop_Approach runs at full speed before its detector is watched, as homing gives it.
+      Ignore_Detector : Boolean := False;
+      --  Whether a Loop_Approach has no stop condition and always covers Travel, to measure along homing's motion.
    end record;
 
    package Motion_Step_Vectors is new Ada.Containers.Vectors (Positive, Motion_Step);
@@ -133,8 +137,9 @@ private
 
    overriding
    procedure Execute (This : Motion_Script; Planner : Planner_Interface'Class);
-   --  Queue the steps in order. A Loop_Approach resolves its stop as if at the end of the axis, which the next run of
-   --  the wizard corrects from the capture, and keeps the loop's retained tail in the module instance.
+   --  Queue the steps in order. A Loop_Approach is planned as a homing pass is, resolves its stop as if at the end of
+   --  the axis, which the next run of the wizard corrects from the capture, and keeps the loop's retained tail in the
+   --  module instance.
 
    type StallGuard_Run is new Wizards.Wizard_Run with record
       Instance_Ref      : Ref;

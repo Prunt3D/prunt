@@ -1159,7 +1159,8 @@ package body Prunt.Controller is
      (This            : Planner_Wrapper;
       Stop_Conditions : Stop_Condition_Array;
       Maximum_Travel  : Length;
-      Extra_Data      : Extra_Block_Resetting_Data'Class := Extra_Block_Resetting_Data'(null record))
+      Extra_Data      : Extra_Block_Resetting_Data'Class := Extra_Block_Resetting_Data'(null record);
+      Settle_Time     : Time := 0.0 * s)
       return Position_Offset is
    begin
       if This.Target = Pause_Planner_Target then
@@ -1174,14 +1175,15 @@ package body Prunt.Controller is
          if This.Target = Estimate_Planner_Target then
             return
                Offset : constant Position_Offset :=
-                 My_Estimating_Motion_Planner.Enqueue_Homing_Flush (Build_Block_End_Data (This, Loop_Data))
+                 My_Estimating_Motion_Planner.Enqueue_Homing_Flush
+                   (Build_Block_End_Data (This, Loop_Data), Settle_Time)
             do
                Estimate_Planner_State.Set_Next_Move_Starts_From_Stop (True);
             end return;
          end if;
          return
             Offset : constant Position_Offset :=
-              My_Motion_Planner.Enqueue_Homing_Flush (Build_Block_End_Data (This, Loop_Data))
+              My_Motion_Planner.Enqueue_Homing_Flush (Build_Block_End_Data (This, Loop_Data), Settle_Time)
          do
             Primary_Planner_State.Set_Next_Move_Starts_From_Stop (True);
          end return;
@@ -1194,7 +1196,8 @@ package body Prunt.Controller is
       Motor          : Motor_Name;
       Stop_Condition : Generic_Types.Stop_Condition;
       Maximum_Travel : Length;
-      Extra_Data     : Extra_Block_Resetting_Data'Class := Extra_Block_Resetting_Data'(null record))
+      Extra_Data     : Extra_Block_Resetting_Data'Class := Extra_Block_Resetting_Data'(null record);
+      Settle_Time    : Time := 0.0 * s)
       return Position_Offset is
    begin
       if This.Target = Pause_Planner_Target then
@@ -1210,22 +1213,21 @@ package body Prunt.Controller is
          Loop_Data : constant Motor_Loop_Move_Block_End_Data :=
            (Nested_Data => Extra_Block_Resetting_Data_Holders.To_Holder (Extra_Data),
             Request     =>
-              (Stop_Conditions =>
-                 [others => (Input_Switch => Stop_Condition.Input_Switch, Stop_State => Stop_Condition.Stop_State)],
-               Maximum_Travel  => Maximum_Travel),
+              (Stop_Conditions => [others => Stop_Condition], Maximum_Travel => Maximum_Travel),
             Motor       => Motor);
       begin
          if This.Target = Estimate_Planner_Target then
             return
                Offset : constant Position_Offset :=
-                 My_Estimating_Motion_Planner.Enqueue_Homing_Flush (Build_Block_End_Data (This, Loop_Data))
+                 My_Estimating_Motion_Planner.Enqueue_Homing_Flush
+                   (Build_Block_End_Data (This, Loop_Data), Settle_Time)
             do
                Estimate_Planner_State.Set_Next_Move_Starts_From_Stop (True);
             end return;
          end if;
          return
             Offset : constant Position_Offset :=
-              My_Motion_Planner.Enqueue_Homing_Flush (Build_Block_End_Data (This, Loop_Data))
+              My_Motion_Planner.Enqueue_Homing_Flush (Build_Block_End_Data (This, Loop_Data), Settle_Time)
          do
             Primary_Planner_State.Set_Next_Move_Starts_From_Stop (True);
          end return;
@@ -4189,8 +4191,8 @@ package body Prunt.Controller is
              & Dimensionless'Image (Repeated_Step / Interpolation_Time / (mm / s))
              & " mm/s, too slowly for the hardware loop-count limit to cover its maximum travel of"
              & Dimensionless'Image (Request.Maximum_Travel / mm)
-             & " mm. Reduce the maximum travel, or let the move run faster, for example with a longer overtravel or "
-             & "higher motion limits.";
+             & " mm. Reduce the maximum travel, or let the move run faster, for example with a longer overtravel, a "
+             & "shorter detector settle time or higher motion limits.";
       end if;
    exception
       when E : Loop_Move_Rejected =>

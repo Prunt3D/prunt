@@ -498,6 +498,7 @@ package body Prunt.Motion_Planner.Planner.Preprocessor is
          Previous_Output_Corner_ID    : constant Planner_Corner_ID := Last_Assigned_Corner_ID;
          First_Corner_ID              : Planner_Corner_ID := Previous_Output_Corner_ID;
          Is_Homing_Move               : Boolean := False;
+         Homing_Settle_Time           : Time := 0.0 * s;
          Is_Extra_Data_Overflow_Block : Boolean := False;
          Is_First_Command_In_Block    : Boolean := True;
          Associated_Overflow_Block    : Boolean := False;
@@ -651,6 +652,8 @@ package body Prunt.Motion_Planner.Planner.Preprocessor is
 
                         Flush_Resetting_Data := Next_Command.Flush_Resetting_Data;
                         Is_Homing_Move := Next_Command.Kind = Homing_Flush_Kind;
+                        Homing_Settle_Time :=
+                          (if Next_Command.Kind = Homing_Flush_Kind then Next_Command.Settle_Time else 0.0 * s);
                         exit Read_In_Commands;
 
                      when Flush_And_Reset_Position_Kind    =>
@@ -822,6 +825,7 @@ package body Prunt.Motion_Planner.Planner.Preprocessor is
          Block.Params := Current_Params;
          Block.Next_Block_Pos := Last_Pos;
          Block.Is_Homing_Move := Is_Homing_Move;
+         Block.Homing_Settle_Time := Homing_Settle_Time;
 
          --  Updating the discriminant above bypasses default initialization and changes the offsets of the
          --  variable-sized arrays. Initialize every later-stage field in the new layout before returning it.

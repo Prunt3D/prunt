@@ -117,6 +117,8 @@ package Prunt.Default_Modules.Homing is
       Slow_Approach_Velocity    : Velocity := 0.0 * mm / s;
       Maximum_Overtravel        : Length := 0.0 * mm;
       Fast_Maximum_Travel       : Length := 0.0 * mm;
+      Settle_Time               : Time := 0.0 * s;
+      --  The detector's Settle_Time, which homing passes give Flush_Loop_Move.
    end record;
 
    function StallGuard_Setup (This : Module_Instance_Interface; Axis : Axis_Name) return StallGuard_Axis_Setup
@@ -245,6 +247,14 @@ private
       Enable_Filter : Boolean := False;
       --  Average StallGuard2 readings over 4 full steps. Can reduce false triggers from vibration, at the cost of
       --  slightly slower stall response.
+
+      Settle_Time : Time range 0.0 * ms .. 1_000.0 * ms := 20.0 * ms;
+      --  How long the axis runs at its approach speed, after accelerating, before Prunt starts watching the stall
+      --  output. The StallGuard reading changes while the motor accelerates and takes a moment to settle, at least
+      --  one full step, or four with `Enable Filter`, so watching it sooner can stop the move before the end.
+      --
+      --  This run is part of the move that `Maximum Overtravel` limits, so Prunt lowers the approach speed when the
+      --  acceleration, this time and the deceleration do not fit in it. At `50 mm/s`, `20 ms` takes `1 mm`.
    end record
    with Annotate => (Prunt_Config, User_Config);
 
@@ -280,6 +290,14 @@ private
       Enable_Filter : Boolean := False;
       --  Average StallGuard4 readings over 4 full steps. Can reduce false triggers from vibration, at the cost of
       --  slightly slower stall response.
+
+      Settle_Time : Time range 0.0 * ms .. 1_000.0 * ms := 20.0 * ms;
+      --  How long the axis runs at its approach speed, after accelerating, before Prunt starts watching the stall
+      --  output. The StallGuard reading changes while the motor accelerates and takes a moment to settle, at least
+      --  one full step, or four with `Enable Filter`, so watching it sooner can stop the move before the end.
+      --
+      --  This run is part of the move that `Maximum Overtravel` limits, so Prunt lowers the approach speed when the
+      --  acceleration, this time and the deceleration do not fit in it. At `50 mm/s`, `20 ms` takes `1 mm`.
    end record
    with Annotate => (Prunt_Config, User_Config);
 
@@ -348,7 +366,8 @@ private
       --
       --  Set this **no larger** than the extra travel your endstop switch and mechanics can safely absorb past the
       --  trigger point—for example, `1–2 mm` for a microswitch, or a small value for a rigid hard stop. Prunt
-      --  automatically caps the approach speed if needed so it can always stop within this distance.
+      --  automatically caps the approach speed if needed so it can always stop within this distance. A StallGuard
+      --  detector's `Settle Time` is run within this distance too, before the stall output is watched.
 
       Backoff_Distance : Length range 0.000_001 * mm .. 1.0E100 * mm := 2.0 * mm;
       --  Distance moved away from the endstop to release it before the slow pass (and before the fast pass if the
@@ -580,8 +599,13 @@ private
    type Pass_Setup is record
       Stop_Conditions : My_Modules.Loop_Move_Stop_Condition_Array := [others => <>];
       Maximum_Travel  : Length := 0.0 * mm;
+      Settle_Time     : Time := 0.0 * s;
    end record;
-   --  The stop conditions of a homing pass, and how far it may travel before the hardware reports a failed home.
+   --  The stop conditions of a homing pass, how far it may travel before the hardware reports a failed home, and how
+   --  long it runs at full speed before its detectors are watched.
+
+   function Detector_Settle_Time (Detector : User_Config_Homing_Detector) return Time;
+   --  Return the Settle_Time of a StallGuard detector, and zero for an input switch, which needs none.
 
    function Homing_Driver_Parameters_For
      (This : Module_Instance; Axis : Axis_Name; Motor : Motor_Name)
@@ -716,6 +740,14 @@ private
    overriding
    function Describe_Block_End (This : Homing_Abort_Event with Unreferenced) return Block_End_Description
    is ((Reason => "Homing", others => <>));
+
+   type Homing_Estimate_Event is new Extra_Block_Resetting_Data with null record;
+   --  Ends the block in which a print-time estimate takes an axis, or the delta towers, to their home position
+   --  instead of planning detector passes, which it can not plan as it can not read the detectors.
+
+   overriding
+   function Describe_Block_End (This : Homing_Estimate_Event with Unreferenced) return Block_End_Description
+   is ((Reason => "Homing", Unknown_Duration => True, others => <>));
 
    function StallGuard_Threshold_Path
      (Config : User_Config; Linear_Delta : Boolean; Axis : Axis_Name) return Prunt.Config.Config_Path;

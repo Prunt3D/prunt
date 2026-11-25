@@ -90,9 +90,9 @@ pragma Check_Float_Overflow;
 --  7. Homing move limits:
 --
 --     If the move is a homing sequence, an inner loop first checks that the generated profile has a sufficiently long
---     constant-velocity (coast) phase and that the complete tail after the loop command fits within
---     Home_Move_Maximum_Tail_Time. If either check fails, the segment's maximum velocity is reduced before going back
---     to stage 5 (Kinematic_Limiter).
+--     constant-velocity (coast) phase, which holds the settle time of Enqueue_Homing_Flush before the loop command,
+--     and that the complete tail after the loop command fits within Home_Move_Maximum_Tail_Time. If either check
+--     fails, the segment's maximum velocity is reduced before going back to stage 5 (Kinematic_Limiter).
 --
 --  The fully processed Execution_Block is then made available via the Dequeue procedure. Fixed blocks are reused
 --  in a ring; execution borrows a block until Release, while planning continues in the other slots.
@@ -140,7 +140,8 @@ generic
 
    Home_Move_Minimum_Coast_Time : Time;
    --  The minimum constant-velocity time reserved on each side of the loop command of a move where Is_Homing_Move
-   --  returns True. This keeps the repeated command clear of both acceleration and deceleration.
+   --  returns True. This keeps the repeated command clear of both acceleration and deceleration. The settle time of
+   --  Enqueue_Homing_Flush comes on top of it before the loop command.
 
    Home_Move_Maximum_Tail_Time : Time;
    --  Maximum duration represented by commands retained after a homing loop command. The planner places the loop
@@ -362,9 +363,13 @@ package Prunt.Motion_Planner.Planner is
    --  Flush_Resetting_Data_Type_Default only marks a boundary, which may be blended with the next block without
    --  stopping.
 
-   function Enqueue_Homing_Flush (Data : Flush_Resetting_Data_Type) return Position_Offset;
+   function Enqueue_Homing_Flush
+     (Data : Flush_Resetting_Data_Type; Settle_Time : Time := 0.0 * s) return Position_Offset;
    --  End the current input block as a homing loop move, prevent further motion enqueueing, and return the planned
-   --  displacement from the detector-hit command to the end of the retained tail.
+   --  displacement from the detector-hit command to the end of the retained tail. The loop command, which arms the
+   --  detector, comes at least Settle_Time after the move reaches its coast, on top of Home_Move_Minimum_Coast_Time,
+   --  and the homing feedrate is lowered until that fits in the move. Raises Constraint_Error unless Settle_Time is
+   --  finite and not negative.
 
    procedure Resolve_Homing_Position (Pos : Position);
    --  Supply the homing move's true stopped position and allow subsequent motion to be enqueued.
@@ -498,6 +503,9 @@ private
                when Flush_And_Change_Parameters_Kind =>
                   New_Params : Kinematic_Parameters;
 
+               when Homing_Flush_Kind =>
+                  Settle_Time : Time;
+
                when others =>
                   null;
             end case;
@@ -533,7 +541,8 @@ private
    Maximum_Homing_Feedrate_Adjustments : constant Positive := 128;
    Home_Move_Required_Coast_Time       : constant Time := 2.0 * Home_Move_Minimum_Coast_Time + Interpolation_Time;
    --  Reserve the configured leeway on both sides of the loop command plus one interpolation period for rounding the
-   --  minimum time up to an emitted command.
+   --  minimum time up to an emitted command. A homing block's coast must also hold its Homing_Settle_Time, before the
+   --  loop command.
 
    function Scaled_Curvature_Norm (Coefficients : Projection_Coefficients) return Curvature;
    function Scaled_Curvature_Hypot (Left, Right : Curvature) return Curvature;
@@ -1545,6 +1554,8 @@ private
       First_Corner_ID           : Planner_Corner_ID := 0;
       Associated_Overflow_Block : Boolean := False;
       Is_Homing_Move            : Boolean;
+      Homing_Settle_Time        : Time := 0.0 * s;
+      --  For a homing block, the Settle_Time of Enqueue_Homing_Flush. Zero otherwise.
       Loop_Move_Minimum_Time    : Time := 0.0 * s;
       --  Earliest interpolation time at which the loop command of a homing block may be emitted.
 

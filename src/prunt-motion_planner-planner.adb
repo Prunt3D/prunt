@@ -462,11 +462,17 @@ package body Prunt.Motion_Planner.Planner is
       My_Preprocessor.Enqueue ((Kind => Flush_Kind, Flush_Resetting_Data => Data));
    end Enqueue_Flush;
 
-   function Enqueue_Homing_Flush (Data : Flush_Resetting_Data_Type) return Position_Offset is
+   function Enqueue_Homing_Flush
+     (Data : Flush_Resetting_Data_Type; Settle_Time : Time := 0.0 * s) return Position_Offset
+   is
       Tail_Offset  : Position_Offset;
       Reset_Called : Boolean;
    begin
-      My_Preprocessor.Enqueue ((Kind => Homing_Flush_Kind, Flush_Resetting_Data => Data));
+      --  Written as a negated comparison so NaN fails as well.
+      if not (Settle_Time >= 0.0 * s and then Settle_Time <= Time'Last) then
+         raise Constraint_Error with "A homing settle time must be finite and not negative.";
+      end if;
+      My_Preprocessor.Enqueue ((Kind => Homing_Flush_Kind, Flush_Resetting_Data => Data, Settle_Time => Settle_Time));
       My_Preprocessor.Wait_For_Homing_Tail_Offset (Tail_Offset, Reset_Called);
       if Reset_Called then
          raise Homing_Move_Cancelled_Error with "Planner reset while waiting for a homing move to be planned.";
@@ -4584,7 +4590,11 @@ package body Prunt.Motion_Planner.Planner is
    function Homing_Profile_Violation (Block : not null access constant Execution_Block) return Time is
       Finishing_Corner : constant Finishing_Corners_Index := Finishing_Corners_Index'First;
       Coast_Deficit    : constant Time :=
-        Time'Max (0.0 * s, Home_Move_Required_Coast_Time - Block.Feedrate_Profiles (Finishing_Corner).Coast);
+        Time'Max
+          (0.0 * s,
+           Home_Move_Required_Coast_Time
+           + Block.Homing_Settle_Time
+           - Block.Feedrate_Profiles (Finishing_Corner).Coast);
       Tail_Excess      : constant Time :=
         Time'Max (0.0 * s, Homing_Unavoidable_Tail_Time (Block) - Home_Move_Maximum_Tail_Time);
    begin
@@ -4927,6 +4937,7 @@ package body Prunt.Motion_Planner.Planner is
    begin
       Block.Next_Block_Pos := [others => 0.0 * mm];
       Block.Is_Homing_Move := False;
+      Block.Homing_Settle_Time := 0.0 * s;
       Block.Corners_Extra_Data_End_Indices := [others => Corner_Extra_Data_Vectors.Extended_Index'First];
       Block.Corners := [others => [others => 0.0 * mm]];
       Block.Primitives := [others => Make_Line_Primitive];
@@ -4951,6 +4962,7 @@ package body Prunt.Motion_Planner.Planner is
       Target.First_Corner_ID := Source.First_Corner_ID;
       Target.Associated_Overflow_Block := Source.Associated_Overflow_Block;
       Target.Is_Homing_Move := Source.Is_Homing_Move;
+      Target.Homing_Settle_Time := Source.Homing_Settle_Time;
       Target.Loop_Move_Minimum_Time := Source.Loop_Move_Minimum_Time;
       --  Corners before Start are padding, filled only so it holds no unrelated geometry. The segment ending at Start
       --  would also need the part of the transition at First that precedes the window, so no padding segment is a
@@ -5171,7 +5183,8 @@ package body Prunt.Motion_Planner.Planner is
                            exit when
                              (not Block.Is_Homing_Move)
                              or else
-                               (Block.Feedrate_Profiles (2).Coast >= Home_Move_Required_Coast_Time
+                               (Block.Feedrate_Profiles (2).Coast
+                                >= Home_Move_Required_Coast_Time + Block.Homing_Settle_Time
                                 and then Homing_Unavoidable_Tail_Time (Block'Access) <= Home_Move_Maximum_Tail_Time);
 
                            declare
@@ -5219,10 +5232,11 @@ package body Prunt.Motion_Planner.Planner is
                            --  Time at the end of the complete homing segment, including any suffix and dwell.
                            Minimum_Time      : constant Time :=
                              Time'Max
-                               (Coast_Start_Time + Home_Move_Minimum_Coast_Time,
+                               (Coast_Start_Time + Home_Move_Minimum_Coast_Time + Block.Homing_Settle_Time,
                                 End_Time - Home_Move_Maximum_Tail_Time);
-                           --  Leave the configured coast margin after acceleration, while placing the loop command
-                           --  late enough that every retained command fits within the hardware tail-time limit.
+                           --  Leave the configured coast margin and the detector's settle time after acceleration,
+                           --  while placing the loop command late enough that every retained command fits within the
+                           --  hardware tail-time limit.
                            Loop_Pos          : constant Position :=
                              Segment_Pos_At_Time (Block'Access, Finishing_Corner, Minimum_Time);
                            --  Planned tool position at the earliest permitted loop-command time. The step generator

@@ -100,7 +100,10 @@ generic
    --  position differs from its position in the preceding command. Each participating motor repeats its command offset
    --  until its assigned stop condition is met, then executes its copy of the queued deceleration tail and remains
    --  stationary while the other motors continue. Motors assigned the same input stop together. Stop conditions for
-   --  motors with zero command offsets are ignored, and those motors remain stationary through the tail.
+   --  motors with zero command offsets are ignored, and those motors remain stationary through the tail. A
+   --  participating motor whose condition watches no input repeats its offset exactly Setup.Maximum_Loop_Count times
+   --  without an error, see Loop_Move_Setup, so the hardware must handle conditions without an input: they have no
+   --  Input_Switch to read.
 
    with procedure Reset_Position (Pos : Motor_Position);
    --  Reset the position of all motors to the given position. This procedure should not cause the motors to move, it
@@ -1542,7 +1545,8 @@ private
      (This            : Planner_Wrapper;
       Stop_Conditions : Stop_Condition_Array;
       Maximum_Travel  : Length;
-      Extra_Data      : Extra_Block_Resetting_Data'Class := Extra_Block_Resetting_Data'(null record))
+      Extra_Data      : Extra_Block_Resetting_Data'Class := Extra_Block_Resetting_Data'(null record);
+      Settle_Time     : Time := 0.0 * s)
       return Position_Offset;
    --  Queue a primary-planner loop move.
 
@@ -1552,7 +1556,8 @@ private
       Motor          : Motor_Name;
       Stop_Condition : Generic_Types.Stop_Condition;
       Maximum_Travel : Length;
-      Extra_Data     : Extra_Block_Resetting_Data'Class := Extra_Block_Resetting_Data'(null record))
+      Extra_Data     : Extra_Block_Resetting_Data'Class := Extra_Block_Resetting_Data'(null record);
+      Settle_Time    : Time := 0.0 * s)
       return Position_Offset;
    --  Queue a primary-planner loop move for the selected motor's independently movable group.
 
