@@ -379,13 +379,16 @@ package Prunt.Config is
    --      - Checks "Version".
    --      - If File.Version < Schema.Version, Migrate is called.
    --      - If File.Version > Schema.Version, raises Constraint_Error.
-   --      - If Versions match, structure is validated against Schema.
+   --      - If Versions match, fields missing from the file are filled with defaults (this restores a field hidden
+   --        by an override that has since been removed) and structure is validated against Schema.
    --    - If missing in file, it is initialized with defaults.
    --  - If the file contains modules NOT in Schemas, Constraint_Error is raised.
    --  - If the file does not exist, it is created with default values for all modules in Schemas.
    --  - Overrides are module-local paths and JSON values which are validated against Schemas at startup.
    --  - Overrides are applied to the live configuration only. Overridden fields are removed from the stored
-   --    configuration and generated schema, and attempts to modify them are rejected.
+   --    configuration and generated schema, and attempts to modify them are rejected. Overriding a variant's
+   --    Selected or Children field, one of its options, or part of a ratio hides the whole variant or ratio (or the
+   --    variant it is an option of), and the rest of its live value comes from the schema defaults.
 
    function Stored_Snapshot (This : Config_File) return Config_File;
    --  Returns an isolated, read-only in-memory copy of the stored configuration, with overrides applied to its
@@ -405,24 +408,42 @@ package Prunt.Config is
    --  Returns the JSON string representation of the stored configuration.
 
    procedure Apply_Untrusted_Patch
-     (This   : Config_File;
-      Value  : Virtual_String;
-      Result : out Virtual_String;
-      Errors : out Config_Error_Vectors.Vector);
+     (This     : Config_File;
+      Value    : Virtual_String;
+      Result   : out Virtual_String;
+      Revision : out Virtual_String;
+      Errors   : out Config_Error_Vectors.Vector;
+      Conflict : out Boolean);
    --  Applies a JSON patch to the configuration.
    --
    --  The Value string must be a JSON object following the top-level structure:
    --    {
    --       "Prunt config version": 1,
+   --       "Base revision": "...",
    --       "Config": {
    --          "ModuleName": { "Version": N, "Config": { ... } }
    --       }
    --    }
    --
-   --  It performs a recursive merge and calls Report for any validation errors encountered (e.g. unknown modules,
-   --  extra fields, type mismatches). If any part of the validation fails then no part of the patch is applied.
+   --  It performs a recursive merge and appends any validation errors encountered (e.g. unknown modules, extra
+   --  fields, type mismatches) to Errors. If any part of the validation fails then no part of the patch is applied.
    --
-   --  Value is always set to the contents of the stored config.
+   --  "Base revision" is optional. When present, the patch is applied only if it equals the revision of the stored
+   --  configuration at the time of the patch. Otherwise nothing is applied, Conflict is True and Errors holds a
+   --  single error at ["Base revision"]. A value of just {"Base revision": "..."} checks the revision without
+   --  patching. Without the field, the patch is merged over whatever is stored.
+   --
+   --  Result is always set to the contents of the stored config and Revision to its revision, both taken in the same
+   --  protected action as the patch. The revision is a digest of the stored config, so it changes whenever any module
+   --  saves a different stored config and stays the same across restarts while the stored config is unchanged.
+
+   procedure Apply_Untrusted_Patch
+     (This   : Config_File;
+      Value  : Virtual_String;
+      Result : out Virtual_String;
+      Errors : out Config_Error_Vectors.Vector);
+   --  The same as the procedure above, without returning the revision or the conflict flag. A revision conflict is
+   --  still reported in Errors.
 
    procedure Reset_Live_To_Stored (This : Config_File);
    --  Discard all pending changes in the live configuration and revert to the version stored on disk.
@@ -482,6 +503,10 @@ private
    --
    --  If Full_Join is False then no keys which only exist in Right will be added to Left.
 
+   function Config_Revision (Serialized_Config : Virtual_String) return Virtual_String;
+   --  Returns the revision of a stored configuration from its serialized JSON: the hexadecimal SHA-256 digest of its
+   --  UTF-8 encoding.
+
    type Snapshot_State is record
       Stored_Config   : JSON_Value;
       Schemas         : Config_Schema_Maps.Map;
@@ -525,12 +550,15 @@ private
       --  Owner specifies the module triggering the save.
 
       procedure Apply_Untrusted_Patch
-        (Value  : Virtual_String;
-         Result : out Virtual_String;
-         Errors : out Config_Error_Vectors.Vector;
-         Lock   : File_Access_Lock.Lock_Holder := File_Access_Lock.Lock);
+        (Value    : Virtual_String;
+         Result   : out Virtual_String;
+         Revision : out Virtual_String;
+         Errors   : out Config_Error_Vectors.Vector;
+         Conflict : out Boolean;
+         Lock     : File_Access_Lock.Lock_Holder := File_Access_Lock.Lock);
       --  Applies a JSON patch to the configuration. Checks for validation errors before applying and does not apply
-      --  any changes if validation fails. Patches which touch overridden fields are rejected.
+      --  any changes if validation fails. Patches which touch overridden fields are rejected, as are patches whose
+      --  "Base revision" is not the revision of the stored configuration.
 
       function Get_Stored_Config return Virtual_String;
       --  Returns the JSON string of the stored configuration.
@@ -602,7 +630,9 @@ private
 
    procedure Apply_Overrides_To_Config
      (Config : JSON_Value; Schemas : Config_Schema_Maps.Map; Overrides : Config_Override_Vectors.Vector);
-   --  Applies Overrides to the live/effective configuration object. Override values are cloned into Config.
+   --  Applies Overrides to the live/effective configuration object. Override values are cloned into Config. When
+   --  Prune_Path_For_Override hides more than an override's path, the rest of the hidden field is first filled from
+   --  the schema defaults.
 
    function Prune_Overrides_From_Module_Config
      (Owner         : Virtual_String;
@@ -621,7 +651,8 @@ private
    --  Returns a schema map suitable for the web UI, with overridden fields removed.
 
    procedure Validate_Overrides (Schemas : Config_Schema_Maps.Map; Overrides : Config_Override_Vectors.Vector);
-   --  Validates override owners, paths, overlap, value types, and schema constraints.
+   --  Validates override owners, paths, overlap, value types, and schema constraints. The overrides of each module
+   --  are applied together to its defaults and checked as one configuration.
    --
    --  Raises Constraint_Error if any override is invalid.
 
@@ -632,17 +663,12 @@ private
       Report    : access procedure (Path : Config_Data_Paths.Vector; Message : Virtual_String));
    --  Reports every overridden path touched by an untrusted patch for Owner.
 
-   function Path_Without_Last (Path : Config_Data_Paths.Vector) return Config_Data_Paths.Vector;
-   --  Return Path without its final component, or an empty path when Path has fewer than two components.
-
-   function Selected_Variant_Default
-     (Schema : Config_Property_Maps.Map; Path : Config_Data_Paths.Vector; Default_Value : out JSON_Value)
-      return Boolean;
-   --  Return True and the enclosing variant's default object when Path selects that variant's Selected field.
-
    function Prune_Path_For_Override
      (Schema : Config_Property_Maps.Map; Path : Config_Data_Paths.Vector) return Config_Data_Paths.Vector;
-   --  Return the schema path whose complete value must be hidden when Path is overridden.
+   --  Return the path whose complete value must be hidden from the stored config and the schema when Path is
+   --  overridden. This is the innermost top-level or sequence field containing Path, as only those fields have schema
+   --  entries that can be removed on their own: a variant's Selected value may name any of its options, and a ratio's
+   --  Numerator and Denominator have no entries of their own. Paths which do not address Schema are returned as is.
 
    function Try_Get_JSON_Node
      (Root : JSON_Value; Path : Config_Data_Paths.Vector; Result : out JSON_Value) return Boolean;
@@ -650,6 +676,10 @@ private
 
    procedure Merge_Default_JSON_Node (Root : JSON_Value; Path : Config_Data_Paths.Vector; Default_Value : JSON_Value);
    --  Ensure Path contains Default_Value's structure while preserving any compatible existing object members.
+
+   function Add_Missing_Defaults (Target : JSON_Value; Defaults : JSON_Value) return Boolean;
+   --  Copy each member of Defaults that Target lacks into Target, descending into members that are objects in both.
+   --  Existing members are never replaced. Returns True when Target changed.
 
    type Migration_Status is new Ada.Finalization.Controlled with record
       Active : Boolean := False;
