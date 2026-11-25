@@ -163,7 +163,7 @@ package body Prunt.Smart_Plugs is
       Feed_Started : Ada.Real_Time.Time;
    begin
       if Action /= No_Request then
-         State.Error := "";
+         State.Lease_Error := "";
       end if;
       if not Config.Enabled or else not Valid_Host (Config.Host) then
          raise Constraint_Error with "Smart plug is disabled or its host is invalid";
@@ -189,11 +189,10 @@ package body Prunt.Smart_Plugs is
          --  A stalled worker must not restart power after its last lease may have expired.
          State.Armed := False;
          State.Retry_Off := True;
+         State.Lease_Error := "Watchdog refresh was late. Switch on again to resume.";
          Set_Power (Config, False);
          State.Power := Off;
          State.Retry_Off := False;
-         State.Error := "Watchdog refresh was late. Switch on again to resume.";
-         return;
       else
          State.Power := Read_Power (Config);
          if State.Power = Off then
@@ -206,8 +205,13 @@ package body Prunt.Smart_Plugs is
             State.Last_Feed := Feed_Started;
          end if;
       end if;
+      --  An earlier transient failure, such as a single timed out read, must not hide the state this poll confirmed.
+      State.Error := State.Lease_Error;
    exception
       when E : others =>
+         if State.Armed or else Action = Turn_On then
+            State.Lease_Error := +Ada.Exceptions.Exception_Message (E);
+         end if;
          State.Retry_Off := State.Retry_Off or else State.Armed;
          State.Armed := False;
          State.Power := Unknown;
@@ -342,10 +346,13 @@ package body Prunt.Smart_Plugs is
          exception
             when E : others =>
                --  Configuration errors must leave the worker available for a corrected configuration.
+               Runtime.Error := +Ada.Exceptions.Exception_Message (E);
+               if Runtime.Armed then
+                  Runtime.Lease_Error := Runtime.Error;
+               end if;
                Runtime.Retry_Off := Runtime.Retry_Off or else Runtime.Armed;
                Runtime.Armed := False;
                Runtime.Power := Unknown;
-               Runtime.Error := +Ada.Exceptions.Exception_Message (E);
                State.Publish
                  ((Config          => Config,
                    Power           => Unknown,

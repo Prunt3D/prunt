@@ -24,6 +24,7 @@ with Ada.Strings.Fixed;
 with Ada.Tags;
 with Ada.Task_Identification;
 with Ada.Task_Termination;
+with Prunt.Cleanup_Exceptions;
 with Prunt.Gcode_Arguments;
 with VSS.Strings.Conversions;
 
@@ -1426,11 +1427,36 @@ package body Prunt.Controller is
       --  Join all per-run workers before shutting down hardware.
 
       procedure Stop_Runtime_Pipeline is
+         Errors : Cleanup_Exceptions.Holder;
       begin
          if Pipeline_Is_Set_Up then
-            My_Motion_Planner.Reset;
-            My_Step_Generator.Soft_Halt (Motion_Idle_Confirmed, Shutdown_Command_Index);
-            My_Pause_Motion_Planner.Reset;
+            --  Halt motion even when a planner reset fails. A planner whose Runner died on a planning exception
+            --  raises Tasking_Error from the reset rendezvous. The dying Runner discards its blocks and wakes their
+            --  consumers itself, and the fallback termination handler reports its exception.
+            begin
+               My_Motion_Planner.Reset;
+            exception
+               when Tasking_Error =>
+                  null;
+               when E : others =>
+                  Errors.Save (E);
+            end;
+            begin
+               My_Step_Generator.Soft_Halt (Motion_Idle_Confirmed, Shutdown_Command_Index);
+            exception
+               when E : others =>
+                  Motion_Idle_Confirmed := False;
+                  Errors.Save (E);
+            end;
+            begin
+               My_Pause_Motion_Planner.Reset;
+            exception
+               when Tasking_Error =>
+                  null;
+               when E : others =>
+                  Errors.Save (E);
+            end;
+            Errors.Reraise;
             Pipeline_Is_Set_Up := False;
          end if;
       exception

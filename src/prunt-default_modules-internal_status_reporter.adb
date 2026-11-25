@@ -263,7 +263,7 @@ package body Prunt.Default_Modules.Internal_Status_Reporter is
             end;
 
             Next_Status_Report := Next_Status_Report + Ada.Real_Time.To_Time_Span (Status_Report_Period);
-            if Next_Status_Report > Ada.Real_Time.Clock then
+            if Next_Status_Report < Ada.Real_Time.Clock then
                Next_Status_Report := Ada.Real_Time.Clock + Ada.Real_Time.To_Time_Span (Status_Report_Period);
             end if;
          or
@@ -273,7 +273,7 @@ package body Prunt.Default_Modules.Internal_Status_Reporter is
 
                Next_Position_Auto_Report :=
                  Next_Position_Auto_Report + Ada.Real_Time.To_Time_Span (Current_Auto_Report_Interval);
-               if Next_Position_Auto_Report > Ada.Real_Time.Clock then
+               if Next_Position_Auto_Report < Ada.Real_Time.Clock then
                   Next_Position_Auto_Report :=
                     Ada.Real_Time.Clock + Ada.Real_Time.To_Time_Span (Current_Auto_Report_Interval);
                end if;

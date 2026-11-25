@@ -83,6 +83,9 @@ private
    end record
    with Annotate => (Prunt_Config, User_Config);
 
+   Max_Timeout : constant Time := 1.0E12 * s;
+   --  The upper bound of User_Config_Machine_Idle_Timeout.Timeout, which M85 S must also respect.
+
    type User_Config is record
       Machine_Idle_Timeout : User_Config_Machine_Idle_Timeout := (others => <>) with
         Annotate => (Prunt_Config, Category, "machine", "Machine", 10);
@@ -100,7 +103,7 @@ private
 
    type Inactivity_Shutdown_Update is new Extra_Block_Resetting_Data with record
       Module_Instance_Ref : My_Modules.Module_Instance_Shared_Pointers.Ref;
-      Timeout             : Duration;
+      Timeout             : Time;
    end record;
 
    overriding
@@ -127,7 +130,7 @@ private
      (This     : Module_Instance;
       Self_Ref : My_Modules.Module_Instance_Shared_Pointers.Ref;
       Planner  : Planner_Interface'Class;
-      S        : Gcode_Arguments.Argument_Integer
+      S        : Dimensionless
       --  Maximum motion-idle time in seconds. `S0` disables the timeout.
       )
    with Annotate => (Prunt_Config, Gcode_Command, "M85");
@@ -171,10 +174,10 @@ private
       procedure Start
         (Self_Ref_In : My_Modules.Module_Instance_Shared_Pointers.Weak_Ref; Planner : Planner_Interface'Class);
 
-      procedure Apply_Runtime_Timeout (Value : Duration);
+      procedure Apply_Runtime_Timeout (Value : Time);
       --  Raises Constraint_Error if a configuration override fixes the timeout.
 
-      function Get_Timeout return Duration;
+      function Get_Timeout return Time;
 
       function Timeout_Is_Overridden return Boolean;
       --  Return whether a configuration override fixes the timeout.
@@ -187,7 +190,7 @@ private
       overriding
       procedure Idle_End;
    private
-      Timeout               : Duration := 0.0;
+      Timeout               : Time := 0.0 * s;
       Config                : User_Config;
       Config_Data           : Prunt.Config.Config_Data;
       Watchdog              : Inactivity_Watchdog_Wrapper_Pointers.Ref;

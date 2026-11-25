@@ -1527,9 +1527,40 @@ package body Prunt.Step_Generator_Restart_Test is
          Reset_Stepgen;
          Check_Stop (Recorder.Last_Index, Pause_Pos, "A reset after recovering from a hardware failure");
 
+         --  A planner whose runner terminates, as one does on a planning failure, wakes the worker's wait for its next
+         --  block. The worker took its last block at a stop, so a halt still confirms that the hardware executed it.
          Setup (Pause_Pos);
+         Planner.Enqueue_Move (At_X (Pause_Pos (X_Axis) + 1.0 * mm), 10.0 * mm / s, Ignore_Bounds => True);
+         Planner.Enqueue_Flush (False);
+         Wait_For_Block;
+         --  A runner waiting for input waits inside a protected action, where it can not be aborted, so reset it first.
+         --  The worker is not borrowing a block now.
+         Planner.Reset;
+         abort Planner.Runner;
+         for Attempt in 1 .. 500 loop
+            exit when Planner.Runner'Terminated;
+            delay 0.01;
+         end loop;
+         T.Assert (Planner.Runner'Terminated, "The aborted planner runner must terminate");
+         select
+            delay 5.0;
+            T.Fail ("Halting after the planner terminated must not wait for a block");
+         then abort
+            Stepgen.Soft_Halt (Idle_Confirmed, Halt_Index);
+         end select;
+         T.Assert (Idle_Confirmed, "Halting after the planner terminated must confirm physical idle");
+         T.Assert
+           (Halt_Index = Recorder.Last_Index, "Halting after the planner terminated must report the last command");
+         T.Assert
+           (Recorder.Idle_Wait_Index = Recorder.Last_Index,
+            "Halting after the planner terminated must wait for the last command");
+         T.Assert (not Stepgen.Runner'Terminated, "A terminated planner must not end the step generator");
+
+         --  The primary planner can not be set up again, and the worker does not need it to start.
+         Stepgen.Runner.Setup (False, Pause_Pos);
          abort Stepgen.Runner;
-         Reset_Stepgen;
+         Stepgen.Reset (Stop_Known, Stop_Index, Stop_Pos);
+         Pause_Planner.Reset;
          T.Assert (not Stop_Known, "A reset of a terminated worker must not report a known stop");
          Stepgen.Soft_Halt (Idle_Confirmed, Halt_Index);
          T.Assert (not Idle_Confirmed, "Halting a terminated worker must not confirm physical idle");
@@ -1537,8 +1568,31 @@ package body Prunt.Step_Generator_Restart_Test is
          abort Planner.Runner, Pause_Planner.Runner;
       exception
          when others =>
-            --  The runners may be waiting anywhere, so do not wait for them to reset.
-            abort Stepgen.Runner, Planner.Runner, Pause_Planner.Runner;
+            --  The runners may be waiting anywhere, so do not wait long for them to reset. A planner runner waiting
+            --  for input waits inside a protected action, where an abort would wait for ever, so reset the planners
+            --  first, which an aborted or terminated runner refuses.
+            abort Stepgen.Runner;
+            select
+               delay 5.0;
+            then abort
+               begin
+                  Planner.Reset;
+               exception
+                  when Tasking_Error =>
+                     null;
+               end;
+            end select;
+            select
+               delay 5.0;
+            then abort
+               begin
+                  Pause_Planner.Reset;
+               exception
+                  when Tasking_Error =>
+                     null;
+               end;
+            end select;
+            abort Planner.Runner, Pause_Planner.Runner;
             raise;
       end;
    end Test_Reset_Reports_Stop;

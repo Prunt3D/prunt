@@ -52,7 +52,12 @@ package body Prunt.Step_Generator.Block_Executor is
       Reset_Requested := False;
 
       loop
-         Active_Planner.Dequeue (Block, Timed_Out);
+         begin
+            Active_Planner.Dequeue (Block, Timed_Out);
+         exception
+            when Tasking_Error =>
+               raise Planner_Terminated with "Motion planner runner has terminated.";
+         end;
 
          Reset_Requested := Reset_Pending;
          if Reset_Requested then

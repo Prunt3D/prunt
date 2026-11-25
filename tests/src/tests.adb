@@ -337,6 +337,27 @@ procedure Tests is
        (Get_Report_Count   => Get_Timeout_Report_Count,
         Reset_Report_Count => Reset_Timeout_Report_Count);
 
+   procedure Test_Machine_Idle_Timeout_Gcode_Routing (T : in out Trendy_Test.Operation'Class) is
+      use VSS.Strings;
+      use Dispatch_Helpers;
+      package Modules renames Machine_Idle_Timeout_Test_Controller_Types.My_Modules;
+
+      Dispatch_Map : constant Gcode_Dispatch_Maps.Map :=
+        Build_Gcode_Dispatch_Map
+          (["Machine Idle Timeout" => Machine_Idle_Timeout_Test_Module.Module'(Modules.Module with null record)]);
+
+      function Owner (Line : Virtual_String) return Virtual_String
+      is (Find_Module_Name (Dispatch_Map, ('M', 85), Prunt.Gcode_Arguments.Parse_Arguments (Line)));
+   begin
+      T.Register;
+      T.Assert (Owner ("M85 S600") = "Machine Idle Timeout", "M85 with a small integer timeout must be routed");
+      T.Assert
+        (Owner ("M85 S3600") = "Machine Idle Timeout",
+         "M85 with a timeout the parser reports as a float must be routed");
+      T.Assert (Owner ("M85 S30.5") = "Machine Idle Timeout", "M85 with a fractional timeout must be routed");
+      T.Assert (Owner ("M85") = "Machine Idle Timeout", "bare M85 must be routed");
+   end Test_Machine_Idle_Timeout_Gcode_Routing;
+
    Thermistor_Reads   : Prunt.Worker_Release_Test_Support.Read_Fault;
    Tachometer_Reads   : Prunt.Worker_Release_Test_Support.Read_Fault;
    Input_Switch_Reads : Prunt.Worker_Release_Test_Support.Read_Fault;
@@ -485,6 +506,7 @@ begin
    Trendy_Test.Register (Prunt.Smart_Plugs.Test.All_Tests);
    Trendy_Test.Register (Generic_Lock_Test.All_Tests);
    Trendy_Test.Register (Machine_Idle_Timeout_Test.All_Tests);
+   Trendy_Test.Register (Trendy_Test.Test_Group'[Test_Machine_Idle_Timeout_Gcode_Routing'Unrestricted_Access]);
    Trendy_Test.Register (Cold_Extrusion_Test.All_Tests);
    Trendy_Test.Register (Excessive_Extrusion_Test.All_Tests);
    Trendy_Test.Register (Input_Shapers_Test.All_Tests);

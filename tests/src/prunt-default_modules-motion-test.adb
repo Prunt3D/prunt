@@ -36,6 +36,7 @@ package body Prunt.Default_Modules.Motion.Test is
    procedure Test_Excessive_Extrusion_Recovery_And_Pause (T : in out Trendy_Test.Operation'Class);
    procedure Test_Near_Tolerance_Arc_Bounds (T : in out Trendy_Test.Operation'Class);
    procedure Test_Park_Position_Keeps_Unhomed_Axes (T : in out Trendy_Test.Operation'Class);
+   procedure Test_Retract_Checks_Homing (T : in out Trendy_Test.Operation'Class);
    procedure Test_Saved_Position_Restores_Logical_E (T : in out Trendy_Test.Operation'Class);
    procedure Test_Volumetric_Arcs_And_Guards (T : in out Trendy_Test.Operation'Class);
    procedure Test_Volumetric_Inch_Units_And_Retract (T : in out Trendy_Test.Operation'Class);
@@ -63,6 +64,7 @@ package body Prunt.Default_Modules.Motion.Test is
       --  The resets queued straight after a move, which share its corner.
       Largest_E        : Length := 0.0 * mm;
       --  The largest E coordinate magnitude of any queued corner.
+      Homed            : Homed_Axis_Flags := [others => True];
    end record;
 
    type Mock_Planner is new Planner_Interface with record
@@ -90,7 +92,7 @@ package body Prunt.Default_Modules.Motion.Test is
    procedure Mark_Axis_Unhomed (This : Mock_Planner; Axis : Axis_Name) is null;
    overriding
    function Axis_Is_Homed (This : Mock_Planner; Axis : Axis_Name) return Boolean
-   is (True);
+   is (This.Data.Homed (Axis));
    overriding
    function Cancellation_Is_Active (This : Mock_Planner) return Boolean
    is (False);
@@ -165,8 +167,17 @@ package body Prunt.Default_Modules.Motion.Test is
       Require_Homed : Boolean := True;
       Ignore_Bounds : Boolean := False)
    is
-      pragma Unreferenced (Dwell_After, Require_Homed, Ignore_Bounds);
+      pragma Unreferenced (Dwell_After, Ignore_Bounds);
    begin
+      --  As in the controller.
+      if Require_Homed then
+         for Axis in Axis_Name loop
+            if Pos (Axis) /= This.Data.Pos (Axis) and then not This.Data.Homed (Axis) then
+               raise Gcode_Bad_Inputs_Error with "Axis " & Axis'Image & " must be homed before moving.";
+            end if;
+         end loop;
+      end if;
+
       This.Data.Pos := Pos;
       This.Data.Count := @ + 1;
       This.Data.Feedrate := Feedrate;
@@ -837,6 +848,74 @@ package body Prunt.Default_Modules.Motion.Test is
          "a circular clip moves only the homed axes and treats unhomed X as inside the workspace");
    end Test_Park_Position_Keeps_Unhomed_Axes;
 
+   procedure Test_Retract_Checks_Homing (T : in out Trendy_Test.Operation'Class) is
+      Device   : constant Module := (My_Modules.Module with null record);
+      Status   : constant Status_Manager.Status_Data_Collection :=
+        Status_Manager.Build_Collection (["Motion" => Device.Status_Schema]);
+      Settings : User_Config;
+      Data     : aliased Mock_Planner_Data;
+      Planner  : constant Mock_Planner := (Data => Data'Unchecked_Access);
+      Instance : My_Modules.Module_Instance_Shared_Pointers.Ref;
+      Origin   : constant Position := [others => 0.0 * mm];
+      Lifted   : constant Position := [Z_Axis => 0.5 * mm, E_Axis => -1.0 * mm, others => 0.0 * mm];
+      Queued   : Planner_Corner_ID;
+
+      function Rejected (Line : Virtual_String) return Boolean;
+
+      function Rejected (Line : Virtual_String) return Boolean is
+      begin
+         Dispatch_Command (Instance, Planner, Line);
+         return False;
+      exception
+         when Gcode_Bad_Inputs_Error =>
+            return True;
+      end Rejected;
+   begin
+      T.Register;
+      Settings.Motion_Gcode.Firmware_Retract_Length := 1.0 * mm;
+      Settings.Motion_Gcode.Firmware_Retract_Z_Lift := 0.5 * mm;
+      Instance := Create_Instance (Settings, Status.Get_Emitter ("Motion"));
+
+      --  A retract queues its E corner before its Z lift, so both are checked before either is queued.
+      Data.Homed (Z_Axis) := False;
+      T.Assert (Rejected ("G10"), "the retract lift needs Z homed");
+      T.Assert (not Rejected ("M209 S1"));
+      T.Assert (Rejected ("G1 E-1"), "the automatic retract lift needs Z homed");
+      T.Assert (Data.Count = 0, "rejected retracts queue none of their corners");
+      T.Assert (not Rejected ("G11"));
+      T.Assert (Data.Count = 0, "rejected retracts leave the state recovered");
+
+      Data.Homed (Z_Axis) := True;
+      T.Assert (not Rejected ("G10"));
+      T.Assert (Data.Pos = Lifted, "a retract after rejected ones retracts once");
+
+      --  A recover queues its Z drop before its E corner.
+      Data.Homed (E_Axis) := False;
+      Queued := Data.Count;
+      T.Assert (Rejected ("G11"), "the recover needs E homed");
+      T.Assert (Rejected ("G1 E1"), "the automatic recover needs E homed");
+      T.Assert (Data.Count = Queued and then Data.Pos = Lifted, "rejected recovers queue none of their corners");
+
+      Data.Homed (E_Axis) := True;
+      T.Assert (not Rejected ("G11"));
+      T.Assert (Data.Pos = Origin, "a recover after rejected ones drops Z once");
+      T.Assert (not Rejected ("G1 E2"));
+      T.Assert (Data.Pos = [Origin with delta E_Axis => 2.0 * mm], "rejected retracts and recovers keep logical E");
+
+      --  A command resets a machine E far from zero at a stop only once it has been accepted.
+      Data.Pos (E_Axis) := 1500.0 * mm;
+      Data.Starts_From_Stop := True;
+      Data.Homed (Z_Axis) := False;
+      T.Assert (Rejected ("G10"));
+      T.Assert (Rejected ("G1 X2000"));
+      T.Assert (Data.Resets = 0, "rejected commands do not reset E");
+      Data.Homed (Z_Axis) := True;
+      T.Assert (not Rejected ("G10"));
+      T.Assert
+        (Data.Resets = 1 and then Data.Pos = [Lifted with delta E_Axis => -1.0 * mm],
+         "an accepted retract resets E before it retracts");
+   end Test_Retract_Checks_Homing;
+
    procedure Test_Saved_Position_Restores_Logical_E (T : in out Trendy_Test.Operation'Class) is
       Device   : constant Module := (My_Modules.Module with null record);
       Status   : constant Status_Manager.Status_Data_Collection :=
@@ -1299,6 +1378,7 @@ package body Prunt.Default_Modules.Motion.Test is
           Test_Excessive_Extrusion_Recovery_And_Pause'Unrestricted_Access,
           Test_Near_Tolerance_Arc_Bounds'Unrestricted_Access,
           Test_Park_Position_Keeps_Unhomed_Axes'Unrestricted_Access,
+          Test_Retract_Checks_Homing'Unrestricted_Access,
           Test_Saved_Position_Restores_Logical_E'Unrestricted_Access,
           Test_Volumetric_Arcs_And_Guards'Unrestricted_Access,
           Test_Volumetric_Inch_Units_And_Retract'Unrestricted_Access,

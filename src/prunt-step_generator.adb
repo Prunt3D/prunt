@@ -477,6 +477,10 @@ package body Prunt.Step_Generator is
 
       procedure Run_Pause_Cycle (Pause_Position : Position; Reset_Requested : out Boolean);
 
+      procedure Wait_After_Planner_Termination;
+      --  Wait for a reset after Planner_Terminated, acknowledging a halt meanwhile once the hardware has executed the
+      --  last queued command, which is a safe stop.
+
       function Primary_Pause_Requested return Boolean;
 
       procedure Publish_Primary_Corner_ID (Corner_ID : Planner_Corner_ID);
@@ -650,6 +654,31 @@ package body Prunt.Step_Generator is
             Paused := False;
             raise;
       end Run_Pause_Cycle;
+
+      procedure Wait_After_Planner_Termination is
+         Idle_Checked   : Boolean := False;
+         Idle_Confirmed : Boolean := False;
+      begin
+         loop
+            exit when Reset_Control.Pending;
+
+            if Do_Halt then
+               if not Idle_Checked then
+                  Idle_Checked := True;
+                  begin
+                     Wait_Until_Idle (Commands.Current_Command_Index);
+                     Idle_Confirmed := True;
+                  exception
+                     when Hardware_Communication_Error =>
+                        Stop_Known := False;
+                  end;
+               end if;
+               Halt_Control.Acknowledge (Idle_Confirmed, Commands.Current_Command_Index);
+            end if;
+
+            delay 0.01;
+         end loop;
+      end Wait_After_Planner_Termination;
    begin
       loop
          Paused := False;
@@ -708,6 +737,12 @@ package body Prunt.Step_Generator is
                      exit when Reset_Control.Pending;
                      delay 0.01;
                   end loop;
+                  exit Main;
+               when Planner_Terminated =>
+                  --  The planner reports why its runner terminated, and the controller then halts and resets this
+                  --  worker, which must stay alive for that: a halt that finds it terminated can not confirm that the
+                  --  machine stopped, so shutdown would cut power instead of fencing its output changes.
+                  Wait_After_Planner_Termination;
                   exit Main;
             end;
          end loop Main;

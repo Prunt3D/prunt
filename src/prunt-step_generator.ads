@@ -146,7 +146,9 @@ package Prunt.Step_Generator is
    --  Stop the worker even after a hardware failure. Idle_Confirmed reports whether physical idle was acknowledged,
    --  and stays True if subsequent cleanup fails. Without that acknowledgement a failed or terminated worker returns
    --  False. Last_Command_Index is the final command submitted before stopping. If a reset has already stopped the
-   --  worker, this waits for the hardware to execute the commands it queued before that stop.
+   --  worker, this waits for the hardware to execute the commands it queued before that stop. A planner whose runner
+   --  has terminated, for example on a planning failure, leaves the worker waiting at the stop it took its last block
+   --  at, so a halt then still confirms physical idle.
 
    procedure Pause;
    --  Request the step generator to pause execution. This call is non-blocking. Use Is_Paused to check if the pause
@@ -174,6 +176,10 @@ private
       Extrusion_Check_Cycles_Remaining : Natural range 0 .. Extrusion_Check_Interval_Cycles := 0;
    end record;
    --  Tracks the shared command-index stream and last queued position across primary and pause execution.
+
+   Planner_Terminated : exception;
+   --  Raised where the worker waits for a block from a planner whose runner has terminated. Blocks are only taken at
+   --  a safe stop, so the last queued command is one.
 
    type Catch_Up_Axis_Set is array (Axis_Name) of Boolean;
 

@@ -436,6 +436,12 @@ private
    --  Add_Corner_If_Moved queues, and leaves a current position outside the workspace, such as an unhomed axis at
    --  its startup coordinate, unchecked when nothing moves. Check every corner of a compound move before queuing any.
 
+   procedure Validate_Homed_If_Moved
+     (Planner : Prunt.Module_Types.Planner_Interface'Class; Current, Target : Position);
+   --  Raise Gcode_Bad_Inputs_Error if an axis that Target moves away from Current is not homed. Add_Corner raises the
+   --  same error, but only once the corners before it are queued, so check every corner of a compound move before
+   --  queuing any, as for Validate_Corner_If_Moved.
+
    E_Rebase_Threshold : constant Length := 1_000.0 * mm;
    --  Once the machine's E coordinate is this far from zero, the next motion command that starts from a stop first
    --  resets it to zero. The E G92 offset takes up the removed E, so the logical E position does not change, and the
@@ -1150,11 +1156,13 @@ private
          J           : Gcode_Optional_Float := (Present => False);
          R           : Dimensionless := 0.0);
 
-      procedure Rebase_E_At_Stop (Planner : Planner_Interface'Class);
+      procedure Rebase_E_At_Stop (Planner : Planner_Interface'Class; Rebased : out Boolean);
       --  If E rebasing is allowed, the next move starts from a stop and the E coordinate is at least
-      --  E_Rebase_Threshold from zero, reset the coordinate to zero and move the removed E into the E G92 offset.
-      --  Motion commands call this first, so the reset happens while the machine is stopped. It is skipped when the
-      --  pending state queue is full, since a later stop can do it instead.
+      --  E_Rebase_Threshold from zero, reset the coordinate to zero, move the removed E into the E G92 offset and set
+      --  Rebased. Motion commands call this once they have checked their arguments, before they change any state or
+      --  queue anything, so a rejected command leaves E alone and the reset happens while the machine is stopped. A
+      --  command that this rebases then starts again from the reset position. The reset is skipped when the pending
+      --  state queue is full, since a later stop can do it instead.
 
       procedure Execute_Retract (Planner : Planner_Interface'Class; S : Gcode_Optional_Integer);
 

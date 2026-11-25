@@ -47,12 +47,14 @@ package body Prunt.Smart_Plugs.Test is
    procedure Test_Failed_Feed_Disarms (T : in out Operation'Class);
    procedure Test_Failed_Off_Is_Retried (T : in out Operation'Class);
    procedure Test_Invalid_Or_Disabled_Config (T : in out Operation'Class);
+   procedure Test_Lease_Errors_Persist (T : in out Operation'Class);
    procedure Test_Lost_On_Response_Retries_Only_Off (T : in out Operation'Class);
    procedure Test_Manual_Off_Stops_Refresh (T : in out Operation'Class);
    procedure Test_Manual_On_Arms_Before_Power (T : in out Operation'Class);
    procedure Test_Startup_Only_Observes (T : in out Operation'Class);
    procedure Test_Timeout_Encoding (T : in out Operation'Class);
    procedure Test_Timer_Must_Be_Confirmed (T : in out Operation'Class);
+   procedure Test_Transient_Errors_Clear (T : in out Operation'Class);
 
    procedure Test_Unconfigured_Controller (T : in out Operation'Class);
    procedure Test_Reconfiguration_Discards_Pending_Commands (T : in out Operation'Class);
@@ -71,6 +73,8 @@ package body Prunt.Smart_Plugs.Test is
          Test_Expired_Lease_Never_Repowers'Unrestricted_Access,
          Test_External_Off_Is_Respected'Unrestricted_Access,
          Test_Failed_Off_Is_Retried'Unrestricted_Access,
+         Test_Transient_Errors_Clear'Unrestricted_Access,
+         Test_Lease_Errors_Persist'Unrestricted_Access,
          Test_Timeout_Encoding'Unrestricted_Access,
          Test_Invalid_Or_Disabled_Config'Unrestricted_Access,
          Test_Unconfigured_Controller'Unrestricted_Access,
@@ -178,7 +182,8 @@ package body Prunt.Smart_Plugs.Test is
    end Test_Disabled_Worker_Shutdown;
 
    procedure Test_Expired_Lease_Never_Repowers (T : in out Operation'Class) is
-      State : Runtime_State;
+      State      : Runtime_State;
+      Late_Error : Virtual_String;
    begin
       T.Register (Parallelize => False);
       Reset;
@@ -188,6 +193,11 @@ package body Prunt.Smart_Plugs.Test is
       Poll_Plug (Test_Config, State, No_Request);
       T.Assert (Calls = Commands.Vector'["Power1 OFF"]);
       T.Assert (not Device_On and then not State.Armed and then not State.Error.Is_Empty);
+      Late_Error := State.Error;
+      Poll_Plug (Test_Config, State, No_Request);
+      T.Assert (State.Power = Off and then State.Error = Late_Error, "a late refresh must stay explained");
+      Poll_Plug (Test_Config, State, Turn_On);
+      T.Assert (State.Armed and then State.Error.Is_Empty, "switching on again must clear the late refresh");
    end Test_Expired_Lease_Never_Repowers;
 
    procedure Test_External_Off_Is_Respected (T : in out Operation'Class) is
@@ -232,12 +242,14 @@ package body Prunt.Smart_Plugs.Test is
       Poll_Plug (Test_Config, State, Turn_On);
       Fail_Command := "Power1 OFF";
       Poll_Plug (Test_Config, State, Turn_Off);
-      T.Assert (not State.Armed and then State.Retry_Off);
+      T.Assert (not State.Armed and then State.Retry_Off and then not State.Error.Is_Empty);
       Fail_Command := "";
       Calls.Clear;
       Poll_Plug (Test_Config, State, No_Request);
       T.Assert (Calls = Commands.Vector'["Power1 OFF"]);
       T.Assert (not Device_On and then not State.Retry_Off);
+      T.Assert
+        (State.Power = Off and then State.Error.Is_Empty, "a requested off which succeeded on retry is not an error");
    end Test_Failed_Off_Is_Retried;
 
    procedure Test_Invalid_Or_Disabled_Config (T : in out Operation'Class) is
@@ -258,6 +270,41 @@ package body Prunt.Smart_Plugs.Test is
       Poll_Plug ((Test_Config with delta Host => "http://10.1.1.29"), State, Turn_On);
       T.Assert (Calls.Is_Empty and then not State.Error.Is_Empty);
    end Test_Invalid_Or_Disabled_Config;
+
+   procedure Test_Lease_Errors_Persist (T : in out Operation'Class) is
+      State       : Runtime_State;
+      Lease_Error : Virtual_String;
+   begin
+      T.Register (Parallelize => False);
+      Reset;
+      Poll_Plug (Test_Config, State, Turn_On);
+      Fail_Command := "PulseTime1 160";
+      Poll_Plug (Test_Config, State, No_Request);
+      Lease_Error := State.Error;
+      T.Assert (not Lease_Error.Is_Empty and then State.Retry_Off);
+      Fail_Command := "";
+      Poll_Plug (Test_Config, State, No_Request);
+      Poll_Plug (Test_Config, State, No_Request);
+      T.Assert
+        (not Device_On and then State.Power = Off and then State.Error = Lease_Error,
+         "an automatic off after a failed refresh must stay explained until the next request");
+      Poll_Plug (Test_Config, State, Turn_Off);
+      T.Assert (State.Power = Off and then State.Error.Is_Empty, "a manual request must clear the lease error");
+
+      Reset;
+      State := (others => <>);
+      Poll_Plug (Test_Config, State, Turn_On);
+      State.Last_Feed := Clock - Seconds (61);
+      Fail_Command := "Power1 OFF";
+      Poll_Plug (Test_Config, State, No_Request);
+      T.Assert (State.Power = Unknown and then State.Retry_Off and then Device_On);
+      Fail_Command := "";
+      Poll_Plug (Test_Config, State, No_Request);
+      T.Assert
+        (not Device_On and then State.Power = Off
+         and then State.Error = "Watchdog refresh was late. Switch on again to resume.",
+         "a late refresh must stay explained when its off command needed a retry");
+   end Test_Lease_Errors_Persist;
 
    procedure Test_Lost_On_Response_Retries_Only_Off (T : in out Operation'Class) is
       State : Runtime_State;
@@ -370,7 +417,25 @@ package body Prunt.Smart_Plugs.Test is
       T.Assert (Calls = Commands.Vector'["PowerOnState 0", "PulseTime1 160"]);
       Poll_Plug (Test_Config, State, No_Request);
       T.Assert (Calls.Last_Element = "Power1 OFF" and then State.Power = Off);
+      T.Assert (not State.Error.Is_Empty, "a failed switch on must stay explained after the safety off");
    end Test_Timer_Must_Be_Confirmed;
+
+   procedure Test_Transient_Errors_Clear (T : in out Operation'Class) is
+      State : Runtime_State;
+   begin
+      T.Register (Parallelize => False);
+      Reset;
+      Device_On := True;
+      Fail_Command := "Power1";
+      Poll_Plug (Test_Config, State, No_Request);
+      T.Assert (State.Power = Unknown and then not State.Error.Is_Empty and then not State.Retry_Off);
+      Fail_Command := "";
+      Calls.Clear;
+      Poll_Plug (Test_Config, State, No_Request);
+      T.Assert (Calls = Commands.Vector'["Power1"], "an unarmed read failure must not switch power");
+      T.Assert
+        (State.Power = On and then State.Error.Is_Empty, "a successful read must replace a transient read error");
+   end Test_Transient_Errors_Clear;
 
    procedure Test_Unconfigured_Controller (T : in out Operation'Class) is
       Control  : Controller;

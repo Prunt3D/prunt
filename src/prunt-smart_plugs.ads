@@ -67,11 +67,14 @@ private
    end record;
 
    type Runtime_State is record
-      Power     : Power_State := Unknown;
-      Armed     : Boolean := False;
-      Last_Feed : Ada.Real_Time.Time := Ada.Real_Time.Time_First;
-      Retry_Off : Boolean := False;
-      Error     : Virtual_String;
+      Power       : Power_State := Unknown;
+      Armed       : Boolean := False;
+      Last_Feed   : Ada.Real_Time.Time := Ada.Real_Time.Time_First;
+      Retry_Off   : Boolean := False;
+      Error       : Virtual_String;
+      Lease_Error : Virtual_String;
+      --  Why a watchdog lease ended or could not be started. Unlike other errors, which a later successful poll
+      --  clears, this stays as Error until the next manual request, as power was removed without one.
    end record;
 
    generic

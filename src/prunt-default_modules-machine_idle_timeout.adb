@@ -28,6 +28,19 @@ package body Prunt.Default_Modules.Machine_Idle_Timeout is
 
    package My_Config_Paths is new Config_Paths;
 
+   Longest_Watchdog_Timeout : constant Duration := 1.0E9;
+   --  About 32 years. Duration cannot hold every configurable timeout, so longer ones arm the watchdog with this,
+   --  which cannot expire in practice and keeps the deadline far inside Ada.Real_Time.Time.
+
+   function To_Watchdog_Timeout (Value : Time) return Duration
+   is (if Value >= Dimensionless (Longest_Watchdog_Timeout) * s
+       then Longest_Watchdog_Timeout
+       elsif Value > 0.0 * s
+       then Duration'Max (Duration'Small, Duration (Value / s))
+       else 0.0);
+   --  Convert a timeout to the watchdog's representation. Zero disables the watchdog, so a positive timeout shorter
+   --  than Duration'Small arms it with Duration'Small instead of rounding to zero.
+
    function Build_Schema return Config.Config_Property_Maps.Map is separate;
 
    function Config_Data_To_User_Config (Data : Config.Config_Data) return User_Config is separate;
@@ -63,7 +76,7 @@ package body Prunt.Default_Modules.Machine_Idle_Timeout is
    begin
       Instance.Apply_Runtime_Timeout (This.Timeout);
       Watchdog := Instance.Get_Watchdog;
-      Watchdog.Get.Watchdog.Set_Timeout (This.Timeout);
+      Watchdog.Get.Watchdog.Set_Timeout (To_Watchdog_Timeout (This.Timeout));
    end Process_After_Block;
 
    overriding
@@ -73,7 +86,8 @@ package body Prunt.Default_Modules.Machine_Idle_Timeout is
       Context.Log
         (+("Inactivity timeout "
            & Ada.Strings.Fixed.Trim
-               (Module_Instance (This.Module_Instance_Ref.Get.Element.all).Get_Timeout'Image, Ada.Strings.Both)
+               (Dimensionless'Image (Module_Instance (This.Module_Instance_Ref.Get.Element.all).Get_Timeout / s),
+                Ada.Strings.Both)
            & " s."));
    end Process_After_Block;
 
@@ -184,7 +198,7 @@ package body Prunt.Default_Modules.Machine_Idle_Timeout is
       begin
          Config := Config_In;
          Config_Data := Config_Data_In;
-         Timeout := Duration (Config.Machine_Idle_Timeout.Timeout / s);
+         Timeout := Config.Machine_Idle_Timeout.Timeout;
          Watchdog.Set (Make_Watchdog'Access);
          Idle_Emitter_Instance := Idle_Emitter_In.Weak;
       end Initialize;
@@ -198,21 +212,21 @@ package body Prunt.Default_Modules.Machine_Idle_Timeout is
          Self_Ref         : My_Modules.Module_Instance_Shared_Pointers.Ref;
       begin
          Watchdog.Get.Watchdog.Start;
-         Watchdog.Get.Watchdog.Set_Timeout (Timeout);
+         Watchdog.Get.Watchdog.Set_Timeout (To_Watchdog_Timeout (Timeout));
          Idle_Emitter_Ref.Set (Idle_Emitter_Instance);
          Self_Ref.Set (Self_Ref_In);
          Idle_Emitter_Module.Idle_Notification_Emitter'Class (Idle_Emitter_Ref.Get.Element.all)
            .Request_Idle_Notifications (Self_Ref);
       end Start;
 
-      procedure Apply_Runtime_Timeout (Value : Duration) is
+      procedure Apply_Runtime_Timeout (Value : Time) is
       begin
          Timeout := Value;
-         Config.Machine_Idle_Timeout.Timeout := Dimensionless (Value) * s;
+         Config.Machine_Idle_Timeout.Timeout := Value;
          User_Config_To_Config_Data (Config_Data, Config);
       end Apply_Runtime_Timeout;
 
-      function Get_Timeout return Duration is
+      function Get_Timeout return Time is
       begin
          return Timeout;
       end Get_Timeout;
@@ -242,7 +256,7 @@ package body Prunt.Default_Modules.Machine_Idle_Timeout is
      (This     : Module_Instance;
       Self_Ref : My_Modules.Module_Instance_Shared_Pointers.Ref;
       Planner  : Planner_Interface'Class;
-      S        : Gcode_Arguments.Argument_Integer) is
+      S        : Dimensionless) is
    begin
       --  Applying the timeout at the end of the block would raise outside of g-code handling.
       if This.Timeout_Is_Overridden then
@@ -250,7 +264,11 @@ package body Prunt.Default_Modules.Machine_Idle_Timeout is
            with "The machine idle timeout is fixed by a configuration override and cannot be changed.";
       end if;
 
-      Planner.Flush (Inactivity_Shutdown_Update'(Module_Instance_Ref => Self_Ref, Timeout => Duration (S)));
+      if not (S >= 0.0 and then S * Prunt.s <= Max_Timeout) then
+         raise Gcode_Bad_Inputs_Error with "The machine idle timeout must be between 0 and 1000000000000 seconds.";
+      end if;
+
+      Planner.Flush (Inactivity_Shutdown_Update'(Module_Instance_Ref => Self_Ref, Timeout => S * Prunt.s));
    end Set_Inactivity_Shutdown;
 
    procedure Report_Inactivity_Shutdown

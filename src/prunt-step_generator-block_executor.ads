@@ -73,7 +73,8 @@ is
 
    procedure Dequeue_Block
      (Block : in out Active_Planner.Block_Handle; Commands : in out Command_State; Reset_Requested : out Boolean);
-   --  Wait for a planner block to become available while polling reset and between-block policy hooks.
+   --  Wait for a planner block to become available while polling reset and between-block policy hooks. Raise
+   --  Planner_Terminated if the planner's runner has terminated, so that no block will come.
 
    procedure Execute_Block
      (Block           : in out Active_Planner.Block_Handle;

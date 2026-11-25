@@ -311,6 +311,17 @@ package body Prunt.Default_Modules.Motion is
       end if;
    end Validate_Corner_If_Moved;
 
+   procedure Validate_Homed_If_Moved (Planner : Prunt.Module_Types.Planner_Interface'Class; Current, Target : Position)
+   is
+   begin
+      --  The same test and message as Add_Corner.
+      for Axis in Axis_Name loop
+         if Target (Axis) /= Current (Axis) and then not Planner.Axis_Is_Homed (Axis) then
+            raise Gcode_Bad_Inputs_Error with "Axis " & Axis'Image & " must be homed before moving.";
+         end if;
+      end loop;
+   end Validate_Homed_If_Moved;
+
    function E_Rebasing_Allowed (Params : Motion_Planner.Kinematic_Parameters) return Boolean is
    begin
       --  The kinematics configuration disables an E bound by setting it to the end of its range.
@@ -1076,9 +1087,11 @@ package body Prunt.Default_Modules.Motion is
          Maybe_Queue_Planned_State (Planner);
       end Rebase_E;
 
-      procedure Rebase_E_At_Stop (Planner : Planner_Interface'Class) is
+      procedure Rebase_E_At_Stop (Planner : Planner_Interface'Class; Rebased : out Boolean) is
          Current : Position := Planner.Get_Last_Position;
       begin
+         Rebased := False;
+
          --  Written as a negated comparison so that a NaN coordinate is left alone.
          if not (abs Current (E_Axis) >= E_Rebase_Threshold)
            or else not Planner.Next_Move_Starts_From_Stop
@@ -1097,6 +1110,7 @@ package body Prunt.Default_Modules.Motion is
 
          Rebase_E (Planner, Current);
          pragma Unreferenced (Current);
+         Rebased := True;
       end Rebase_E_At_Stop;
 
       procedure Add_E_Limited_Corner
@@ -1327,6 +1341,8 @@ package body Prunt.Default_Modules.Motion is
                      Validate_Corner_If_Moved (Physical_Position, First, Params);
                      Validate_Corner_If_Moved (First, Second, Params);
                   end;
+                  Validate_Homed_If_Moved (Planner, Physical_Position, First);
+                  Validate_Homed_If_Moved (Planner, First, Second);
                   Validate_Extrusion_Limits
                     (Config.Excessive_Extrusion_Prevention,
                      (if E_Delta < 0.0 * mm
@@ -1347,6 +1363,15 @@ package body Prunt.Default_Modules.Motion is
                   begin
                      if Plan.Resets > 0 then
                         Ensure_Can_Queue_Planned_State (Planner, Pending_Snapshots => 2 + Plan.Resets);
+                     end if;
+                  end;
+                  declare
+                     Rebased : Boolean;
+                  begin
+                     Rebase_E_At_Stop (Planner, Rebased);
+                     if Rebased then
+                        Execute_Linear_Move (Planner, X, Y, Z, E, F, Rapid);
+                        return;
                      end if;
                   end;
                   if Persistent_Feedrate_Change then
@@ -1394,6 +1419,16 @@ package body Prunt.Default_Modules.Motion is
 
             if Plan.Resets > 0 then
                Ensure_Can_Queue_Planned_State (Planner, Pending_Snapshots => 2 + Plan.Resets);
+            end if;
+         end;
+
+         declare
+            Rebased : Boolean;
+         begin
+            Rebase_E_At_Stop (Planner, Rebased);
+            if Rebased then
+               Execute_Linear_Move (Planner, X, Y, Z, E, F, Rapid);
+               return;
             end if;
          end;
 
@@ -1662,6 +1697,16 @@ package body Prunt.Default_Modules.Motion is
             end if;
          end;
 
+         declare
+            Rebased : Boolean;
+         begin
+            Rebase_E_At_Stop (Planner, Rebased);
+            if Rebased then
+               Execute_Arc_Move (Planner, X, Y, Z, E, F, Clockwise, Offset_Form, I, J, R);
+               return;
+            end if;
+         end;
+
          Commit_Persistent_Feedrate_Change;
 
          declare
@@ -1723,12 +1768,24 @@ package body Prunt.Default_Modules.Motion is
             begin
                Validate_Corner_If_Moved (Physical_Position, Target, Params);
                Validate_Corner_If_Moved (Target, Lift_Target, Params);
+               Validate_Homed_If_Moved (Planner, Physical_Position, Target);
+               Validate_Homed_If_Moved (Planner, Target, Lift_Target);
                Planner.Validate_Extrusion (Target (E_Axis) - Physical_Position (E_Axis));
                if Target /= Physical_Position or else Planned_State.Retract_Z_Lift > 0.0 * mm then
                   Ensure_Can_Queue_Planned_State
                     (Planner,
                      Pending_Snapshots =>
                        1 + Plan_E_Rebase (Physical_Position (E_Axis), Target (E_Axis), Params).Resets);
+               end if;
+            end;
+
+            declare
+               Rebased : Boolean;
+            begin
+               Rebase_E_At_Stop (Planner, Rebased);
+               if Rebased then
+                  Execute_Retract (Planner, S);
+                  return;
                end if;
             end;
 
@@ -1777,12 +1834,24 @@ package body Prunt.Default_Modules.Motion is
             begin
                Validate_Corner_If_Moved (Physical_Position, Z_Target, Params);
                Validate_Corner_If_Moved (Z_Target, Target, Params);
+               Validate_Homed_If_Moved (Planner, Physical_Position, Z_Target);
+               Validate_Homed_If_Moved (Planner, Z_Target, Target);
                Validate_Extrusion_Limits (Config.Excessive_Extrusion_Prevention, E_Delta, 0.0 * mm);
                Planner.Validate_Extrusion (E_Delta);
                if Planned_State.Current_Z_Hop /= 0.0 * mm or else E_Delta /= 0.0 * mm then
                   Ensure_Can_Queue_Planned_State
                     (Planner,
                      Pending_Snapshots => 1 + Plan_E_Rebase (Z_Target (E_Axis), Target (E_Axis), Params).Resets);
+               end if;
+            end;
+
+            declare
+               Rebased : Boolean;
+            begin
+               Rebase_E_At_Stop (Planner, Rebased);
+               if Rebased then
+                  Execute_Recover (Planner);
+                  return;
                end if;
             end;
 
@@ -1922,6 +1991,16 @@ package body Prunt.Default_Modules.Motion is
          Planner.Validate_Extrusion (Target_Physical (E_Axis) - Physical_Position (E_Axis));
 
          Ensure_Can_Queue_Planned_State (Planner);
+
+         declare
+            Rebased : Boolean;
+         begin
+            Rebase_E_At_Stop (Planner, Rebased);
+            if Rebased then
+               Execute_Return_To_Saved_Position (Planner, F, S, X, Y, Z, E);
+               return;
+            end if;
+         end;
 
          Add_Corner_If_Moved (Planner, Physical_Position, Target_Physical, Restore_Feedrate);
 
@@ -2282,8 +2361,6 @@ package body Prunt.Default_Modules.Motion is
    is
       pragma Unreferenced (This);
    begin
-      --  Reset E while the machine is stopped, if it is, before the move adds to it.
-      Module_Instance (Self_Ref.Get.Element.all).Rebase_E_At_Stop (Planner);
       Module_Instance (Self_Ref.Get.Element.all).Execute_Linear_Move
         (Planner => Planner, X => X, Y => Y, Z => Z, E => E, F => F, Rapid => True);
       --  We need to bypass the usual enqueue/execute separation since we have state that needs to be fed into the
@@ -2302,8 +2379,6 @@ package body Prunt.Default_Modules.Motion is
    is
       pragma Unreferenced (This);
    begin
-      --  Reset E while the machine is stopped, if it is, before the move adds to it.
-      Module_Instance (Self_Ref.Get.Element.all).Rebase_E_At_Stop (Planner);
       Module_Instance (Self_Ref.Get.Element.all).Execute_Linear_Move
         (Planner => Planner, X => X, Y => Y, Z => Z, E => E, F => F, Rapid => False);
       --  We need to bypass the usual enqueue/execute separation since we have state that needs to be fed into the
@@ -2324,8 +2399,6 @@ package body Prunt.Default_Modules.Motion is
    is
       pragma Unreferenced (This);
    begin
-      --  Reset E while the machine is stopped, if it is, before the move adds to it.
-      Module_Instance (Self_Ref.Get.Element.all).Rebase_E_At_Stop (Planner);
       Module_Instance (Self_Ref.Get.Element.all).Execute_Arc_Move
         (Planner     => Planner,
          X           => X,
@@ -2355,8 +2428,6 @@ package body Prunt.Default_Modules.Motion is
    is
       pragma Unreferenced (This);
    begin
-      --  Reset E while the machine is stopped, if it is, before the move adds to it.
-      Module_Instance (Self_Ref.Get.Element.all).Rebase_E_At_Stop (Planner);
       Module_Instance (Self_Ref.Get.Element.all).Execute_Arc_Move
         (Planner     => Planner,
          X           => X,
@@ -2387,8 +2458,6 @@ package body Prunt.Default_Modules.Motion is
    is
       pragma Unreferenced (This);
    begin
-      --  Reset E while the machine is stopped, if it is, before the move adds to it.
-      Module_Instance (Self_Ref.Get.Element.all).Rebase_E_At_Stop (Planner);
       Module_Instance (Self_Ref.Get.Element.all).Execute_Arc_Move
         (Planner     => Planner,
          X           => X,
@@ -2418,8 +2487,6 @@ package body Prunt.Default_Modules.Motion is
    is
       pragma Unreferenced (This);
    begin
-      --  Reset E while the machine is stopped, if it is, before the move adds to it.
-      Module_Instance (Self_Ref.Get.Element.all).Rebase_E_At_Stop (Planner);
       Module_Instance (Self_Ref.Get.Element.all).Execute_Arc_Move
         (Planner     => Planner,
          X           => X,
@@ -2444,8 +2511,6 @@ package body Prunt.Default_Modules.Motion is
    is
       pragma Unreferenced (This);
    begin
-      --  Reset E while the machine is stopped, if it is, before the move adds to it.
-      Module_Instance (Self_Ref.Get.Element.all).Rebase_E_At_Stop (Planner);
       Module_Instance (Self_Ref.Get.Element.all).Execute_Retract (Planner => Planner, S => S);
       --  We need to bypass the usual enqueue/execute separation since we have state that needs to be fed into the
       --  planner. Other modules should normally not do this.
@@ -2458,8 +2523,6 @@ package body Prunt.Default_Modules.Motion is
    is
       pragma Unreferenced (This);
    begin
-      --  Reset E while the machine is stopped, if it is, before the move adds to it.
-      Module_Instance (Self_Ref.Get.Element.all).Rebase_E_At_Stop (Planner);
       Module_Instance (Self_Ref.Get.Element.all).Execute_Recover (Planner);
       --  We need to bypass the usual enqueue/execute separation since we have state that needs to be fed into the
       --  planner. Other modules should normally not do this.
@@ -2560,8 +2623,6 @@ package body Prunt.Default_Modules.Motion is
    is
       pragma Unreferenced (This);
    begin
-      --  Reset E while the machine is stopped, if it is, before the move adds to it.
-      Module_Instance (Self_Ref.Get.Element.all).Rebase_E_At_Stop (Planner);
       Module_Instance (Self_Ref.Get.Element.all).Execute_Return_To_Saved_Position
         (Planner => Planner, F => F, S => S, X => X, Y => Y, Z => Z, E => E);
       --  We need to bypass the usual enqueue/execute separation since we have state that needs to be fed into the
