@@ -113,6 +113,8 @@ private
    procedure Disable_Motor (This : in out Basic_Motor_Handler);
    --  Disable the driver.
 
+   type Motor_Flags is array (Motor_Name) of Boolean;
+
    protected type Module_Instance is new My_Modules.Module_Instance with
       procedure Initialize
         (Config_In : User_Config; Motor_Drivers_Module_Instance_Ref : My_Modules.Module_Instance_Shared_Pointers.Ref)
@@ -128,7 +130,9 @@ private
       procedure Finalize;
 
    private
-      Started : Boolean := False;
+      Started       : Boolean := False;
+      Motor_Enabled : Motor_Flags := [others => False];
+      --  Whether each basic motor is enabled in the Motor Drivers configuration.
    end Module_Instance;
 
 end Prunt.Default_Modules.Basic_Motor_Drivers;

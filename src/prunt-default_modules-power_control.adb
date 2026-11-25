@@ -39,6 +39,10 @@ package body Prunt.Default_Modules.Power_Control is
 
       if This.Turn_On then
          Power_Control_Hardware.Turn_On.all;
+      elsif Context.Cancellation_Is_Active then
+         --  A power-off queued just before cancellation discards new input can still get here. Its M81 is being
+         --  cancelled, so the supply stays on.
+         null;
       else
          Power_Control_Hardware.Turn_Off.all;
       end if;
@@ -98,6 +102,22 @@ package body Prunt.Default_Modules.Power_Control is
 
    procedure Power_Off (Planner : Planner_Interface'Class) is
    begin
+      --  The supply may also power the motors, so the axes can move freely once it is off. Unlike M81 P, this does not
+      --  restart the controller, so the homed state must be invalidated here as Disable_Steppers does. Each call waits
+      --  for preceding motion. An axis stays unhomed if cancellation cuts its wait short, and later axes keep their
+      --  homed state, as the supply stays on. The extruder origin is arbitrary and has no homing procedure to restore
+      --  it.
+      for Axis in Axis_Name when Axis /= E_Axis loop
+         exit when Planner.Cancellation_Is_Active;
+         Planner.Mark_Axis_Unhomed (Axis);
+      end loop;
+
+      --  A cancelled wait returns while the step generator may still be slowing down or running the pause plan. The
+      --  command is cancelled, so it ends here without queueing the power-off.
+      if Planner.Cancellation_Is_Active then
+         return;
+      end if;
+
       Planner.Flush (Power_State_Change_Event'(Turn_On => False));
    end Power_Off;
 

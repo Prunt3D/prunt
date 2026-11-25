@@ -121,6 +121,7 @@ package body Prunt.Default_Modules.Basic_Motor_Drivers is
                     (M,
                      (Microsteps => Config_In.Motors (M).Basic_Parameters.Microsteps),
                      Basic_Motor_Handler'(Motor_Drivers_Module.Motor_Handler with Motor => M));
+                  Motor_Enabled (M) := Motor_Drivers_Module_Instance.Motor_Is_Enabled_In_Config (M);
 
                when TMC2240_UART_Kind =>
                   null;
@@ -132,8 +133,30 @@ package body Prunt.Default_Modules.Basic_Motor_Drivers is
         (Self_Ref_In : My_Modules.Module_Instance_Shared_Pointers.Weak_Ref; Planner : Planner_Interface'Class)
       is
          pragma Unreferenced (Self_Ref_In, Planner);
+         Failed : Boolean := False;
       begin
+         --  Set first so that Finalize still powers every basic motor down if one of them fails here.
          Started := True;
+
+         --  Power up enabled motors and hold the others down, as TMC2240 setup does with TOFF. The hardware state is
+         --  not known before this, for example after Finalize disabled every motor for a configuration reload.
+         for M in Motor_Name loop
+            if Motor_Hardware (M).Kind = Basic_Motor_Kind then
+               begin
+                  if Motor_Enabled (M) then
+                     Motor_Hardware (M).Enable (M);
+                  else
+                     Motor_Hardware (M).Disable (M);
+                  end if;
+               exception
+                  when Hardware_Communication_Error =>
+                     Failed := True;
+               end;
+            end if;
+         end loop;
+         if Failed then
+            raise Hardware_Communication_Error with "Unable to set the power state of every basic motor driver.";
+         end if;
       end Start;
    end Module_Instance;
 

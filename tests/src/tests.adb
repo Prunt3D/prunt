@@ -25,6 +25,8 @@ with Prunt.Config.Test;
 with Prunt.Controller_Generic_Types;
 with Prunt.Controller_Helpers;
 with Prunt.Default_Modules;
+with Prunt.Default_Modules.Basic_Motor_Drivers;
+with Prunt.Default_Modules.Basic_Motor_Drivers.Test;
 with Prunt.Default_Modules.Blocking_Tracker;
 with Prunt.Default_Modules.Thermistors;
 with Prunt.Default_Modules.Heaters;
@@ -34,10 +36,12 @@ with Prunt.Default_Modules.Idle_Emitter;
 with Prunt.Default_Modules.Machine_Idle_Timeout;
 with Prunt.Default_Modules.Machine_Idle_Timeout.Test;
 with Prunt.Default_Modules.Motor_Drivers;
+with Prunt.Default_Modules.Motor_Drivers.Test;
 with Prunt.Default_Modules.Kinematics;
 with Prunt.Default_Modules.Motion;
 with Prunt.Default_Modules.Motion.Test;
 with Prunt.Default_Modules.Power_Control;
+with Prunt.Default_Modules.Power_Control.Test;
 with Prunt.Default_Modules.Smart_Plugs;
 with Prunt.Default_Modules.Smart_Plugs.Test;
 with Prunt.Smart_Plugs.Test;
@@ -121,6 +125,37 @@ procedure Tests is
         Blocking_Tracker_Module => Cold_Extrusion_Blocking_Tracker);
    package Cold_Extrusion_Test is new Cold_Extrusion_Heaters.Test (Heater_Disable_Count, Fail_Heater_Start);
    package Excessive_Extrusion_Motor_Drivers is new Machine_Idle_Timeout_Test_Default_Modules.Motor_Drivers;
+   package Motor_Drivers_Test is new Excessive_Extrusion_Motor_Drivers.Test;
+   Basic_Motor_Power_Trace : VSS.Strings.Virtual_String;
+   Fail_Basic_Motor_Power  : Boolean := False;
+
+      pragma Unreferenced (Motor);
+   begin
+      Basic_Motor_Power_Trace.Append ("disable;");
+      if Fail_Basic_Motor_Power then
+         raise Prunt.Hardware_Communication_Error;
+      end if;
+   end Disable_Basic_Motor;
+
+      pragma Unreferenced (Motor);
+   begin
+      Basic_Motor_Power_Trace.Append ("enable;");
+      if Fail_Basic_Motor_Power then
+         raise Prunt.Hardware_Communication_Error;
+      end if;
+   end Enable_Basic_Motor;
+
+   package Basic_Test_Motor_Drivers is new
+       (Motor_Hardware       =>
+          [others =>
+             (Kind                      => Prunt.Basic_Motor_Kind,
+              Maximum_Delta_Per_Command => 1.0,
+              Enable                    => Enable_Basic_Motor'Unrestricted_Access,
+              Disable                   => Disable_Basic_Motor'Unrestricted_Access)],
+   package Basic_Motor_Drivers_Test is new
+     Basic_Test_Motor_Drivers.Test
+       (Power_Trace                   => Basic_Motor_Power_Trace,
+        Fail_Power_Change             => Fail_Basic_Motor_Power,
    package Excessive_Extrusion_Transforms is new
      Prunt.Kinematic_Transforms
        (Machine_Idle_Timeout_Test_Name,
@@ -167,6 +202,7 @@ procedure Tests is
      Machine_Idle_Timeout_Test_Default_Modules.Smart_Plugs
        (Request_Smart_Plug_Shutdown => Request_Smart_Plug_Shutdown);
    package Smart_Plugs_Test is new Smart_Plugs_Module.Test (Power_Trace);
+   package Power_Control_Test is new Power_Control_Module.Test (Power_Trace);
    package Dispatch_Helpers is new Prunt.Controller_Helpers (Machine_Idle_Timeout_Test_Controller_Types);
 
    procedure Test_Smart_Plugs_Gcode_Routing (T : in out Trendy_Test.Operation'Class) is
@@ -262,6 +298,9 @@ procedure Tests is
 begin
    Trendy_Test.Register (Trendy_Test.Test_Group'[Test_Smart_Plugs_Gcode_Routing'Unrestricted_Access]);
    Trendy_Test.Register (Smart_Plugs_Test.All_Tests);
+   Trendy_Test.Register (Power_Control_Test.All_Tests);
+   Trendy_Test.Register (Motor_Drivers_Test.All_Tests);
+   Trendy_Test.Register (Basic_Motor_Drivers_Test.All_Tests);
    Trendy_Test.Register (Prunt.Smart_Plugs.Test.All_Tests);
    Trendy_Test.Register (Generic_Lock_Test.All_Tests);
    Trendy_Test.Register (Machine_Idle_Timeout_Test.All_Tests);
