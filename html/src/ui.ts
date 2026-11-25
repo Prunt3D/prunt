@@ -1,5 +1,5 @@
 import { ServerException, StartupState, wsClient } from './ws.js';
-import { allowFirmwareUpdate, pauseMachine, resumeMachine } from './api.js';
+import { allowFirmwareUpdate, cancelMachine, pauseMachine, resumeMachine } from './api.js';
 import { initConfigView } from './config_view.js';
 import { initStatusView } from './status_view.js';
 import { initControlView } from './control_view.js';
@@ -196,6 +196,40 @@ function setupGlobalControls() {
         } catch (e) {
             console.error(e);
             alert(t('ui.global.resumeFailed', 'Failed to resume machine.'));
+        }
+    });
+
+    setupCancelControl();
+}
+
+// Cancelling discards work that can not be resumed, so it asks first. The dialog's own buttons say what each does,
+// unlike confirm(), whose Cancel button would mean "do not cancel".
+function setupCancelControl() {
+    const btnCancel = document.getElementById('btn-cancel') as HTMLButtonElement | null;
+    const dialog = document.getElementById('cancel-gcode-dialog') as HTMLDialogElement | null;
+    const btnKeep = document.getElementById('btn-cancel-gcode-keep');
+    const btnConfirm = document.getElementById('btn-cancel-gcode-confirm');
+    if (!btnCancel || !dialog || !btnKeep || !btnConfirm) return;
+
+    btnCancel.addEventListener('click', () => {
+        if (!dialog.open) dialog.showModal();
+    });
+    btnKeep.addEventListener('click', () => dialog.close());
+
+    btnConfirm.addEventListener('click', async () => {
+        dialog.close();
+        // The reply only comes once the machine has stopped, so show that the request is still going.
+        btnCancel.disabled = true;
+        setTranslatedText(btnCancel, 'ui.global.cancelling', 'Cancelling…');
+        try {
+            await cancelMachine();
+        } catch (e) {
+            console.error(e);
+            const reason = e instanceof Error ? e.message : String(e);
+            alert(t('ui.global.cancelFailed', 'Failed to cancel G-code: {reason}', { reason }));
+        } finally {
+            setTranslatedText(btnCancel, 'ui.global.cancel', 'Cancel');
+            btnCancel.disabled = false;
         }
     });
 }

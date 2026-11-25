@@ -287,17 +287,28 @@ package Prunt.Module_Types is
    function Get_Last_Command_Index (This : Pause_Context) return Command_Index is abstract;
    --  Return the last command index queued before the pause transition.
 
+   function Axis_Motors_Are_Enabled (This : Pause_Context; Axis : Axis_Name) return Boolean is abstract;
+   --  Return whether every motor that moves Axis was on when pause or resume handling began. Pause and resume plans
+   --  do not turn motors on, so a move on an axis whose motors are off is rejected.
+
+   function Extrusion_Is_Allowed (This : Pause_Context) return Boolean is abstract;
+   --  Return whether every heater with cold extrusion prevention measured at least its minimum temperature when pause
+   --  or resume handling began. The step generator stops the machine if E moves while one does not, so a plan should
+   --  only move E if this is True.
+
    type Pause_Handler is synchronized interface;
 
    procedure Handle_Pause
      (This : in out Pause_Handler; Planner : Planner_Interface'Class; Context : Pause_Context'Class)
    is null;
-   --  Add any module-specific parking or shutdown work to Planner when a pause begins.
+   --  Add any module-specific parking or shutdown work to Planner when a pause begins. Motion's park is queued before
+   --  every other module's pause work, and that work only runs once the hardware has executed the park.
 
    procedure Handle_Resume
      (This : in out Pause_Handler; Planner : Planner_Interface'Class; Context : Pause_Context'Class)
    is null;
-   --  Add any module-specific restoration work to Planner before normal motion resumes.
+   --  Add any module-specific restoration work to Planner before normal motion resumes. Motion's return is queued
+   --  after every other module's resume work, so the machine stays parked until that work is done.
 
    type Idle_Notification_Receiver is synchronized interface;
 

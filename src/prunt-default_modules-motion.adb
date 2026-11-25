@@ -72,6 +72,19 @@ package body Prunt.Default_Modules.Motion is
         Get_Other_Instance (Config_Saving_Module.Module_Instance'Tag);
 
       procedure Report_If_Absolute_Park_Position_Out_Of_Bounds;
+      procedure Report_If_Park_E_Offset_Exceeds_Extrusion_Only_Limit;
+
+      procedure Report_If_Park_E_Offset_Exceeds_Extrusion_Only_Limit is
+      begin
+         if not Park_E_Offset_Is_Within_Extrusion_Only_Limit (Parsed_Config) then
+            Report_Config_Error
+              ((if Parsed_Config.Pause_Park.Kind = Relative_Park_Move
+                then My_Config_Paths.Root.Pause_Park.Relative_Park_Move.E_Offset
+                else My_Config_Paths.Root.Pause_Park.Absolute_Park_Move.E_Offset),
+               "The size of this E offset exceeds the extrusion-only maximum length. A positive offset extrudes when "
+               & "parking and a negative one extrudes when returning to the pause position.");
+         end if;
+      end Report_If_Park_E_Offset_Exceeds_Extrusion_Only_Limit;
 
       procedure Report_If_Absolute_Park_Position_Out_Of_Bounds is
          Params : constant Motion_Planner.Kinematic_Parameters :=
@@ -140,6 +153,7 @@ package body Prunt.Default_Modules.Motion is
    begin
       return Result : Module_Instance do
          Report_If_Absolute_Park_Position_Out_Of_Bounds;
+         Report_If_Park_E_Offset_Exceeds_Extrusion_Only_Limit;
          Config_Saving_Module.Config_Saver'Class (Config_Saving_Module_Instance_Ref.Get.Element.all)
            .Register_For_Saving (Config_Data);
          Result.Initialize (Parsed_Config, Config_Data, Status_Emitter);
@@ -678,16 +692,29 @@ package body Prunt.Default_Modules.Motion is
       return Result;
    end Bounds_Checked_Position;
 
+   function Park_Movable_Axes
+     (Planner : Prunt.Module_Types.Planner_Interface'Class; Context : Pause_Context'Class) return Axis_Flags
+   is
+      function Ready (Axis : Axis_Name) return Boolean
+      is (Planner.Axis_Is_Homed (Axis) and then Context.Axis_Motors_Are_Enabled (Axis));
+
+      XYZ_Ready : constant Boolean := Ready (X_Axis) and then Ready (Y_Axis) and then Ready (Z_Axis);
+      --  Moving E below a cold extrusion minimum would stop the machine, so a cold extruder is left alone.
+      E_Ready   : constant Boolean := Ready (E_Axis) and then Context.Extrusion_Is_Allowed;
+   begin
+      return [X_Axis | Y_Axis | Z_Axis => XYZ_Ready, E_Axis => E_Ready];
+   end Park_Movable_Axes;
+
    function Park_Position
      (Config         : User_Config_Pause_Park;
       Pause_Position : Position;
       Params         : Motion_Planner.Kinematic_Parameters;
-      Homed          : Homed_Axis_Flags) return Position
+      Movable        : Axis_Flags) return Position
    is
       function Checked_Target
         (Target : Position; Behavior : User_Config_Pause_Park_Out_Of_Bounds_Behavior; Target_Description : String)
          return Position;
-      --  Check or clip the homed axes of Target and return it with every unhomed axis at its pause coordinate.
+      --  Check or clip the movable axes of Target and return it with every other axis at its pause coordinate.
 
       function Checked_Target
         (Target : Position; Behavior : User_Config_Pause_Park_Out_Of_Bounds_Behavior; Target_Description : String)
@@ -695,13 +722,15 @@ package body Prunt.Default_Modules.Motion is
       is
          use type Motion_Planner.Workspace_Bounds_Kind;
 
-         Rectangular : constant Boolean := Params.Bounds.Kind = Motion_Planner.Rectangular_Workspace;
-         Check_Pos   : Position := Target;
-         Result      : Position;
+         Rectangular  : constant Boolean := Params.Bounds.Kind = Motion_Planner.Rectangular_Workspace;
+         Check_Pos    : Position := Target;
+         Check_Params : Motion_Planner.Kinematic_Parameters := Params;
+         Result       : Position;
       begin
-         --  An unhomed axis may be at a coordinate outside the workspace, for example before G28, and that is not
-         --  where the machine is. As homing does, check the homed axes as if each unhomed axis were inside it.
-         for Axis in Axis_Name when not Homed (Axis) loop
+         --  An axis that does not move may be unhomed, at a coordinate outside the workspace, for example before G28,
+         --  and that is not where the machine is. As homing does, check the movable axes as if every other axis were
+         --  inside it.
+         for Axis in Axis_Name when not Movable (Axis) loop
             Check_Pos (Axis) :=
               (case Axis is
                  when X_Axis => (if Rectangular then Params.Bounds.Lower_X else 0.0 * mm),
@@ -710,9 +739,13 @@ package body Prunt.Default_Modules.Motion is
                  when E_Axis => Params.Bounds.Lower_E);
          end loop;
 
-         Result := Bounds_Checked_Position (Check_Pos, Behavior, Target_Description, Params);
+         --  The pause E may be outside the E bounds, as E starts at 0 without a check. Moving it towards them, or not
+         --  at all, is always allowed, so clipping never makes the E move longer than the configured offset.
+         Check_Params.Bounds.Lower_E := Length'Min (Params.Bounds.Lower_E, Pause_Position (E_Axis));
+         Check_Params.Bounds.Upper_E := Length'Max (Params.Bounds.Upper_E, Pause_Position (E_Axis));
+         Result := Bounds_Checked_Position (Check_Pos, Behavior, Target_Description, Check_Params);
 
-         for Axis in Axis_Name when not Homed (Axis) loop
+         for Axis in Axis_Name when not Movable (Axis) loop
             Result (Axis) := Pause_Position (Axis);
          end loop;
 
@@ -803,6 +836,25 @@ package body Prunt.Default_Modules.Motion is
             pragma Annotate (Xcov, Exempt_Off);
       end case;
    end Park_Return_Feedrate;
+
+   function Park_E_Offset_Is_Within_Extrusion_Only_Limit (Config : User_Config) return Boolean is
+      Limit : User_Config_Extrusion_Only_Limit renames Config.Excessive_Extrusion_Prevention.Extrusion_Only;
+   begin
+      if Limit.Kind = Disabled then
+         return True;
+      end if;
+
+      case Config.Pause_Park.Kind is
+         when No_Park_Move       =>
+            return True;
+
+         when Relative_Park_Move =>
+            return abs Config.Pause_Park.Relative_Park_Move.E_Offset <= Limit.Maximum_Length;
+
+         when Absolute_Park_Move =>
+            return abs Config.Pause_Park.Absolute_Park_Move.E_Offset <= Limit.Maximum_Length;
+      end case;
+   end Park_E_Offset_Is_Within_Extrusion_Only_Limit;
 
    procedure Apply_Stored_Position_Update
      (Stored_Positions : in out Saved_Position_Array; Update : Stored_Position_Update_Event) is
@@ -2288,21 +2340,19 @@ package body Prunt.Default_Modules.Motion is
                Params        : constant Motion_Planner.Kinematic_Parameters := Planner.Get_Last_Kinematic_Parameters;
                Target        : constant Position :=
                  Park_Position
-                   (Config.Pause_Park,
-                    Pause_Position,
-                    Params,
-                    Homed => [for Axis in Axis_Name => Planner.Axis_Is_Homed (Axis)]);
-               --  An unhomed axis stays at its pause coordinate, which may be outside the workspace. Every park corner
-               --  is then outside it too, and the planner's check would stop the machine, so skip that check. The
-               --  corners combine pause coordinates, where the machine already is, with the target's, which
-               --  Park_Position checked.
+                   (Config.Pause_Park, Pause_Position, Params, Movable => Park_Movable_Axes (Planner, Context));
+               --  An axis the park does not move stays at its pause coordinate, which may be outside the workspace if
+               --  it is unhomed. Every park corner is then outside it too, and the planner's check would stop the
+               --  machine, so skip that check. The corners combine pause coordinates, where the machine already is,
+               --  with the target's, which Park_Position checked.
                Ignore_Bounds : constant Boolean := not Motion_Planner.Position_Is_In_Bounds (Pause_Position, Params);
                Feed          : constant Velocity := Park_Feedrate (Config.Pause_Park);
                Current       : Position := Pause_Position;
                Next          : Position := Current;
             begin
-               Validate_Extrusion_Limits
-                 (Config.Excessive_Extrusion_Prevention, Target (E_Axis) - Current (E_Axis), 0.0 * mm);
+               --  Initialize rejects an E offset beyond the extrusion-only limit, and this E move is the offset, or
+               --  less once clipped, so neither it nor the return is checked again. A rejection here would stop the
+               --  machine, and rounding can put the moved distance just over the limit when the offset is at it.
                Next (E_Axis) := Target (E_Axis);
                Add_Corner_If_Moved (Planner, Current, Next, Feed, Ignore_Bounds);
 
@@ -2321,15 +2371,17 @@ package body Prunt.Default_Modules.Motion is
       begin
          if Config.Pause_Park.Kind in Relative_Park_Move | Absolute_Park_Move then
             declare
-               --  As for the park, an unhomed axis stays at its pause coordinate, which may be outside the workspace.
+               --  As for the park, an axis it did not move is still at its pause coordinate, which may be outside the
+               --  workspace. Returning moves only the axes the park moved, so it needs no homing or motor check of its
+               --  own.
                Ignore_Bounds : constant Boolean :=
                  not Motion_Planner.Position_Is_In_Bounds (Pause_Position, Planner.Get_Last_Kinematic_Parameters);
                Feed          : constant Velocity := Park_Return_Feedrate (Config.Pause_Park);
                Current       : Position := Planner.Get_Last_Position;
                Next          : Position := Current;
             begin
-               Validate_Extrusion_Limits
-                 (Config.Excessive_Extrusion_Prevention, Pause_Position (E_Axis) - Current (E_Axis), 0.0 * mm);
+               --  The E return undoes the park's E move, which Initialize keeps within the extrusion-only limit, as
+               --  Handle_Pause describes.
                Next (X_Axis) := Pause_Position (X_Axis);
                Next (Y_Axis) := Pause_Position (Y_Axis);
                Add_Corner_If_Moved (Planner, Current, Next, Feed, Ignore_Bounds);

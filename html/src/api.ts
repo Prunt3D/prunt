@@ -62,9 +62,11 @@ export async function resumeMachine() {
     if (!res.ok) throw new Error("Failed to resume");
 }
 
+// Discard the running file and all queued G-code. The server pauses the machine itself and replies once it has
+// stopped and the hardware has run everything already sent to it, so this can take a few seconds.
 export async function cancelMachine() {
     const res = await fetch(`${API_BASE}/cancel`, { method: "POST" });
-    if (!res.ok) throw new Error("Failed to cancel");
+    if (!res.ok) throw new Error((await res.text()) || `Cancel request failed (${res.status}).`);
 }
 
 export async function runFile(filename: string) {

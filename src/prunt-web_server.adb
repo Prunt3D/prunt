@@ -813,7 +813,12 @@ package body Prunt.Web_Server is
                if Succeeded then
                   Reply_Text (Client, 204, "No Content", "", True);
                else
-                  Reply_Text (Client, 409, "Conflict", "Can not cancel G-code unless the machine is paused.", True);
+                  Reply_Text
+                    (Client,
+                     409,
+                     "Conflict",
+                     "Can not cancel G-code while Prunt is not running or another cancellation is in progress.",
+                     True);
                end if;
             end;
          elsif Status.File = "config/values" then

@@ -177,17 +177,21 @@ package Prunt.Modules is
      (This          : Motion_Preparer;
       Self_Ref      : Module_Instance_Shared_Pointers.Ref;
       Planner       : Planner_Interface'Class;
-      Moving_Motors : Motor_Selection;
-      Pause_Motion  : Boolean)
+      Moving_Motors : Motor_Selection)
    is abstract;
    --  Called before a move that steps Moving_Motors is queued on Planner, after the move has passed the homing checks.
-   --  Self_Ref refers to This. Pause_Motion is True when Planner is a pause plan, which runs before any primary work
-   --  that is still queued. An implementation may queue block-end work ahead of the move with Planner.Flush, which is
-   --  processed before any of the move's commands are queued, or reject the move with Gcode_Bad_Inputs_Error.
+   --  Self_Ref refers to This. An implementation may queue block-end work ahead of the move with Planner.Flush, which
+   --  is processed before any of the move's commands are queued, or reject the move with Gcode_Bad_Inputs_Error.
+   --  Pause and resume plans do not call this, as they must not change motor state. They only move motors that
+   --  Motors_Are_Enabled reports as on.
    --
    --  This is called from inside other modules' protected operations, and Planner.Flush can block until the executor
    --  drains the queue, so implement it outside any protected action and do not hold a lock across Planner.Flush.
    --  As for Gcode_Dispatch, it must not touch hardware when Planner.Is_Estimate is True.
+
+   function Motors_Are_Enabled (This : Motion_Preparer; Motors : Motor_Selection) return Boolean is abstract;
+   --  Return whether every motor in Motors that This turns on and off is on now, not counting power changes that are
+   --  queued but not yet applied. This is called from inside other modules' protected operations.
 
 private
 

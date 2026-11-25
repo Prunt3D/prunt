@@ -692,8 +692,8 @@ input:focus-visible + .slider { outline: 2px solid var(--focus); outline-offset:
 .modal-content { display: flex; flex-direction: column; max-height: 80vh; max-height: min(80dvh, calc(100dvh - 32px)); overflow-y: auto; }
 .modal-header { display: flex; flex-shrink: 0; justify-content: space-between; align-items: center; gap: var(--space-3); padding: var(--space-4) var(--space-6); border-bottom: var(--stroke-frame) solid var(--ink); }
 .modal-header h3 { margin: 0; font-size: 24px; line-height: 1.1; letter-spacing: .02em; }
-.firmware-update-modal { max-width: 520px; }
-.firmware-update-body { min-height: 0; overflow-y: auto; padding: var(--space-6); line-height: 1.6; }
+.firmware-update-modal, .cancel-gcode-modal { max-width: 520px; }
+.firmware-update-body, .cancel-gcode-body { min-height: 0; overflow-y: auto; padding: var(--space-6); line-height: 1.6; }
 .config-changes-modal { max-width: 720px; }
 .config-changes-body { min-height: 0; overflow-y: auto; padding: var(--space-6); line-height: 1.5; }
 .config-changes-body > p { margin: 0 0 var(--space-4); }
@@ -815,7 +815,7 @@ input:focus-visible + .slider { outline: 2px solid var(--focus); outline-offset:
   .config-browser .form-control-row { flex-wrap: wrap; }
   .config-browser .form-control-row > input { flex-basis: 120px; }
   .config-browser .form-control-row > span { flex-shrink: 1; overflow-wrap: anywhere; }
-  .modal-header, .modal-footer, .firmware-update-body { padding: var(--space-4); }
+  .modal-header, .modal-footer, .firmware-update-body, .cancel-gcode-body { padding: var(--space-4); }
   .smart-plug { padding-inline: 16px; }
   .server-exception-banner { grid-template-columns: minmax(0, 1fr); }
   .server-exception-banner strong { border-right: 0; border-bottom: var(--stroke-frame) solid currentColor; padding: var(--space-2) var(--space-4); }

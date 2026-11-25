@@ -249,6 +249,15 @@ package body Prunt.Integration_Test_Harness is
       Value : Boolean := True;
    end Power_Supply_State;
 
+   protected Thermistor_State is
+      procedure Set (New_Value_C : Long_Float);
+      function Get_C return Long_Float;
+   private
+      Value_C : Long_Float := 25.0;
+   end Thermistor_State;
+   --  What the dummy thermistor reads in degrees Celsius. It stays at 25 C unless a "set_thermistor_temperature"
+   --  action changes it.
+
    Hardware : constant Generic_Types.Hardware_Parameters :=
      (Motor_Hardware                   =>
         [others =>
@@ -306,6 +315,18 @@ package body Prunt.Integration_Test_Harness is
          return Value;
       end Get;
    end Power_Supply_State;
+
+   protected body Thermistor_State is
+      procedure Set (New_Value_C : Long_Float) is
+      begin
+         Value_C := New_Value_C;
+      end Set;
+
+      function Get_C return Long_Float is
+      begin
+         return Value_C;
+      end Get_C;
+   end Thermistor_State;
 
    protected body Machine is
       procedure Setup_For_Loop_Move (Setup : Loop_Move_Setup) is
@@ -1383,6 +1404,32 @@ package body Prunt.Integration_Test_Harness is
          end;
       elsif Kind = "cancel_at_s" then
          Run_Cancel_At (Long_Float'(Action.Get ("time_s").Get), Cancel);
+      elsif Kind = "set_thermistor_temperature" then
+         Thermistor_State.Set (Long_Float'(Action.Get ("temperature_c").Get));
+      elsif Kind = "check_position" then
+         --  Check the position reached so far, as the "final_position" expectation does at the end. This shows where
+         --  the machine is while it waits, for example during a pause or resume.
+         declare
+            Pos       : constant Axis_Position := Machine.Current_Position;
+            Tolerance : Long_Float := 0.01;
+
+            procedure Check_Axis (Name : Virtual_String; Value : JSON_Value);
+
+            procedure Check_Axis (Name : Virtual_String; Value : JSON_Value) is
+               Name_String : constant String := VSS.Strings.Conversions.To_UTF_8_String (Name);
+               Expected    : constant Long_Float := Value.Get;
+               Actual      : constant Long_Float := Axis_Value (Pos, Name_String);
+            begin
+               Assert
+                 (abs (Actual - Expected) <= Tolerance,
+                  "Axis " & Name_String & " position was " & Image (Actual) & ", expected " & Image (Expected));
+            end Check_Axis;
+         begin
+            if Action.Has_Field ("tolerance") then
+               Tolerance := Action.Get ("tolerance").Get;
+            end if;
+            Action.Get ("position").Map_JSON_Object (Check_Axis'Access);
+         end;
       elsif Kind = "pause" then
          declare
             Timeout           : Long_Float := 20.0;
@@ -2415,7 +2462,7 @@ package body Prunt.Integration_Test_Harness is
    function Get_Thermistor_Temperature (Thermistor : Thermistor_Name; Requires_Fresh : Boolean) return Temperature is
    begin
       Log_Event ("thermistor", "read_temperature", Thermistor'Image, Boolean'Image (Requires_Fresh));
-      return 25.0 * celsius;
+      return Dimensionless (Thermistor_State.Get_C) * celsius;
    end Get_Thermistor_Temperature;
 
    function Get_Board_Temperature (Probe : Board_Temperature_Probe_Name; Requires_Fresh : Boolean) return Temperature

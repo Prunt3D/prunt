@@ -178,40 +178,35 @@ package body Prunt.Default_Modules.Motor_Drivers is
       end Plan_Power;
 
       procedure Claim_Motors_To_Enable
-        (Moving_Motors : My_Modules.Motor_Selection;
-         Pause_Motion  : Boolean;
-         To_Enable     : out My_Modules.Motor_Selection) is
+        (Moving_Motors : My_Modules.Motor_Selection; To_Enable : out My_Modules.Motor_Selection) is
       begin
          for Motor in Motor_Name loop
             To_Enable (Motor) :=
-              Moving_Motors (Motor)
-              and then Config.Motors (Motor).Enabled
-              and then
-                (if Pause_Motion
-                 then not Current_On (Motor) and then not Pause_Enable_Queued (Motor)
-                 else not Planned_On (Motor));
-         end loop;
-
-         for Motor in Motor_Name when To_Enable (Motor) loop
-            if Pause_Motion then
-               Pause_Enable_Queued (Motor) := True;
-            else
+              Moving_Motors (Motor) and then Config.Motors (Motor).Enabled and then not Planned_On (Motor);
+            if To_Enable (Motor) then
                Planned_On (Motor) := True;
             end if;
          end loop;
       end Claim_Motors_To_Enable;
 
-      procedure Release_Claim (Motors : My_Modules.Motor_Selection; Pause_Motion : Boolean) is
+      procedure Release_Claim (Motors : My_Modules.Motor_Selection) is
       begin
          for Motor in Motor_Name when Motors (Motor) loop
-            --  Only motors that were planned or known to be off are claimed, so off is the state to restore.
-            if Pause_Motion then
-               Pause_Enable_Queued (Motor) := False;
-            else
-               Planned_On (Motor) := False;
-            end if;
+            --  Only motors that were planned to be off are claimed, so off is the state to restore.
+            Planned_On (Motor) := False;
          end loop;
       end Release_Claim;
+
+      function Motors_Are_On (Motors : My_Modules.Motor_Selection) return Boolean is
+      begin
+         for Motor in Motor_Name loop
+            if Motors (Motor) and then Config.Motors (Motor).Enabled and then not Current_On (Motor) then
+               return False;
+            end if;
+         end loop;
+
+         return True;
+      end Motors_Are_On;
 
       procedure Apply_Power (Motors : My_Modules.Motor_Selection; Enable : Boolean) is
       begin
@@ -227,9 +222,6 @@ package body Prunt.Default_Modules.Motor_Drivers is
             end;
 
             Current_On (Motor) := Enable;
-            if Enable then
-               Pause_Enable_Queued (Motor) := False;
-            end if;
          end loop;
       end Apply_Power;
 
@@ -241,7 +233,6 @@ package body Prunt.Default_Modules.Motor_Drivers is
          pragma Unreferenced (Executed_Corner_ID, Cancellation_Barrier_ID, Current_Position);
       begin
          Planned_On := Current_On;
-         Pause_Enable_Queued := [others => False];
       end Handle_Cancel;
 
       function Capture_Estimation_State return Estimation_State'Class is
@@ -254,7 +245,6 @@ package body Prunt.Default_Modules.Motor_Drivers is
       begin
          Planned_On := Motor_Drivers_Estimation_State (State).Planned_On;
          Current_On := Planned_On;
-         Pause_Enable_Queued := [others => False];
       end Restore_Estimation_State;
 
    end Module_Instance;
@@ -267,7 +257,8 @@ package body Prunt.Default_Modules.Motor_Drivers is
          Context.Wait_For_Idle;
 
          --  A release queued just before cancellation discards new input can still get here. Its M18 or M84 is being
-         --  cancelled, so the motors stay on. Enables still apply, as pause plans turn on the motors they move.
+         --  cancelled, so the motors stay on. Enables still apply, as the step generator goes on executing queued
+         --  moves until it reaches its pause point, and those moves need their motors on.
          if Context.Cancellation_Is_Active then
             return;
          end if;
@@ -363,8 +354,7 @@ package body Prunt.Default_Modules.Motor_Drivers is
      (This          : Module_Instance;
       Self_Ref      : My_Modules.Module_Instance_Shared_Pointers.Ref;
       Planner       : Planner_Interface'Class;
-      Moving_Motors : My_Modules.Motor_Selection;
-      Pause_Motion  : Boolean)
+      Moving_Motors : My_Modules.Motor_Selection)
    is
       Instance  : Module_Instance renames Module_Instance (Self_Ref.Get.Element.all);
       To_Enable : My_Modules.Motor_Selection;
@@ -373,16 +363,22 @@ package body Prunt.Default_Modules.Motor_Drivers is
 
       --  The claim is made and released in short protected calls. Planner.Flush can block on a full queue until the
       --  executor has applied earlier power changes, which needs this instance's lock.
-      Instance.Claim_Motors_To_Enable (Moving_Motors, Pause_Motion, To_Enable);
+      Instance.Claim_Motors_To_Enable (Moving_Motors, To_Enable);
       if (for some Motor in Motor_Name => To_Enable (Motor)) then
          begin
             Planner.Flush (Motor_Power_Event'(Module_Instance_Ref => Self_Ref, Motors => To_Enable, Enable => True));
          exception
             when others =>
-               Instance.Release_Claim (To_Enable, Pause_Motion);
+               Instance.Release_Claim (To_Enable);
                raise;
          end;
       end if;
    end Prepare_For_Motion;
+
+   overriding
+   function Motors_Are_Enabled (This : Module_Instance; Motors : My_Modules.Motor_Selection) return Boolean is
+   begin
+      return This.Motors_Are_On (Motors);
+   end Motors_Are_Enabled;
 
 end Prunt.Default_Modules.Motor_Drivers;

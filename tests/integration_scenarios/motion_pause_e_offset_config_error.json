@@ -1,0 +1,38 @@
+{
+  "description": "Report a config error for a pause park E offset whose size exceeds the extrusion-only maximum length. A negative offset retracts when parking, which was allowed, but the return extrudes it again, and that rejection killed the step generator and the print on every resume.",
+  "config": {
+    "Motion": {
+      "Excessive_Extrusion_Prevention": {
+        "Extrusion_Only": {
+          "Kind": {
+            "Selected": "Enabled",
+            "Children": {
+              "Enabled": { "Maximum_Length": 5.0 }
+            }
+          }
+        }
+      },
+      "Pause_Park": {
+        "Kind": {
+          "Selected": "Relative_Park_Move",
+          "Children": {
+            "Relative_Park_Move": {
+              "Relative_Park_Move": {
+                "Z_Offset": 1.0,
+                "E_Offset": -6.0
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "expect": {
+    "config_errors": [
+      {
+        "path_ends_with": ["Relative_Park_Move", "E_Offset"],
+        "message_contains": "The size of this E offset exceeds the extrusion-only maximum length."
+      }
+    ]
+  }
+}

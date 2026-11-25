@@ -805,10 +805,12 @@ private
    --  generation finishes a planner block.
 
    procedure Handle_Pause (Pause_Position : Position; Last_Command_Index : Command_Index);
-   --  Ask registered pause handlers, in initialization order, to build a pause plan from Pause_Position.
+   --  Ask registered pause handlers to build a pause plan from Pause_Position: Motion first, then the others in
+   --  initialization order.
 
    procedure Handle_Resume (Pause_Position : Position; Last_Command_Index : Command_Index);
-   --  Ask registered pause handlers, in reverse order, to build the resume plan from Pause_Position.
+   --  Ask registered pause handlers, in the reverse of Handle_Pause's order, to build the resume plan from
+   --  Pause_Position.
 
    function Is_Pause_Plan_Done (Resetting_Data : Extra_Block_Resetting_Data_Holders.Holder) return Boolean;
    --  Return True when Resetting_Data marks the terminal block of a generated pause or resume plan.
@@ -1164,9 +1166,23 @@ private
    procedure Process_After_Block (This : Pause_Plan_End_Event; Context : Block_End_Context'Class);
    --  Process the marker at the terminal block of a pause plan.
 
+   type Pause_Park_Done_Event is new Module_Types.Extra_Block_Resetting_Data with null record;
+
+   overriding
+   procedure Process_After_Block (This : Pause_Park_Done_Event; Context : Block_End_Context'Class);
+   --  Wait for the hardware to execute Motion's pause park, which ends the block, so that the pause work of the other
+   --  modules only runs once the machine is parked.
+
+   type Axis_Motors_Enabled_Array is array (Axis_Name) of Boolean;
+
+   function Axis_Motors_Enabled return Axis_Motors_Enabled_Array;
+   --  Return, for each axis, whether every Motion_Preparer module reports every motor that moves it as on now.
+
    type Pause_Context_Data is new Pause_Context with record
       Pause_Position     : Position;
       Last_Command_Index : Command_Index;
+      Motors_Enabled     : Axis_Motors_Enabled_Array;
+      Extrusion_Allowed  : Boolean;
    end record;
 
    overriding
@@ -1176,6 +1192,14 @@ private
    overriding
    function Get_Last_Command_Index (This : Pause_Context_Data) return Command_Index;
    --  Return the last command index assigned before pause handling began.
+
+   overriding
+   function Axis_Motors_Are_Enabled (This : Pause_Context_Data; Axis : Axis_Name) return Boolean;
+   --  Return whether the motors moving Axis were on when pause or resume handling began.
+
+   overriding
+   function Extrusion_Is_Allowed (This : Pause_Context_Data) return Boolean;
+   --  Return whether the extruder temperature allowed extrusion when pause or resume handling began.
 
    type Planner_Block_End_Context is limited new Module_Types.Block_End_Context with record
       Last_Command_Index       : Command_Index;
@@ -1260,7 +1284,8 @@ private
    procedure Prepare_Motors_For_Motion (This : Planner_Wrapper; Moving_Axes : Moving_Axis_Array);
    --  Pass the motors that a move changing Moving_Axes steps to every Motion_Preparer module, which may queue
    --  block-end work such as turning motors on ahead of the move. Call this after the move's checks and before it is
-   --  queued.
+   --  queued. A pause or resume plan does not change motor state, so for one this instead raises Constraint_Error if
+   --  any of those motors is off.
 
    overriding
    procedure Prepare_Axis_For_Motion (This : Planner_Wrapper; Axis : Axis_Name);

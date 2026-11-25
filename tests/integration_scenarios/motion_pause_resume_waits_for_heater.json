@@ -1,0 +1,110 @@
+{
+  "description": "Pause with a relative park move that retracts while the hotend is hot, with a heater pause target and cold extrusion prevention at 100 C. The hotend cools during the pause. Resume restores the heater target and waits for it before Motion moves back, so the machine stays parked, with E still retracted, while the hotend is cold and while it is above the minimum but below its target. Once the target is reached, X, Y, Z and E return without a cold extrusion.",
+  "config": {
+    "Thermistors": {
+      "Thermistors": {
+        "DUMMY_THERMISTOR": {
+          "Sensor_Model": {
+            "Kind": { "Selected": "Generic_3950" }
+          }
+        }
+      }
+    },
+    "Heaters": {
+      "Heaters": {
+        "DUMMY_HEATER": {
+          "Kind": {
+            "Selected": "Enabled",
+            "Children": {
+              "Enabled": {
+                "Thermistor": "DUMMY_THERMISTOR",
+                "Cold_Extrusion_Prevention": {
+                  "Kind": {
+                    "Selected": "Enabled",
+                    "Children": {
+                      "Enabled": { "Minimum_Temperature": 100.0 }
+                    }
+                  }
+                },
+                "Pause_Action": {
+                  "Kind": {
+                    "Selected": "Set_Pause_Target",
+                    "Children": {
+                      "Set_Pause_Target": { "Target": 55.0 }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "Gcode_Defaults": {
+        "Hotend": {
+          "Kind": {
+            "Selected": "Enabled",
+            "Children": {
+              "Enabled": { "Heater": "DUMMY_HEATER" }
+            }
+          }
+        }
+      }
+    },
+    "Motion": {
+      "Pause_Park": {
+        "Kind": {
+          "Selected": "Relative_Park_Move",
+          "Children": {
+            "Relative_Park_Move": {
+              "Relative_Park_Move": {
+                "Out_Of_Bounds_Behavior": "ERROR_IF_OUT_OF_BOUNDS",
+                "X_Offset": 20.0,
+                "Y_Offset": 0.0,
+                "Z_Offset": 1.0,
+                "E_Offset": -0.5,
+                "Feedrate": 40.0,
+                "Return_Feedrate": 40.0
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "actions": [
+    { "kind": "set_thermistor_temperature", "temperature_c": 123.0 },
+    { "kind": "submit_gcode", "command": "G28" },
+    { "kind": "submit_gcode", "command": "M104 S123" },
+    { "kind": "submit_gcode", "command": "M17 E" },
+    { "kind": "submit_gcode", "command": "G1 X10 Y20 F600" },
+    { "kind": "wait_idle", "timeout_s": 5.0 },
+    { "kind": "real_time_delay", "duration_s": 0.3 },
+    { "kind": "pause", "timeout_s": 8.0 },
+    { "kind": "advance_by_s", "duration_s": 4.0 },
+    { "kind": "check_position", "position": { "X": 30.0, "Y": 20.0, "Z": 1.0, "E": -0.5 }, "tolerance": 0.05 },
+    { "kind": "set_thermistor_temperature", "temperature_c": 40.0 },
+    { "kind": "real_time_delay", "duration_s": 0.3 },
+    { "kind": "resume", "wait_until_resumed": false },
+    { "kind": "advance_by_s", "duration_s": 4.0 },
+    { "kind": "check_position", "position": { "X": 30.0, "Y": 20.0, "Z": 1.0, "E": -0.5 }, "tolerance": 0.05 },
+    { "kind": "set_thermistor_temperature", "temperature_c": 101.0 },
+    { "kind": "real_time_delay", "duration_s": 0.3 },
+    { "kind": "advance_by_s", "duration_s": 1.0 },
+    { "kind": "check_position", "position": { "X": 30.0, "Y": 20.0, "Z": 1.0, "E": -0.5 }, "tolerance": 0.05 },
+    { "kind": "set_thermistor_temperature", "temperature_c": 123.0 },
+    { "kind": "wait_for_motion", "timeout_s": 20.0 },
+    { "kind": "wait_idle", "timeout_s": 10.0 }
+  ],
+  "expect": {
+    "final_position": { "X": 10.0, "Y": 20.0, "Z": 0.0, "E": 0.0 },
+    "position_tolerance": 0.05,
+    "min_samples": 1,
+    "event_order": [
+      { "kind": "heater", "label": "set_temperature", "target": "DUMMY_HEATER", "value": "1.23000000000000E+02" },
+      { "kind": "pause", "label": "pause_requested" },
+      { "kind": "heater", "label": "set_temperature", "target": "DUMMY_HEATER", "value": "5.50000000000000E+01" },
+      { "kind": "pause", "label": "resume_requested" },
+      { "kind": "heater", "label": "set_temperature", "target": "DUMMY_HEATER", "value": "1.23000000000000E+02" }
+    ]
+  }
+}

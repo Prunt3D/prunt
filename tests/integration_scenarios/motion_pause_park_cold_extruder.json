@@ -1,0 +1,82 @@
+{
+  "description": "Pause with a relative park move that retracts while the hotend is below its cold extrusion minimum: the dummy thermistor stays at 25 C and the minimum is 170 C. The extruder motor is on, but moving E would stop the machine, so X, Y and Z park and return while E stays where it is, and G-code still runs afterwards.",
+  "config": {
+    "Thermistors": {
+      "Thermistors": {
+        "DUMMY_THERMISTOR": {
+          "Sensor_Model": {
+            "Kind": { "Selected": "Generic_3950" }
+          }
+        }
+      }
+    },
+    "Heaters": {
+      "Heaters": {
+        "DUMMY_HEATER": {
+          "Kind": {
+            "Selected": "Enabled",
+            "Children": {
+              "Enabled": {
+                "Thermistor": "DUMMY_THERMISTOR",
+                "Cold_Extrusion_Prevention": {
+                  "Kind": {
+                    "Selected": "Enabled",
+                    "Children": {
+                      "Enabled": { "Minimum_Temperature": 170.0 }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "Motion": {
+      "Pause_Park": {
+        "Kind": {
+          "Selected": "Relative_Park_Move",
+          "Children": {
+            "Relative_Park_Move": {
+              "Relative_Park_Move": {
+                "Out_Of_Bounds_Behavior": "ERROR_IF_OUT_OF_BOUNDS",
+                "X_Offset": 20.0,
+                "Y_Offset": 0.0,
+                "Z_Offset": 1.0,
+                "E_Offset": -0.5,
+                "Feedrate": 40.0,
+                "Return_Feedrate": 40.0
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "actions": [
+    { "kind": "submit_gcode", "command": "G28" },
+    { "kind": "submit_gcode", "command": "M17 E" },
+    { "kind": "submit_gcode", "command": "G1 X10 Y20 F600" },
+    { "kind": "wait_idle", "timeout_s": 5.0 },
+    { "kind": "pause", "timeout_s": 8.0 },
+    { "kind": "advance_by_s", "duration_s": 4.0 },
+    { "kind": "resume", "timeout_s": 8.0 },
+    { "kind": "wait_idle", "timeout_s": 10.0 },
+    { "kind": "submit_gcode", "command": "G1 X20 F600" },
+    { "kind": "wait_idle", "timeout_s": 5.0 }
+  ],
+  "expect": {
+    "final_position": { "X": 20.0, "Y": 20.0, "Z": 0.0, "E": 0.0 },
+    "position_tolerance": 0.05,
+    "sample_position_reaches": { "X": 29.95, "Z": 0.95 },
+    "max_sample_position": { "X": 30.05 },
+    "min_samples": 1,
+    "event_counts": { "pause": 4 },
+    "event_order": [
+      { "kind": "pause", "label": "pause_requested" },
+      { "kind": "pause", "label": "paused" },
+      { "kind": "pause", "label": "resume_requested" },
+      { "kind": "pause", "label": "resumed" }
+    ]
+  }
+}

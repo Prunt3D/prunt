@@ -126,11 +126,15 @@ package Prunt.Default_Modules.Motor_Drivers is
      (This          : Module_Instance;
       Self_Ref      : My_Modules.Module_Instance_Shared_Pointers.Ref;
       Planner       : Planner_Interface'Class;
-      Moving_Motors : My_Modules.Motor_Selection;
-      Pause_Motion  : Boolean);
+      Moving_Motors : My_Modules.Motor_Selection);
    --  Turn on any configured motor in Moving_Motors that is not already on or queued to be turned on, at the block
    --  boundary in front of the move. Motors are treated as off until Prunt has turned them on, as their state at
    --  startup is not known.
+
+   overriding
+   function Motors_Are_Enabled (This : Module_Instance; Motors : My_Modules.Motor_Selection) return Boolean;
+   --  Return whether every configured motor in Motors is on now. A motor that is not configured is never turned on,
+   --  so it does not count.
 
 private
 
@@ -366,15 +370,15 @@ private
       --  Record that M17, M18 or M84 has queued Motors to be turned on or off.
 
       procedure Claim_Motors_To_Enable
-        (Moving_Motors : My_Modules.Motor_Selection;
-         Pause_Motion  : Boolean;
-         To_Enable     : out My_Modules.Motor_Selection);
-      --  Return the configured motors in Moving_Motors that still need a queued enable before moving, and record that
-      --  one is queued for them. Primary motion compares against the state queued so far. Pause motion runs before
-      --  queued primary work, so it compares against the current state and enables already queued by pause motion.
+        (Moving_Motors : My_Modules.Motor_Selection; To_Enable : out My_Modules.Motor_Selection);
+      --  Return the configured motors in Moving_Motors that are not on in the state queued so far, and record that an
+      --  enable is queued for them.
 
-      procedure Release_Claim (Motors : My_Modules.Motor_Selection; Pause_Motion : Boolean);
+      procedure Release_Claim (Motors : My_Modules.Motor_Selection);
       --  Undo Claim_Motors_To_Enable when its enable could not be queued.
+
+      function Motors_Are_On (Motors : My_Modules.Motor_Selection) return Boolean;
+      --  Return whether every configured motor in Motors is on now.
 
       procedure Apply_Power (Motors : My_Modules.Motor_Selection; Enable : Boolean);
       --  Turn Motors on or off and record their current state.
@@ -403,8 +407,6 @@ private
       --  Motors Prunt has turned on and not turned off since. The state at startup is not known, so it starts off.
       Planned_On             : My_Modules.Motor_Selection := [others => False];
       --  Current_On after every power change queued on the primary planner has been applied.
-      Pause_Enable_Queued    : My_Modules.Motor_Selection := [others => False];
-      --  Motors with an enable queued by pause motion that has not been applied yet.
    end Module_Instance;
 
    type Motor_Power_Event is new Extra_Block_Resetting_Data with record

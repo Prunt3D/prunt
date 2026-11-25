@@ -135,6 +135,12 @@ package body Prunt.Default_Modules.Heaters.Test is
    overriding
    function Get_Last_Command_Index (This : Mock_Pause_Context) return Command_Index
    is (raise Program_Error);
+   overriding
+   function Axis_Motors_Are_Enabled (This : Mock_Pause_Context; Axis : Axis_Name) return Boolean
+   is (raise Program_Error);
+   overriding
+   function Extrusion_Is_Allowed (This : Mock_Pause_Context) return Boolean
+   is (raise Program_Error);
 
    protected type Mock_Thermistors is new My_Modules.Module_Instance_Parent
    and Thermistors_Module.Module_Instance_Interface with

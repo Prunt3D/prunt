@@ -35,6 +35,21 @@
         </div>
     </dialog>
 
+    <dialog id="cancel-gcode-dialog" class="modal cancel-gcode-modal" aria-labelledby="cancel-gcode-title" aria-describedby="cancel-gcode-message">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h3 id="cancel-gcode-title" data-i18n="ui.global.cancelTitle">Cancel G-code?</h3>
+            </div>
+            <div class="cancel-gcode-body">
+                <p id="cancel-gcode-message" data-i18n="ui.global.cancelMessage">The machine stops where it is, and the running file and every queued command are discarded. A cancelled file can not be resumed.</p>
+            </div>
+            <div class="modal-footer">
+                <button type="button" id="btn-cancel-gcode-keep" class="btn btn-secondary" autofocus data-i18n="ui.global.cancelKeep">Keep running</button>
+                <button type="button" id="btn-cancel-gcode-confirm" class="btn btn-danger" data-i18n="ui.global.cancelConfirm">Cancel G-code</button>
+            </div>
+        </div>
+    </dialog>
+
     <dialog id="config-changes-dialog" class="modal config-changes-modal" aria-labelledby="config-changes-title">
         <div class="modal-content">
             <div class="modal-header">
@@ -75,6 +90,7 @@
         <div class="global-controls">
             <button id="btn-pause" class="btn btn-warning" data-i18n="ui.global.pause">Pause</button>
             <button id="btn-resume" class="btn btn-success" data-i18n="ui.global.resume">Resume</button>
+            <button id="btn-cancel" class="btn btn-danger" data-i18n="ui.global.cancel" title="Stop the machine and discard the running file and every queued command." data-i18n-title="ui.global.cancelHint">Cancel</button>
             <span id="connection-status" class="status-indicator disconnected" data-i18n="ui.connection.disconnected">Disconnected</span>
         </div>
     </header>

@@ -36,6 +36,7 @@ package body Prunt.Default_Modules.Motion.Test is
    procedure Test_Excessive_Extrusion_Recovery_And_Pause (T : in out Trendy_Test.Operation'Class);
    procedure Test_Near_Tolerance_Arc_Bounds (T : in out Trendy_Test.Operation'Class);
    procedure Test_Park_Position_Keeps_Unhomed_Axes (T : in out Trendy_Test.Operation'Class);
+   procedure Test_Pause_Park_Moves_Ready_Groups (T : in out Trendy_Test.Operation'Class);
    procedure Test_Retract_Checks_Homing (T : in out Trendy_Test.Operation'Class);
    procedure Test_Saved_Position_Restores_Logical_E (T : in out Trendy_Test.Operation'Class);
    procedure Test_Volumetric_Arcs_And_Guards (T : in out Trendy_Test.Operation'Class);
@@ -64,7 +65,7 @@ package body Prunt.Default_Modules.Motion.Test is
       --  The resets queued straight after a move, which share its corner.
       Largest_E        : Length := 0.0 * mm;
       --  The largest E coordinate magnitude of any queued corner.
-      Homed            : Homed_Axis_Flags := [others => True];
+      Homed            : Axis_Flags := [others => True];
    end record;
 
    type Mock_Planner is new Planner_Interface with record
@@ -202,7 +203,9 @@ package body Prunt.Default_Modules.Motion.Test is
    end Add_Helix;
 
    type Mock_Pause_Context is new Pause_Context with record
-      Pos : Position := [others => 0.0 * mm];
+      Pos               : Position := [others => 0.0 * mm];
+      Motors_Enabled    : Axis_Flags := [others => True];
+      Extrusion_Allowed : Boolean := True;
    end record;
 
    overriding
@@ -211,6 +214,12 @@ package body Prunt.Default_Modules.Motion.Test is
    overriding
    function Get_Last_Command_Index (This : Mock_Pause_Context) return Command_Index
    is (0);
+   overriding
+   function Axis_Motors_Are_Enabled (This : Mock_Pause_Context; Axis : Axis_Name) return Boolean
+   is (This.Motors_Enabled (Axis));
+   overriding
+   function Extrusion_Is_Allowed (This : Mock_Pause_Context) return Boolean
+   is (This.Extrusion_Allowed);
 
    function Create_Instance
      (Settings      : User_Config;
@@ -671,15 +680,16 @@ package body Prunt.Default_Modules.Motion.Test is
    end Test_Excessive_Extrusion_Linear_Moves;
 
    procedure Test_Excessive_Extrusion_Recovery_And_Pause (T : in out Trendy_Test.Operation'Class) is
-      Device   : constant Module := (My_Modules.Module with null record);
-      Status   : constant Status_Manager.Status_Data_Collection :=
+      Device             : constant Module := (My_Modules.Module with null record);
+      Status             : constant Status_Manager.Status_Data_Collection :=
         Status_Manager.Build_Collection (["Motion" => Device.Status_Schema]);
-      Settings : User_Config;
-      Data     : aliased Mock_Planner_Data;
-      Planner  : constant Mock_Planner := (Data => Data'Unchecked_Access);
-      Instance : My_Modules.Module_Instance_Shared_Pointers.Ref;
-      Context  : Mock_Pause_Context;
-      Rejected : Boolean;
+      Settings           : User_Config;
+      Data               : aliased Mock_Planner_Data;
+      Planner            : constant Mock_Planner := (Data => Data'Unchecked_Access);
+      Instance           : My_Modules.Module_Instance_Shared_Pointers.Ref;
+      Context            : Mock_Pause_Context;
+      Rejected           : Boolean;
+      At_Limit_E_Offsets : constant array (1 .. 2) of Length := [0.7 * mm, -0.7 * mm];
    begin
       T.Register;
       Settings.Excessive_Extrusion_Prevention.Extrusion_Only := (Kind => Enabled, Maximum_Length => 5.0 * mm);
@@ -710,31 +720,50 @@ package body Prunt.Default_Modules.Motion.Test is
         (Linear_Rejected (Instance, Planner, 0.0, F => (True, 600.0)), "auto-recovery checks physical distance");
       T.Assert (Data.Count = 2 and then Data.Pos (Z_Axis) = 2.0 * mm, "auto-recovery rejection queues nothing");
 
-      Data := (others => <>);
+      --  A park E offset beyond the extrusion-only limit, in either direction, is a config error, because the park or
+      --  the return would extrude it while paused, where a rejection stops the machine.
+      Settings.Pause_Park := (Kind => No_Park_Move);
+      T.Assert (Park_E_Offset_Is_Within_Extrusion_Only_Limit (Settings), "no park move has no E offset");
       Settings.Pause_Park :=
         (Kind               => Relative_Park_Move,
          Relative_Park_Move => (X_Offset => 10.0 * mm, Z_Offset => 2.0 * mm, E_Offset => 6.0 * mm, others => <>));
-      Instance := Create_Instance (Settings, Status.Get_Emitter ("Motion"));
-      Rejected := False;
-      begin
-         Module_Instance (Instance.Get.Element.all).Handle_Pause (Planner, Context);
-      exception
-         when Gcode_Bad_Inputs_Error =>
-            Rejected := True;
-      end;
-      T.Assert (Rejected and then Data.Count = 0, "excessive pause extrusion rejects the complete park move");
+      T.Assert (not Park_E_Offset_Is_Within_Extrusion_Only_Limit (Settings), "excessive park extrusion is an error");
       Settings.Pause_Park.Relative_Park_Move.E_Offset := -6.0 * mm;
-      Instance := Create_Instance (Settings, Status.Get_Emitter ("Motion"));
-      Module_Instance (Instance.Get.Element.all).Handle_Pause (Planner, Context);
-      T.Assert (Data.Count = 3, "pause retraction is allowed");
-      Rejected := False;
-      begin
+      T.Assert (not Park_E_Offset_Is_Within_Extrusion_Only_Limit (Settings), "excessive return extrusion is an error");
+      Settings.Pause_Park.Relative_Park_Move.E_Offset := -5.0 * mm;
+      T.Assert (Park_E_Offset_Is_Within_Extrusion_Only_Limit (Settings), "an offset at the limit is allowed");
+      Settings.Pause_Park := (Kind => Absolute_Park_Move, Absolute_Park_Move => (E_Offset => 6.0 * mm, others => <>));
+      T.Assert (not Park_E_Offset_Is_Within_Extrusion_Only_Limit (Settings), "absolute parks check the offset too");
+      Settings.Pause_Park.Absolute_Park_Move.E_Offset := -6.0 * mm;
+      T.Assert (not Park_E_Offset_Is_Within_Extrusion_Only_Limit (Settings));
+      Settings.Pause_Park.Absolute_Park_Move.E_Offset := 5.0 * mm;
+      T.Assert (Park_E_Offset_Is_Within_Extrusion_Only_Limit (Settings));
+      Settings.Excessive_Extrusion_Prevention.Extrusion_Only := (Kind => Disabled);
+      Settings.Pause_Park.Absolute_Park_Move.E_Offset := 600.0 * mm;
+      T.Assert (Park_E_Offset_Is_Within_Extrusion_Only_Limit (Settings), "a disabled limit allows any offset");
+
+      --  Pausing and resuming do not check again. At this pause E, 123.456 + 0.7 - 123.456 and
+      --  123.456 - (123.456 - 0.7) both round to more than 0.7, so a check of the moved distance would stop the
+      --  machine for an offset that is at the limit.
+      Settings.Excessive_Extrusion_Prevention.Extrusion_Only := (Kind => Enabled, Maximum_Length => 0.7 * mm);
+      Context.Pos := [E_Axis => 123.456 * mm, others => 0.0 * mm];
+      for E_Offset of At_Limit_E_Offsets loop
+         Settings.Pause_Park :=
+           (Kind               => Relative_Park_Move,
+            Relative_Park_Move => (X_Offset => 10.0 * mm, Z_Offset => 2.0 * mm, E_Offset => E_Offset, others => <>));
+         T.Assert (Park_E_Offset_Is_Within_Extrusion_Only_Limit (Settings));
+         T.Assert
+           (abs ((Context.Pos (E_Axis) + E_Offset) - Context.Pos (E_Axis)) > abs E_Offset,
+            "the moved distance rounds to more than the offset");
+         Data := (Pos => Context.Pos, others => <>);
+         Instance := Create_Instance (Settings, Status.Get_Emitter ("Motion"));
+         Module_Instance (Instance.Get.Element.all).Handle_Pause (Planner, Context);
+         T.Assert
+           (Data.Count = 3 and then Data.Pos (E_Axis) = Context.Pos (E_Axis) + E_Offset,
+            "a park at the limit is queued");
          Module_Instance (Instance.Get.Element.all).Handle_Resume (Planner, Context);
-      exception
-         when Gcode_Bad_Inputs_Error =>
-            Rejected := True;
-      end;
-      T.Assert (Rejected and then Data.Count = 3, "excessive resume extrusion rejects before XY or Z return");
+         T.Assert (Data.Count = 6 and then Data.Pos = Context.Pos, "the return from a park at the limit is queued");
+      end loop;
    end Test_Excessive_Extrusion_Recovery_And_Pause;
 
    procedure Test_Near_Tolerance_Arc_Bounds (T : in out Trendy_Test.Operation'Class) is
@@ -865,7 +894,101 @@ package body Prunt.Default_Modules.Motion.Test is
          and then Target (Y_Axis) > 99.999 * mm
          and then Target (Z_Axis) = 1.0 * mm,
          "a circular clip moves only the homed axes and treats unhomed X as inside the workspace");
+
+      --  A pause E outside the E bounds only limits a park move away from them, so the E move is never longer than
+      --  the offset.
+      declare
+         Bounded_E : constant Motion_Planner.Kinematic_Parameters :=
+           (Bounds =>
+              (Kind                        => Motion_Planner.Rectangular_Workspace,
+               Lower_X | Lower_Y | Lower_Z => 0.0 * mm,
+               Upper_X | Upper_Y | Upper_Z => 300.0 * mm,
+               Lower_E                     => 10.0 * mm,
+               Upper_E                     => 100.0 * mm),
+            others => <>);
+
+         function Park_E
+           (Behavior : User_Config_Pause_Park_Out_Of_Bounds_Behavior; Pause_E, Offset : Length) return Length
+         is (Park_Position
+               ((Kind               => Relative_Park_Move,
+                 Relative_Park_Move => (Out_Of_Bounds_Behavior => Behavior, E_Offset => Offset, others => <>)),
+                [X_Axis | Y_Axis | Z_Axis => 5.0 * mm, E_Axis => Pause_E],
+                Bounded_E,
+                [others => True])
+               (E_Axis));
+      begin
+         T.Assert (Park_E (Clip_To_Bounds, 0.0 * mm, 0.0 * mm) = 0.0 * mm, "no E offset leaves E below the bounds");
+         T.Assert (Park_E (Error_If_Out_Of_Bounds, 0.0 * mm, 0.0 * mm) = 0.0 * mm, "and is not an error");
+         T.Assert (Park_E (Clip_To_Bounds, 0.0 * mm, 5.0 * mm) = 5.0 * mm, "a move towards the bounds is the offset");
+         T.Assert (Park_E (Clip_To_Bounds, 0.0 * mm, -5.0 * mm) = 0.0 * mm, "a move away from them is clipped");
+         T.Assert (Park_E (Clip_To_Bounds, 117.0 * mm, -5.0 * mm) = 112.0 * mm, "the same holds above the bounds");
+         T.Assert (Park_E (Clip_To_Bounds, 117.0 * mm, 0.0 * mm) = 117.0 * mm);
+      end;
    end Test_Park_Position_Keeps_Unhomed_Axes;
+
+   procedure Test_Pause_Park_Moves_Ready_Groups (T : in out Trendy_Test.Operation'Class) is
+      Device   : constant Module := (My_Modules.Module with null record);
+      Status   : constant Status_Manager.Status_Data_Collection :=
+        Status_Manager.Build_Collection (["Motion" => Device.Status_Schema]);
+      Settings : User_Config;
+      Data     : aliased Mock_Planner_Data;
+      Planner  : constant Mock_Planner := (Data => Data'Unchecked_Access);
+      Instance : My_Modules.Module_Instance_Shared_Pointers.Ref;
+      Context  : Mock_Pause_Context;
+      Parked   : constant Position :=
+        [X_Axis => 10.0 * mm, Y_Axis => 0.0 * mm, Z_Axis => 2.0 * mm, E_Axis => -1.0 * mm];
+      Retract  : constant Position := [E_Axis => -1.0 * mm, others => 0.0 * mm];
+
+      procedure Check (Homed, Motors_On : Axis_Flags; Expected : Position; Message : String);
+      --  Pause and resume with the given state, and check the park ends at Expected and the return at the pause
+      --  position.
+
+      procedure Check (Homed, Motors_On : Axis_Flags; Expected : Position; Message : String) is
+      begin
+         Data := (Homed => Homed, others => <>);
+         Context.Motors_Enabled := Motors_On;
+         Module_Instance (Instance.Get.Element.all).Handle_Pause (Planner, Context);
+         T.Assert (Data.Pos = Expected, Message);
+         Module_Instance (Instance.Get.Element.all).Handle_Resume (Planner, Context);
+         T.Assert (Data.Pos = Context.Pos, Message & ", and the return must undo exactly that");
+      end Check;
+   begin
+      T.Register;
+      Settings.Pause_Park :=
+        (Kind               => Relative_Park_Move,
+         Relative_Park_Move => (X_Offset => 10.0 * mm, Z_Offset => 2.0 * mm, E_Offset => -1.0 * mm, others => <>));
+      Instance := Create_Instance (Settings, Status.Get_Emitter ("Motion"));
+
+      Check ([others => True], [others => True], Parked, "with every axis homed and on, the park must move them all");
+      Check
+        ([others => True],
+         [E_Axis => False, others => True],
+         [Parked with delta E_Axis => 0.0 * mm],
+         "with the E motor off, the park must still move X, Y and Z but not retract");
+      Context.Extrusion_Allowed := False;
+      Check
+        ([others => True],
+         [others => True],
+         [Parked with delta E_Axis => 0.0 * mm],
+         "with the extruder too cold, the park must still move X, Y and Z but not retract");
+      Context.Extrusion_Allowed := True;
+      Check
+        ([Y_Axis => False, others => True],
+         [others => True],
+         Retract,
+         "with Y unhomed, the park must not move X or Z either, but must still retract");
+      Check
+        ([others => True],
+         [Z_Axis => False, others => True],
+         Retract,
+         "with a Z motor off, the park must not move X, Y or Z, but must still retract");
+      Check
+        ([E_Axis => True, others => False],
+         [E_Axis => False, others => True],
+         [others => 0.0 * mm],
+         "with neither group ready, the park must not move");
+      T.Assert (Data.Count = 0, "a park that moves nothing must queue no corners");
+   end Test_Pause_Park_Moves_Ready_Groups;
 
    procedure Test_Retract_Checks_Homing (T : in out Trendy_Test.Operation'Class) is
       Device   : constant Module := (My_Modules.Module with null record);
@@ -1397,6 +1520,7 @@ package body Prunt.Default_Modules.Motion.Test is
           Test_Excessive_Extrusion_Recovery_And_Pause'Unrestricted_Access,
           Test_Near_Tolerance_Arc_Bounds'Unrestricted_Access,
           Test_Park_Position_Keeps_Unhomed_Axes'Unrestricted_Access,
+          Test_Pause_Park_Moves_Ready_Groups'Unrestricted_Access,
           Test_Retract_Checks_Homing'Unrestricted_Access,
           Test_Saved_Position_Restores_Logical_E'Unrestricted_Access,
           Test_Volumetric_Arcs_And_Guards'Unrestricted_Access,

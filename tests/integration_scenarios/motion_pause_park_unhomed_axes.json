@@ -1,5 +1,5 @@
 {
-  "description": "Pause with a relative park move after homing only X, while unhomed Y is at the startup coordinate 0, outside a workspace that starts at Y 5, and Z is unhomed. The park and its return move homed X and E only, unhomed Y and Z stay where they are, and the park's bounds check skips them, so neither the Y position nor the Z offset stops the machine. G28 and a move then still work.",
+  "description": "Pause with a relative park move after homing only X, while unhomed Y is at the startup coordinate 0, outside a workspace that starts at Y 5, and Z is unhomed. X, Y and Z only park together once all three are homed, so homed X stays where it is too. M17 E turned the extruder on, so the park and its return move E only, and the park's bounds check skips X, Y and Z, so neither the Y position nor the Z offset stops the machine. G28 and a move then still work.",
   "config": {
     "Kinematics": {
       "Kinematics": {
@@ -43,6 +43,7 @@
   },
   "actions": [
     { "kind": "submit_gcode", "command": "G28 X" },
+    { "kind": "submit_gcode", "command": "M17 E" },
     { "kind": "wait_idle", "timeout_s": 5.0 },
     { "kind": "pause", "timeout_s": 8.0 },
     { "kind": "advance_by_s", "duration_s": 4.0 },
@@ -55,7 +56,7 @@
   "expect": {
     "final_position": { "X": 10.0, "Y": 20.0, "Z": 0.0, "E": 0.0 },
     "position_tolerance": 0.05,
-    "sample_position_reaches": { "X": 24.95 },
+    "max_sample_position": { "X": 10.05 },
     "sample_position_drops_below": { "E": -0.45 },
     "min_samples": 1,
     "event_counts": { "pause": 4 },

@@ -836,6 +836,10 @@ package body Prunt.Controller is
       end loop;
    end Validate_Extrusion;
 
+   Pause_Plan_Motors_Enabled : Axis_Motors_Enabled_Array := [others => True];
+   --  The Pause_Context.Axis_Motors_Are_Enabled answers that the pause or resume plan being built was given. Only the
+   --  step generator's task, which builds the plans, uses this.
+
    procedure Prepare_Motors_For_Motion (This : Planner_Wrapper; Moving_Axes : Moving_Axis_Array) is
       Moving_Motors : constant My_Modules.Motor_Selection :=
         [for Motor in Motor_Name =>
@@ -847,6 +851,19 @@ package body Prunt.Controller is
          return;
       end if;
 
+      if This.Target = Pause_Planner_Target then
+         --  Pause handlers check Pause_Context.Axis_Motors_Are_Enabled first. The plan is built while the step
+         --  generator stands at its pause point, and only its block ends change motor state, so that answer still
+         --  holds here. Asking the Motion_Preparer modules again would call into the module whose protected pause
+         --  handler is running, which may be one of them.
+         for Axis in Axis_Name loop
+            if Moving_Axes (Axis) and then not Pause_Plan_Motors_Enabled (Axis) then
+               raise Constraint_Error with "Pause plans cannot move motors that are off.";
+            end if;
+         end loop;
+         return;
+      end if;
+
       if This.Target = Estimate_Planner_Target then
          Estimates.Motion_Preparers (Handlers);
       else
@@ -854,10 +871,7 @@ package body Prunt.Controller is
       end if;
       for Instance of Handlers loop
          My_Modules.Motion_Preparer'Class (Instance.Get.Element.all).Prepare_For_Motion
-           (Self_Ref      => Instance,
-            Planner       => This,
-            Moving_Motors => Moving_Motors,
-            Pause_Motion  => This.Target = Pause_Planner_Target);
+           (Self_Ref => Instance, Planner => This, Moving_Motors => Moving_Motors);
       end loop;
    end Prepare_Motors_For_Motion;
 
@@ -1543,6 +1557,32 @@ package body Prunt.Controller is
 
          Startup_Planner : constant Planner_Wrapper :=
            (Startup_Mode => True, Target => Primary_Planner_Target, Source => (Kind => Internal_Source));
+
+         function Is_Motion (Module_Name : Virtual_String) return Boolean
+         is (Module_Maps.Element (Active_Modules, Module_Name)'Tag = My_Default_Modules_Children.Motion.Module'Tag);
+         --  Return whether Module_Name is the Motion module.
+
+         procedure Load_Pause_Handlers;
+         --  Load the pause handlers, Motion first. Motion's park then goes first, so its return comes last, as resume
+         --  handlers run in reverse. The machine parks while it is as the print left it, for example with the
+         --  extruder still hot enough to retract, and only returns once every other handler has restored its state,
+         --  for example once a heater is back from its pause target.
+
+         procedure Load_Pause_Handlers is
+            Handlers : Module_Instance_Vectors.Vector;
+         begin
+            for Motion_Pass in reverse Boolean loop
+               for C in Active_Module_Instances.Iterate loop
+                  if Module_Instance_Maps.Element (C).Get.Element.all in Pause_Handler'Class
+                    and then Is_Motion (Module_Instance_Maps.Key (C)) = Motion_Pass
+                  then
+                     Handlers.Append (Module_Instance_Maps.Element (C));
+                  end if;
+               end loop;
+            end loop;
+
+            Pause_Handler_Instances.Load (Handlers);
+         end Load_Pause_Handlers;
       begin
          if My_Default_Modules.Worker_Was_Abandoned then
             --  The abandoned worker may still return from its hardware call and carry on with the released module's
@@ -1581,10 +1621,7 @@ package body Prunt.Controller is
                       Active_Module_Instances
                       when Instance.Get.Element.all in My_Modules.Motion_Preparer'Class =>
                     Instance]);
-            Pause_Handler_Instances.Load
-              (Module_Instance_Vectors.Vector'
-                 [for Instance of Active_Module_Instances when Instance.Get.Element.all in Pause_Handler'Class =>
-                    Instance]);
+            Load_Pause_Handlers;
             Planner_State_Handler_Instances.Load
               (Module_Instance_Vectors.Vector'
                  [for Instance of
@@ -2743,6 +2780,13 @@ package body Prunt.Controller is
    end Process_After_Block;
 
    overriding
+   procedure Process_After_Block (This : Pause_Park_Done_Event; Context : Block_End_Context'Class) is
+      pragma Unreferenced (This);
+   begin
+      Context.Wait_For_Idle;
+   end Process_After_Block;
+
+   overriding
    function Get_Pause_Position (This : Pause_Context_Data) return Position is
    begin
       return This.Pause_Position;
@@ -2754,16 +2798,55 @@ package body Prunt.Controller is
       return This.Last_Command_Index;
    end Get_Last_Command_Index;
 
+   overriding
+   function Axis_Motors_Are_Enabled (This : Pause_Context_Data; Axis : Axis_Name) return Boolean is
+   begin
+      return This.Motors_Enabled (Axis);
+   end Axis_Motors_Are_Enabled;
+
+   overriding
+   function Extrusion_Is_Allowed (This : Pause_Context_Data) return Boolean is
+   begin
+      return This.Extrusion_Allowed;
+   end Extrusion_Is_Allowed;
+
+   function Axis_Motors_Enabled return Axis_Motors_Enabled_Array is
+      Handlers : Module_Instance_Vectors.Vector;
+      Result   : Axis_Motors_Enabled_Array := [others => True];
+   begin
+      Motion_Preparer_Instances.Snapshot (Handlers);
+      for Axis in Axis_Name loop
+         declare
+            Motors : constant My_Modules.Motor_Selection :=
+              [for Motor in Motor_Name => Transforms.Motor_Affects_Axis (Current_Kinematic_Transform, Motor, Axis)];
+         begin
+            for Instance of Handlers loop
+               if not My_Modules.Motion_Preparer'Class (Instance.Get.Element.all).Motors_Are_Enabled (Motors) then
+                  Result (Axis) := False;
+               end if;
+            end loop;
+         end;
+      end loop;
+
+      return Result;
+   end Axis_Motors_Enabled;
+
    procedure Handle_Pause (Pause_Position : Position; Last_Command_Index : Command_Index) is
+      use type Ada.Tags.Tag;
+
       Pause_Planner : constant Planner_Wrapper :=
         (Startup_Mode => False, Target => Pause_Planner_Target, Source => (Kind => Internal_Source));
       Context       : constant Pause_Context_Data :=
-        (Pause_Position => Pause_Position, Last_Command_Index => Last_Command_Index);
+        (Pause_Position     => Pause_Position,
+         Last_Command_Index => Last_Command_Index,
+         Motors_Enabled     => Axis_Motors_Enabled,
+         Extrusion_Allowed  => My_Default_Modules_Children.Heaters.Extrusion_Is_Allowed);
       Params        : constant Motion_Planner.Kinematic_Parameters :=
         Pause_Default_State.Get_Last_Kinematic_Parameters;
       Homed_Axes    : constant Homed_Axis_Array := Primary_Planner_State.Get_Homed_Axes;
       Handlers      : Module_Instance_Vectors.Vector;
    begin
+      Pause_Plan_Motors_Enabled := Context.Motors_Enabled;
       Pause_Planner_State.Set_Homed_Axes (Homed_Axes);
       Pause_Default_State.Set_Homed_Axes (Homed_Axes);
       --  Every block tells the hardware it ends where the planner is, and the pause planner is still where the
@@ -2782,6 +2865,13 @@ package body Prunt.Controller is
 
       for Instance of Handlers loop
          Pause_Handler'Class (Instance.Get.Element.all).Handle_Pause (Pause_Planner, Context);
+
+         if Instance.Get.Element'Tag = My_Default_Modules_Children.Motion.Module_Instance'Tag then
+            --  The step generator runs corner data, such as a heater's pause target, as soon as it has queued the
+            --  commands before it, which the hardware may still be executing. A module turning a motor off there
+            --  would cut the park short.
+            Pause_Planner.Flush (Pause_Park_Done_Event'(null record));
+         end if;
       end loop;
 
       Pause_Planner.Flush (Pause_Plan_End_Event'(null record));
@@ -2791,9 +2881,13 @@ package body Prunt.Controller is
       Pause_Planner : constant Planner_Wrapper :=
         (Startup_Mode => False, Target => Pause_Planner_Target, Source => (Kind => Internal_Source));
       Context       : constant Pause_Context_Data :=
-        (Pause_Position => Pause_Position, Last_Command_Index => Last_Command_Index);
+        (Pause_Position     => Pause_Position,
+         Last_Command_Index => Last_Command_Index,
+         Motors_Enabled     => Axis_Motors_Enabled,
+         Extrusion_Allowed  => My_Default_Modules_Children.Heaters.Extrusion_Is_Allowed);
       Handlers      : Module_Instance_Vectors.Vector;
    begin
+      Pause_Plan_Motors_Enabled := Context.Motors_Enabled;
       Pause_Handler_Instances.Snapshot (Handlers);
 
       for C in reverse Handlers.Iterate loop

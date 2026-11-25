@@ -1,0 +1,56 @@
+{
+  "description": "Pause with a relative park move that retracts, after homing and moving X and Y but before anything has turned the extruder on. Pause plans do not turn motors on, so X, Y and Z park and return while E stays where it is and its motor stays off. A later extrusion still turns it on.",
+  "config": {
+    "Motion": {
+      "Pause_Park": {
+        "Kind": {
+          "Selected": "Relative_Park_Move",
+          "Children": {
+            "Relative_Park_Move": {
+              "Relative_Park_Move": {
+                "Out_Of_Bounds_Behavior": "ERROR_IF_OUT_OF_BOUNDS",
+                "X_Offset": 20.0,
+                "Y_Offset": 0.0,
+                "Z_Offset": 1.0,
+                "E_Offset": -0.5,
+                "Feedrate": 40.0,
+                "Return_Feedrate": 40.0
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "actions": [
+    { "kind": "submit_gcode", "command": "G28" },
+    { "kind": "submit_gcode", "command": "G1 X10 Y20 F600" },
+    { "kind": "wait_idle", "timeout_s": 5.0 },
+    { "kind": "pause", "timeout_s": 8.0 },
+    { "kind": "advance_by_s", "duration_s": 4.0 },
+    { "kind": "resume", "timeout_s": 8.0 },
+    { "kind": "wait_idle", "timeout_s": 10.0 },
+    { "kind": "submit_gcode", "command": "G1 E1 F600" },
+    { "kind": "wait_idle", "timeout_s": 5.0 }
+  ],
+  "expect": {
+    "final_position": { "X": 10.0, "Y": 20.0, "Z": 0.0, "E": 1.0 },
+    "position_tolerance": 0.05,
+    "sample_position_reaches": { "X": 29.95, "Z": 0.95 },
+    "min_samples": 1,
+    "event_counts": { "pause": 4, "motor": 4 },
+    "events": [
+      { "kind": "motor", "label": "enable", "target": "X_MOTOR", "count": 1 },
+      { "kind": "motor", "label": "enable", "target": "Y_MOTOR", "count": 1 },
+      { "kind": "motor", "label": "enable", "target": "Z_MOTOR", "count": 1 },
+      { "kind": "motor", "label": "enable", "target": "E_MOTOR", "count": 1 }
+    ],
+    "event_order": [
+      { "kind": "pause", "label": "pause_requested" },
+      { "kind": "pause", "label": "paused" },
+      { "kind": "pause", "label": "resume_requested" },
+      { "kind": "pause", "label": "resumed" },
+      { "kind": "motor", "label": "enable", "target": "E_MOTOR" }
+    ]
+  }
+}

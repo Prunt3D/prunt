@@ -129,7 +129,8 @@ private
       --  Relative Z movement from the pause position.
 
       E_Offset : Length range -1.0E100 * mm .. 1.0E100 * mm := 0.0 * mm;
-      --  Relative E movement from the pause position.
+      --  Relative E movement from the pause position. The return to the pause position moves E back by the same
+      --  amount. If the extrusion-only limit is enabled, the size of this offset must not exceed its maximum length.
 
       Feedrate : Velocity range 1.0E-100 * mm / s .. 1.0E100 * mm / s := 10.0 * mm / s;
       --  Feedrate used for the pause park move.
@@ -154,7 +155,8 @@ private
       --  Z movement to perform while paused.
 
       E_Offset : Length range -1.0E100 * mm .. 1.0E100 * mm := 0.0 * mm;
-      --  Relative E movement from the pause position.
+      --  Relative E movement from the pause position. The return to the pause position moves E back by the same
+      --  amount. If the extrusion-only limit is enabled, the size of this offset must not exceed its maximum length.
 
       Feedrate : Velocity range 1.0E-100 * mm / s .. 1.0E100 * mm / s := 10.0 * mm / s;
       --  Feedrate used for the pause park move.
@@ -165,8 +167,9 @@ private
    with Annotate => (Prunt_Config, User_Config);
 
    type User_Config_Pause_Park (Kind : User_Config_Pause_Park_Kind := No_Park_Move) is record
-      --  Configure the optional movement performed when the printer is paused. Axes that are not homed stay where they
-      --  are.
+      --  Configure the optional movement performed when the printer is paused. X, Y and Z only move if all three are
+      --  homed and their motors are on. E only moves if its motor is on and no heater with cold extrusion prevention
+      --  is below its minimum temperature. An axis that does not move stays where it is.
 
       case Kind is
          when No_Park_Move =>
@@ -228,7 +231,9 @@ private
 
    type User_Config_Excessive_Extrusion_Prevention is record
       Extrusion_Only : User_Config_Extrusion_Only_Limit := (others => <>);
-      --  Optional limit for extrusion without XY travel, including firmware recovery and pause/return moves.
+      --  Optional limit for extrusion without XY travel, including firmware recovery. The pause park E offset is
+      --  checked against it when the configuration is loaded, since the park or the return from it extrudes the size
+      --  of the offset.
 
       Extrusion_To_XY_Ratio : User_Config_Extrusion_Ratio_Limit := (others => <>);
       --  Optional limit for extrusion during XY travel.
@@ -565,17 +570,23 @@ private
       Params             : Motion_Planner.Kinematic_Parameters) return Position;
    --  Return Target clipped to Params bounds, or raise if Behavior requires an error.
 
-   type Homed_Axis_Flags is array (Axis_Name) of Boolean;
+   type Axis_Flags is array (Axis_Name) of Boolean;
+
+   function Park_Movable_Axes
+     (Planner : Prunt.Module_Types.Planner_Interface'Class; Context : Pause_Context'Class) return Axis_Flags;
+   --  Return the axes a pause park may move. X, Y and Z move as one group and E as another. A group moves only if
+   --  every axis in it is homed and every motor moving it is on, as pause plans do not turn motors on. E also needs
+   --  the extruder to be hot enough under cold extrusion prevention.
 
    function Park_Position
      (Config         : User_Config_Pause_Park;
       Pause_Position : Position;
       Params         : Motion_Planner.Kinematic_Parameters;
-      Homed          : Homed_Axis_Flags) return Position
+      Movable        : Axis_Flags) return Position
    with Pre => Config.Kind in Relative_Park_Move | Absolute_Park_Move;
    --  Resolve Config into the actual pause park target, including bounds handling and the Z lowering guard. An axis
-   --  that is not Homed must be homed before moving, so it keeps its Pause_Position coordinate, which may be outside
-   --  the workspace, and only the homed axes are checked.
+   --  that is not Movable keeps its Pause_Position coordinate, which may be outside the workspace if it is unhomed,
+   --  and only the movable axes are checked.
 
    function Park_Feedrate (Config : User_Config_Pause_Park) return Velocity
    with Pre => Config.Kind in Relative_Park_Move | Absolute_Park_Move;
@@ -584,6 +595,12 @@ private
    function Park_Return_Feedrate (Config : User_Config_Pause_Park) return Velocity
    with Pre => Config.Kind in Relative_Park_Move | Absolute_Park_Move;
    --  Return the feedrate to use while moving back from the park position to the pause position.
+
+   function Park_E_Offset_Is_Within_Extrusion_Only_Limit (Config : User_Config) return Boolean;
+   --  Return whether the E movement of the pause park move of Config, and of the return from it, is within its
+   --  extrusion-only limit. The park moves E by the E offset and the return moves it back, so a positive offset
+   --  extrudes when parking and a negative one when returning. These moves are only checked here, when the config is
+   --  loaded: an error while pausing or resuming stops the machine.
 
    function Position_Report (Prefix : String; Pos : Position; State : Motion_State) return Virtual_String;
    --  Format a saved-position report in the current units, with E in logical units (cubic units in volumetric mode).

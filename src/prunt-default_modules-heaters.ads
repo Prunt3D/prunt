@@ -176,7 +176,8 @@ private
 
          when Enabled =>
             Minimum_Temperature : Temperature range 0.0 * celsius .. 1.0E100 * celsius := 170.0 * celsius;
-            --  Extruder motion raises an error below this measured temperature.
+            --  Extruder motion raises an error below this measured temperature, except that a pause park leaves the
+            --  extruder where it is instead.
       end case;
    end record
    with Annotate => (Prunt_Config, User_Config);

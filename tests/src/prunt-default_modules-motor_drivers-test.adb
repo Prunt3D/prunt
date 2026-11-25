@@ -324,24 +324,21 @@ package body Prunt.Default_Modules.Motor_Drivers.Test is
          "M17 E after M84 E must leave the extruder motor enabled");
    end Test_Enable_Follows_Queued_Disable;
 
-   function Prepare_Trace
-     (Instance : My_Modules.Module_Instance_Shared_Pointers.Ref; Pause_Motion : Boolean := False) return Virtual_String;
+   function Prepare_Trace (Instance : My_Modules.Module_Instance_Shared_Pointers.Ref) return Virtual_String;
    --  Prepare a move of every motor and return what it traced before the executor reaches any queued event.
 
-   function Prepare_Trace
-     (Instance : My_Modules.Module_Instance_Shared_Pointers.Ref; Pause_Motion : Boolean := False) return Virtual_String
-   is
+   function Prepare_Trace (Instance : My_Modules.Module_Instance_Shared_Pointers.Ref) return Virtual_String is
       Planner : constant Mock_Planner := (null record);
    begin
       Trace := "";
       Prepare_For_Motion
-        (Module_Instance (Instance.Get.Element.all),
-         Instance,
-         Planner,
-         Moving_Motors => [others => True],
-         Pause_Motion  => Pause_Motion);
+        (Module_Instance (Instance.Get.Element.all), Instance, Planner, Moving_Motors => [others => True]);
       return Trace;
    end Prepare_Trace;
+
+   function All_Motors_Enabled (Instance : My_Modules.Module_Instance_Shared_Pointers.Ref) return Boolean
+   is (Motors_Are_Enabled (Module_Instance (Instance.Get.Element.all), [others => True]));
+   --  Return what Instance reports, as pause plans see it, for whether every motor is on.
 
    procedure Cancel (Instance : My_Modules.Module_Instance_Shared_Pointers.Ref);
    --  Discard the queued events and run the cancellation handler, as a cancellation barrier does.
@@ -402,34 +399,29 @@ package body Prunt.Default_Modules.Motor_Drivers.Test is
       T.Assert (Process_Pending_Trace = "enable;", "only the live instance queued an enable");
    end Test_Estimation_State_Round_Trip;
 
-   procedure Test_Pause_Motion_Uses_Current_State (T : in out Trendy_Test.Operation'Class);
+   procedure Test_Motors_Are_Enabled_Uses_Current_State (T : in out Trendy_Test.Operation'Class);
 
-   procedure Test_Pause_Motion_Uses_Current_State (T : in out Trendy_Test.Operation'Class) is
+   procedure Test_Motors_Are_Enabled_Uses_Current_State (T : in out Trendy_Test.Operation'Class) is
       Extruder : constant My_Modules.Module_Instance_Shared_Pointers.Ref := Create_Instance (E_Axis);
    begin
       T.Register (Parallelize => False);
 
+      --  Pause plans run before queued primary work, so they see only power changes that have been applied.
+      T.Assert (not All_Motors_Enabled (Extruder), "motors must count as off at startup");
       T.Assert (Prepare_Trace (Extruder) = "flush;", "the first move must queue its motors to be turned on");
+      T.Assert (not All_Motors_Enabled (Extruder), "an enable that has not run yet must not count as on");
       T.Assert (Process_Pending_Trace = "enable;", "the queued enable must turn the extruder on");
+      T.Assert (All_Motors_Enabled (Extruder), "an applied enable must count as on");
 
-      --  Pause motion runs before queued primary work, so a release that has not run yet still leaves the motor on.
       T.Assert (Dispatch_Trace (Extruder, "M84 E") = "flush;", "M84 E must queue the extruder release");
-      T.Assert
-        (Prepare_Trace (Extruder, Pause_Motion => True) = "",
-         "pause motion must not turn on a motor whose queued release has not run yet");
+      T.Assert (All_Motors_Enabled (Extruder), "a release that has not run yet must leave the motor counted as on");
       T.Assert (Process_Pending_Trace = "idle;disable;", "the queued release must turn the extruder off");
+      T.Assert (not All_Motors_Enabled (Extruder), "an applied release must count as off");
 
       T.Assert
-        (Prepare_Trace (Extruder, Pause_Motion => True) = "flush;",
-         "pause motion must turn on a motor that is currently off");
-      T.Assert
-        (Prepare_Trace (Extruder, Pause_Motion => True) = "",
-         "pause motion must not queue a second enable while one is pending");
-      T.Assert (Process_Pending_Trace = "enable;", "the pause enable must turn the extruder on");
-      T.Assert
-        (Prepare_Trace (Extruder, Pause_Motion => True) = "",
-         "pause motion must not turn on a motor that is already on");
-   end Test_Pause_Motion_Uses_Current_State;
+        (All_Motors_Enabled (Create_Unconfigured_Instance (Enabled => False)),
+         "a motor that is not configured is never turned on, so it must not count as off");
+   end Test_Motors_Are_Enabled_Uses_Current_State;
 
    procedure Test_Cancel_Restores_Current_State (T : in out Trendy_Test.Operation'Class);
 
@@ -448,15 +440,6 @@ package body Prunt.Default_Modules.Motor_Drivers.Test is
       T.Assert (Dispatch_Trace (Extruder, "M84 E") = "flush;", "M84 E must queue the extruder release");
       Cancel (Extruder);
       T.Assert (Prepare_Trace (Extruder) = "", "a cancelled M84 E must leave the motor counted as on");
-
-      --  A pending pause enable is discarded with the rest of the queue.
-      T.Assert (Dispatch_Trace (Extruder, "M84 E") = "flush;", "M84 E must queue the extruder release");
-      T.Assert (Process_Pending_Trace = "idle;disable;", "the queued release must turn the extruder off");
-      T.Assert (Prepare_Trace (Extruder, Pause_Motion => True) = "flush;", "pause motion must queue an enable");
-      Cancel (Extruder);
-      T.Assert
-        (Prepare_Trace (Extruder, Pause_Motion => True) = "flush;",
-         "a cancelled pause enable must not count as turning the motor on");
    end Test_Cancel_Restores_Current_State;
 
    procedure Test_Failed_Flush_Releases_Claim (T : in out Trendy_Test.Operation'Class);
@@ -466,26 +449,20 @@ package body Prunt.Default_Modules.Motor_Drivers.Test is
    begin
       T.Register (Parallelize => False);
 
-      for Pause_Motion in Boolean loop
-         Fail_Flush := True;
+      Fail_Flush := True;
+      begin
+         declare
+            Unused : constant Virtual_String := Prepare_Trace (Extruder);
          begin
-            declare
-               Unused : constant Virtual_String := Prepare_Trace (Extruder, Pause_Motion);
-            begin
-               T.Fail ("a failed flush must propagate");
-            end;
-         exception
-            when Program_Error =>
-               null;
+            T.Fail ("a failed flush must propagate");
          end;
-         Fail_Flush := False;
+      exception
+         when Program_Error =>
+            null;
+      end;
+      Fail_Flush := False;
 
-         T.Assert
-           (Prepare_Trace (Extruder, Pause_Motion) = "flush;",
-            "an enable that could not be queued must not count as queued");
-         Pending.Clear;
-         Cancel (Extruder);
-      end loop;
+      T.Assert (Prepare_Trace (Extruder) = "flush;", "an enable that could not be queued must not count as queued");
    end Test_Failed_Flush_Releases_Claim;
 
    procedure Test_Cancelled_Wait_Leaves_Motors_On (T : in out Trendy_Test.Operation'Class);
@@ -548,13 +525,12 @@ package body Prunt.Default_Modules.Motor_Drivers.Test is
       Cancel (Extruder);
       T.Assert (Prepare_Trace (Extruder) = "", "a release skipped by cancellation must leave the motor counted as on");
 
-      --  Pause plans run during cancellation and must still turn on the motors they move.
+      --  The step generator goes on executing queued moves until it reaches its pause point, so an enable queued in
+      --  front of one must still apply during cancellation.
       T.Assert (Dispatch_Trace (Extruder, "M84 E") = "flush;", "M84 E must queue the extruder release");
       T.Assert (Process_Pending_Trace = "idle;disable;", "the queued release must turn the extruder off");
+      T.Assert (Prepare_Trace (Extruder) = "flush;", "a move must queue an enable for a motor that is off");
       Cancelling := True;
-      T.Assert
-        (Prepare_Trace (Extruder, Pause_Motion => True) = "flush;",
-         "pause motion during cancellation must queue an enable for a motor that is off");
       T.Assert
         (Process_Pending_Trace = "enable;", "an enable reached during cancellation must still turn the motor on");
       Cancelling := False;
@@ -583,7 +559,7 @@ package body Prunt.Default_Modules.Motor_Drivers.Test is
          Test_Enable_Follows_Queued_Disable'Unrestricted_Access,
          Test_Motion_Turns_Motors_On'Unrestricted_Access,
          Test_Estimation_State_Round_Trip'Unrestricted_Access,
-         Test_Pause_Motion_Uses_Current_State'Unrestricted_Access,
+         Test_Motors_Are_Enabled_Uses_Current_State'Unrestricted_Access,
          Test_Cancel_Restores_Current_State'Unrestricted_Access,
          Test_Failed_Flush_Releases_Claim'Unrestricted_Access,
          Test_Cancelled_Wait_Leaves_Motors_On'Unrestricted_Access,
