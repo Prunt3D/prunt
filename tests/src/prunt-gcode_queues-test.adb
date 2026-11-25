@@ -196,6 +196,75 @@ package body Prunt.Gcode_Queues.Test is
       T.Assert (Q.Get_Current_Command = "", "Current command should be cleared");
    end Test_Command_Queue_Success;
 
+   procedure Test_Empty_Command (T : in out Trendy_Test.Operation'Class) is
+      use type Machine_Control.Submission_Result;
+   begin
+      T.Register;
+
+      Succeeded   : Boolean;
+      Line        : Virtual_String;
+      Source      : Queue_Item_Source;
+      End_Of_Item : Boolean;
+      Stopped     : Boolean;
+      Filename    : constant String := Prunt.Next_Test_Filename;
+      File        : Mockable.Text_IO.File_Type;
+      Feedrate    : constant Machine_Control.Request := (Kind => Machine_Control.Feedrate_Scale_Request, Scale => 1.5);
+      Result      : Machine_Control.Submission_Result;
+      Q           : Queue;
+
+      Mockable.Text_IO.Create (File, Mockable.Text_IO.Out_File, Filename);
+      File.Put_Line ("G1");
+      File.Close;
+
+      Q.Try_Set_Command ("", 5, Succeeded);
+      T.Assert (Succeeded, "Failed to queue an empty command");
+
+      --  The empty command occupies the queue as any other command does.
+      Q.Try_Set_Command ("G28", 6, Succeeded);
+      T.Assert (not Succeeded, "A queued empty command should block another command");
+      Q.Try_Set_Control (Feedrate, 7, Result);
+      T.Assert (Result = Machine_Control.Control_Busy, "A queued empty command should block control requests");
+      Q.Try_Set_Estimate (+Filename, Succeeded);
+      T.Assert (not Succeeded, "A queued empty command should block estimates");
+      Q.Try_Claim ("Calibrating", Succeeded);
+      T.Assert (not Succeeded, "A queue with an empty command waiting cannot be claimed");
+
+      select
+         Q.Get_Next_Line (Line, Source, End_Of_Item, Stopped);
+      else
+         T.Fail ("A queued empty command should open the barrier");
+      end select;
+      T.Assert (Line = "", "An empty command should be returned as an empty line");
+      T.Assert (Source.Kind = Command_Item, "Wrong item kind");
+      T.Assert (Source.Command_ID = 5, "Wrong command ID");
+      T.Assert (End_Of_Item, "Command should end the item");
+      T.Assert (not Stopped, "Command should not stop the queue");
+
+      select
+         Q.Get_Next_Line (Line, Source, End_Of_Item, Stopped);
+         T.Fail ("A dequeued empty command should not be returned again");
+      else
+         null;
+      end select;
+
+      Q.Try_Set_Command ("G28", 8, Succeeded);
+      T.Assert (Succeeded, "A dequeued empty command should not block the next command");
+      Q.Cancel_Command;
+
+      Q.Try_Set_Command ("", 9, Succeeded);
+      T.Assert (Succeeded, "Failed to queue an empty command after cancelling");
+      Q.Cancel_Command;
+      select
+         Q.Get_Next_Line (Line, Source, End_Of_Item, Stopped);
+         T.Fail ("Cancel_Command should drop a queued empty command");
+      else
+         null;
+      end select;
+      Q.Try_Set_Command ("G28", 10, Succeeded);
+      T.Assert (Succeeded, "A cancelled empty command should not block the next command");
+      Q.Cancel_Command;
+   end Test_Empty_Command;
+
    procedure Test_Claim (T : in out Trendy_Test.Operation'Class) is
       use type Machine_Control.Submission_Result;
    begin
@@ -1090,6 +1159,7 @@ package body Prunt.Gcode_Queues.Test is
          Test_Command_Queue_Success'Unrestricted_Access,
          Test_Conflicts'Unrestricted_Access,
          Test_Control_Item'Unrestricted_Access,
+         Test_Empty_Command'Unrestricted_Access,
          Test_Empty_File_Ends'Unrestricted_Access,
          Test_Exception_In_Try_Set_File'Unrestricted_Access,
          Test_Execution_Order'Unrestricted_Access,

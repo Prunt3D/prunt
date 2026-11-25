@@ -109,6 +109,14 @@ generic
 
    with procedure Handle_Resume (Pause_Position : Position; Last_Command_Index : Command_Index);
 
+   with function Cancellation_Is_Active return Boolean;
+   --  True while the controller cancels, which cuts block-end waits short, such as a heater wait, before it pauses and
+   --  resets the step generator, or before it halts it on shutdown. Until that stop arrives, the step generator starts
+   --  no primary block and does not resume a pause cycle, so nothing that such a wait held back runs early, such as
+   --  extrusion with a cold nozzle. A cancellation still runs the pause plan, and Resume is ignored during one. This
+   --  is only called while stopped, at block boundaries and in the pause cycle, and by Resume on its caller's task,
+   --  so it may block briefly.
+
    with procedure Wait_Until_Idle (Last_Command_Index : Command_Index);
    --  Block until the hardware has executed through Last_Command_Index.
 
@@ -146,7 +154,8 @@ package Prunt.Step_Generator is
 
    procedure Soft_Halt;
    --  Slew to a safe stop, wait for the hardware to execute the stop, and reset the step generator. This blocks until
-   --  the halt is complete. Raise Hardware_Communication_Error if physical idle could not be confirmed.
+   --  the halt is complete. Raise Hardware_Communication_Error if physical idle could not be confirmed. A pause or
+   --  resume plan stops the same way, and the rest of it is abandoned, so reset the pause planner afterwards.
 
    procedure Soft_Halt (Idle_Confirmed : out Boolean; Last_Command_Index : out Command_Index);
    --  Stop the worker even after a hardware failure. Idle_Confirmed reports whether physical idle was acknowledged,
@@ -160,15 +169,19 @@ package Prunt.Step_Generator is
    --  Request the step generator to pause execution. This call is non-blocking. Use Is_Paused to check if the pause
    --  has taken effect.
    procedure Resume;
-   --  Request the step generator to resume execution from a paused state. Ignored while a soft halt is active.
+   --  Request the step generator to resume execution from a paused state. Ignored while a soft halt is active or
+   --  Cancellation_Is_Active is True: a cancellation pauses before it stops the step generator, and a resume would
+   --  undo that pause, so a moving block would run on. A paused step generator also does not leave its pause while
+   --  Cancellation_Is_Active is True, for a resume requested just before the cancellation began.
    function Is_Paused return Boolean;
    --  Returns True from the moment the step generator has queued the stop at its pause point until it returns to the
    --  primary plan, which includes running the pause and resume plans. It does not mean the machine has stopped: the
    --  hardware may still be executing queued commands, and the pause plan may still be moving it.
    function Is_Pause_Requested return Boolean;
-   --  Returns True from the moment Pause is called until Resume is, or until the step generator is next reset, and
-   --  during a soft halt. Unlike Is_Paused, it is True as soon as Pause returns, before the step generator reaches its
-   --  pause point, which an idle one only does once it next looks for a block or before it runs the next one.
+   --  Returns True from the moment Pause is called until Resume is without being ignored, or until the step generator
+   --  is next reset, and during a soft halt. Unlike Is_Paused, it is True as soon as Pause returns, before the step
+   --  generator reaches its pause point, which an idle one only does once it next looks for a block or before it runs
+   --  the next one.
 
    function Get_Last_Executed_Primary_Corner_ID return Planner_Corner_ID;
    --  Returns the last primary planner corner whose final stepgen command has been queued.

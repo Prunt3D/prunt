@@ -63,6 +63,7 @@ with Prunt.Smart_Plugs.Test;
 with Prunt.Command_Line_Arguments.Test;
 with Prunt.Dummy_Allocator.Test;
 with Prunt.Exception_Occurrence_Holders.Test;
+with Prunt.Executed_Position_Rings_Test;
 with Prunt.Gcode_Arguments.Test;
 with Prunt.Gcode_Queues.Test;
 with Prunt.Idle_Scheduling.Test;
@@ -644,6 +645,7 @@ begin
    Trendy_Test.Register (Prunt.Motion_Planner.Planner_Primitive_Jet_Test.All_Tests);
    Trendy_Test.Register (Prunt.Motion_Planner.Test.All_Tests);
    Trendy_Test.Register (Prunt.Motion_Planner.Block_Ring_Test.All_Tests);
+   Trendy_Test.Register (Prunt.Executed_Position_Rings_Test.All_Tests);
    Trendy_Test.Register (Prunt.Step_Generator_Restart_Test.All_Tests);
    Trendy_Test.Register (Prunt.Step_Generator_Shaping_Test.All_Tests);
    Trendy_Test.Register (Prunt.Step_Generator_Timing_Test.All_Tests);

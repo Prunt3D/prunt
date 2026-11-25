@@ -164,7 +164,7 @@ package body Prunt.Gcode_Queues is
            and then not Item_In_Flight
            and then not Is_Open (Current_File)
            and then not File_Starting
-           and then Current_Command = ""
+           and then not Command_Pending
            and then not Control_Pending
            and then not Is_Open (Pending_Estimate);
          if Succeeded then
@@ -221,7 +221,7 @@ package body Prunt.Gcode_Queues is
          if Claimed
            or else Is_Open (Current_File)
            or else File_Starting
-           or else Current_Command /= ""
+           or else Command_Pending
            or else Control_Pending
            or else Is_Open (Pending_Estimate)
          then
@@ -295,11 +295,12 @@ package body Prunt.Gcode_Queues is
 
       procedure Try_Set_Command (Command : Virtual_String; Command_ID : Gcode_Command_ID; Succeeded : out Boolean) is
       begin
-         if Claimed or else Is_Open (Current_File) or else Current_Command /= "" then
+         if Claimed or else Is_Open (Current_File) or else Command_Pending then
             Succeeded := False;
          else
             Current_Command := Command;
             Current_Command_ID := Command_ID;
+            Command_Pending := True;
             Succeeded := True;
          end if;
       end Try_Set_Command;
@@ -308,6 +309,7 @@ package body Prunt.Gcode_Queues is
       begin
          Current_Command := "";
          Current_Command_ID := 0;
+         Command_Pending := False;
       end Cancel_Command;
 
       procedure Try_Set_Control
@@ -317,7 +319,7 @@ package body Prunt.Gcode_Queues is
       begin
          if Claimed then
             Result := Machine_Control.Queue_Claimed;
-         elsif Control_Pending or else Current_Command /= "" then
+         elsif Control_Pending or else Command_Pending then
             Result := Machine_Control.Control_Busy;
          elsif Is_Open (Current_File) or else File_Starting then
             Result := Machine_Control.Gcode_Busy;
@@ -364,7 +366,7 @@ package body Prunt.Gcode_Queues is
         (Line : out Virtual_String; Source : out Queue_Item_Source; End_Of_Item : out Boolean; Stopped : out Boolean)
         when Stop_Requested
           or else Is_Open (Current_File)
-          or else Current_Command /= ""
+          or else Command_Pending
           or else Control_Pending
           or else (Is_Open (Pending_Estimate) and then not Estimate_Announced)
       is
@@ -453,6 +455,7 @@ package body Prunt.Gcode_Queues is
             Stopped := False;
             Current_Command := "";
             Current_Command_ID := 0;
+            Command_Pending := False;
          end if;
 
          Item_In_Flight := not Stopped;

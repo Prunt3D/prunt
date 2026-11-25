@@ -59,6 +59,7 @@ private with Prunt.Default_Modules.StallGuard_Calibration;
 private with Prunt.Default_Modules.TMC2240_Drivers;
 private with Prunt.Default_Modules.Tachometers;
 private with Prunt.Default_Modules.Thermistors;
+private with Prunt.Executed_Position_Rings;
 private with Prunt.Gcode_Queues;
 private with Prunt.Indefinite_Ordered_Maps_With_Insertion_Order;
 private with Prunt.Kinematic_Transforms;
@@ -175,7 +176,7 @@ generic
    Executed_Command_Position_Ring_Capacity : Positive;
    --  Capacity of the ring buffer used to transfer queued execution positions from the step generator path to
    --  execution reporting. This sets an upper bound on how many commands may be queued before new commands stop being
-   --  emitted. Each block end also records a position, where the next block starts.
+   --  emitted. A block end's position, where the next block starts, shares its last command's slot.
 
    Web_Server_Port : GNAT.Sockets.Port_Type := Command_Line_Arguments.Web_Server_Port;
    --  Port used by this controller's web server. Defaults to the value from Prunt.Command_Line_Arguments.
@@ -221,9 +222,7 @@ package Prunt.Controller is
 
    procedure Report_Last_Command_Executed (Index : Command_Index);
    --  Report the last command that has been fully executed. There are no restrictions on how often this procedure
-   --  needs to be called, but it must be called as commands execute, not only from Wait_Until_Idle: once
-   --  Executed_Command_Position_Ring_Capacity positions wait for their commands to be reported, Prunt queues nothing
-   --  more, and calls no Wait_Until_Idle, until a report makes room.
+   --  needs to be called.
 
    procedure Report_External_Error (Message : String; Is_Fatal : Boolean := True);
    --  Report an error to Prunt and soft-halt the printer. Recoverable errors allow an in-process reload; fatal errors
@@ -524,101 +523,8 @@ private
       Pos   : Position;
    end record;
 
-   package Last_Command_Executed is
-      --  We use a package here rather than a protected object as this needs to be lock free to be used in the realtime
-      --  path. In practice, a lock here would probably be fine, but it is still better to avoid it if we can.
-
-      procedure Reset (Pos : Position; Reset_Command_Index : Boolean; Corner : Planner_Corner_ID);
-      --  Start again from Pos with nothing queued. Set Reset_Command_Index when the hardware's command indices start
-      --  over. Leave it False when cancelling queued work, so that a position recorded against the last queued command
-      --  still counts as executed. Corner is the last primary planner corner sent to the hardware.
-
-      procedure Record_Queued_Position (Index : Command_Index; Pos : Position; Corner : Planner_Corner_ID);
-      --  Record that the machine is at Pos once command Index has executed, and that the primary planner's corners up
-      --  to Corner were sent to the hardware before it. Indices and corners must not decrease. Several positions may
-      --  share an index and the last one wins, so a block end can record where the next block starts, which differs
-      --  from its last command's position after a position reset or a homing move.
-
-      procedure Report (Index : Command_Index);
-
-      function Get return Command_Index;
-
-      function Is_Idle return Boolean;
-      --  Return True when execution has caught up to every queued command.
-
-      function Get_Current_Corner return Planner_Corner_ID;
-      --  Return the last primary planner corner whose motion the hardware has reported executed. Unlike the step
-      --  generator's corner, which counts a corner once it has been sent, this trails the motion by at most a command.
-
-      function Get_Current_Position return Position;
-      --  Return the position recorded for the last executed command. Note that this function may return parts from
-      --  different position reports while commands are executing. This is really only intended for retrieval of a
-      --  value for status reporting purposes, and for cancellation once execution has stopped.
-
-   private
-      type Atomic_Command_Index is new Command_Index with Atomic, Volatile;
-      type Atomic_Corner_ID is new Planner_Corner_ID with Atomic, Volatile;
-      type Atomic_Length is new Length with Atomic, Volatile;
-
-      type Pending_Position_Ring_Index is new Positive range 1 .. Executed_Command_Position_Ring_Capacity
-      with Atomic, Volatile;
-
-      type Atomic_Position_Array is array (Axis_Name) of Atomic_Length;
-
-      type Pending_Position_Slot is record
-         Index : Atomic_Command_Index := 0;
-         --  Command index associated with this queued position.
-
-         Pos : Atomic_Position_Array := [others => Atomic_Length (0.0 * mm)];
-         --  Queued cartesian position for this command.
-
-         Corner : Atomic_Corner_ID := 0;
-         --  Last primary planner corner sent before this command.
-      end record;
-
-      type Pending_Position_Slots is array (Pending_Position_Ring_Index) of Pending_Position_Slot;
-
-      function Next_Slot (Slot : Pending_Position_Ring_Index) return Pending_Position_Ring_Index;
-
-      function Previous_Slot (Slot : Pending_Position_Ring_Index) return Pending_Position_Ring_Index;
-
-      function Advance_Slot (Slot : Pending_Position_Ring_Index; Count : Natural) return Pending_Position_Ring_Index;
-
-      function Slot_Distance (From_Slot, To_Slot : Pending_Position_Ring_Index) return Natural;
-
-      procedure Write_Position (Target : out Atomic_Position_Array; Pos : Position);
-
-      function Read_Position (Source : Atomic_Position_Array) return Position;
-
-      Pending_Position_Write_Slot : Pending_Position_Ring_Index := Pending_Position_Ring_Index'First;
-      --  Next ring slot the producer will try to publish into. One slot is always left empty, so the ring is full when
-      --  advancing this slot would collide with Pending_Position_Read_Slot.
-
-      Pending_Position_Read_Slot : Pending_Position_Ring_Index := Pending_Position_Ring_Index'First;
-      --  Next ring slot the consumer will examine when advancing executed position state. The ring is empty when this
-      --  matches Pending_Position_Write_Slot.
-
-      type Read_Slot_Move_Count is mod 2**32
-      with Atomic, Volatile;
-
-      Read_Slot_Moves : Read_Slot_Move_Count := 0;
-      --  Counts the moves of Pending_Position_Read_Slot, each counted after any committed state it carries is written
-      --  and before the move. A reader that finds the same count before and after reading the ring has read no entry
-      --  that was overwritten meanwhile, which comparing the slot itself does not show once it has gone all the way
-      --  round the ring.
-
-      Pending_Positions : Pending_Position_Slots := [others => <>];
-      --  Fixed-capacity SPSC ring carrying queued positions from step generation to execution reporting.
-
-      Last_Command_Executed_Index : Atomic_Command_Index := 0;
-      --  Highest command index reported as fully executed.
-
-      Current_Position_Data : Atomic_Position_Array := [others => Atomic_Length (0.0 * mm)];
-      --  Last committed executed cartesian position.
-
-      Current_Corner_Data : Atomic_Corner_ID := 0;
-      --  Last committed executed primary planner corner.
-   end Last_Command_Executed;
+   package Last_Command_Executed is new Executed_Position_Rings (Capacity => Executed_Command_Position_Ring_Capacity);
+   --  Where the machine is once each queued command has executed, as the hardware reports execution.
 
    use type Module_Maps.Map;
 
@@ -986,6 +892,9 @@ private
    function Is_Pause_Plan_Done (Resetting_Data : Extra_Block_Resetting_Data_Holders.Holder) return Boolean;
    --  Return True when Resetting_Data marks the terminal block of a generated pause or resume plan.
 
+   function Gcode_Cancellation_Is_Active return Boolean;
+   --  Return True while a G-code cancellation barrier is active.
+
    procedure Setup_Loop_Move (Resetting_Data : Extra_Block_Resetting_Data_Holders.Holder; Repeated_Step : Length);
    --  Configure the hardware from the loop-move block data, allowing the repetitions of a command that moves
    --  Repeated_Step that cover the requested maximum travel. Raises Constraint_Error when they do not fit in a
@@ -1022,6 +931,7 @@ private
         Is_Pause_Plan_Done           => Is_Pause_Plan_Done,
         Handle_Pause                 => Handle_Pause,
         Handle_Resume                => Handle_Resume,
+        Cancellation_Is_Active       => Gcode_Cancellation_Is_Active,
         Wait_Until_Idle              => Wait_Until_Idle,
         Interpolation_Time           => Interpolation_Time,
         Runner_CPU                   => Step_Generator_CPU);
@@ -1068,8 +978,8 @@ private
         Submit_Machine_Control      => Submit_Machine_Control,
         Submit_Print_Time_Estimate  => Submit_Print_Time_Estimate,
         Forget_Replaced_File        => Forget_Replaced_File,
-        Pause_Stepgen               => My_Step_Generator.Pause,
-        Resume_Stepgen              => My_Step_Generator.Resume,
+        Pause_Stepgen               => Pause_Stepgen,
+        Resume_Stepgen              => Resume_Stepgen,
         Cancel_Gcode                => Cancel_Gcode,
         Emergency_Stop              => Emergency_Stop,
         Reload_Server               => Reload_Server,
@@ -1280,6 +1190,18 @@ private
       procedure Finish_Cancellation;
       --  End the active cancellation barrier and allow queued submissions and line processing to start again.
 
+      procedure Hand_Over_Cancellation;
+      --  End the caller's part in the active cancellation barrier but leave the barrier active for the shutdown that
+      --  is ending the run, which takes it over with Take_Over_Cancellation. Only call this once that shutdown is
+      --  certain: nothing else ends the barrier until the controller's next run starts. Ending it instead would let
+      --  work that it holds back go on until the shutdown starts its own, such as a resume plan whose reheat wait it
+      --  cut short, or the next queued line.
+
+      entry Take_Over_Cancellation;
+      --  Begin the shutdown's cancellation barrier. This entry is open when no cancellation is active, or when the
+      --  active one has been handed over with Hand_Over_Cancellation, which it then continues without the barrier
+      --  ending in between.
+
       entry Start_Submission;
       --  Register a G-code command or file submission. This entry is only open when no cancellation is active.
       --  Successful calls must be paired with Finish_Submission.
@@ -1305,12 +1227,14 @@ private
       --  Wait until the active cancellation barrier has finished.
 
       function Is_Cancellation_Active return Boolean;
-      --  Return True while a cancellation barrier is active.
+      --  Return True while a cancellation barrier is active, including one handed over and not yet taken over.
 
    private
-      Processing_Line     : Boolean := False;
-      Active_Submissions  : Natural := 0;
-      Cancellation_Active : Boolean := False;
+      Processing_Line          : Boolean := False;
+      Active_Submissions       : Natural := 0;
+      Cancellation_Active      : Boolean := False;
+      Cancellation_Handed_Over : Boolean := False;
+      --  The active cancellation has been handed over and waits for Take_Over_Cancellation.
    end Gcode_Cancellation_Barrier;
 
    type Homed_Axis_Array is array (Axis_Name) of Boolean;

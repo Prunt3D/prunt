@@ -28,6 +28,9 @@ package body Prunt.Step_Generator_Timing_Test is
 
    pragma Extensions_Allowed (On);
 
+   function Not_Cancelling return Boolean
+   is (False);
+
    function Block_Allows_Blended_Entry (Data : Boolean) return Boolean is
       pragma Unreferenced (Data);
    begin
@@ -255,6 +258,7 @@ package body Prunt.Step_Generator_Timing_Test is
               Is_Pause_Plan_Done           => Is_Pause_Plan_Done,
               Handle_Pause                 => Handle_Pause,
               Handle_Resume                => Handle_Resume,
+              Cancellation_Is_Active       => Not_Cancelling,
               Wait_Until_Idle              => Wait_Until_Idle,
               Interpolation_Time           => Tick,
               Runner_CPU                   => System.Multiprocessors.Not_A_Specific_CPU);
@@ -557,6 +561,7 @@ package body Prunt.Step_Generator_Timing_Test is
               Is_Pause_Plan_Done           => Is_Pause_Plan_Done,
               Handle_Pause                 => Handle_Pause,
               Handle_Resume                => Handle_Resume,
+              Cancellation_Is_Active       => Not_Cancelling,
               Wait_Until_Idle              => Wait_Until_Idle,
               Interpolation_Time           => Tick,
               Runner_CPU                   => System.Multiprocessors.Not_A_Specific_CPU);
@@ -800,6 +805,7 @@ package body Prunt.Step_Generator_Timing_Test is
               Is_Pause_Plan_Done           => Is_Pause_Plan_Done,
               Handle_Pause                 => Handle_Pause,
               Handle_Resume                => Handle_Resume,
+              Cancellation_Is_Active       => Not_Cancelling,
               Wait_Until_Idle              => Wait_Until_Idle,
               Interpolation_Time           => Tick,
               Runner_CPU                   => System.Multiprocessors.Not_A_Specific_CPU);
@@ -1118,6 +1124,7 @@ package body Prunt.Step_Generator_Timing_Test is
               Is_Pause_Plan_Done           => Is_Pause_Plan_Done,
               Handle_Pause                 => Handle_Pause,
               Handle_Resume                => Handle_Resume,
+              Cancellation_Is_Active       => Not_Cancelling,
               Wait_Until_Idle              => Wait_Until_Idle,
               Interpolation_Time           => Tick,
               Runner_CPU                   => System.Multiprocessors.Not_A_Specific_CPU);
@@ -1381,6 +1388,7 @@ package body Prunt.Step_Generator_Timing_Test is
               Is_Pause_Plan_Done           => Is_Pause_Plan_Done,
               Handle_Pause                 => Handle_Pause,
               Handle_Resume                => Handle_Pause,
+              Cancellation_Is_Active       => Not_Cancelling,
               Wait_Until_Idle              => Wait_Until_Idle,
               Interpolation_Time           => Tick,
               Runner_CPU                   => System.Multiprocessors.Not_A_Specific_CPU);
@@ -1678,6 +1686,7 @@ package body Prunt.Step_Generator_Timing_Test is
            Is_Pause_Plan_Done           => Is_Pause_Plan_Done,
            Handle_Pause                 => Handle_Pause,
            Handle_Resume                => Handle_Resume,
+           Cancellation_Is_Active       => Not_Cancelling,
            Wait_Until_Idle              => Wait_Until_Idle,
            Interpolation_Time           => Tick,
            Runner_CPU                   => System.Multiprocessors.Not_A_Specific_CPU);
@@ -1955,6 +1964,7 @@ package body Prunt.Step_Generator_Timing_Test is
               Is_Pause_Plan_Done           => Is_Pause_Plan_Done,
               Handle_Pause                 => Handle_Pause,
               Handle_Resume                => Handle_Resume,
+              Cancellation_Is_Active       => Not_Cancelling,
               Wait_Until_Idle              => Wait_Until_Idle,
               Interpolation_Time           => Tick,
               Runner_CPU                   => System.Multiprocessors.Not_A_Specific_CPU);

@@ -182,7 +182,7 @@ package Prunt.Gcode_Queues is
       procedure Try_Set_Command (Command : Virtual_String; Command_ID : Gcode_Command_ID; Succeeded : out Boolean);
       --  Set a command to run as soon as possible. Will only succeed if no file is enqueued or running, no command is
       --  enqueued and the queue is not claimed. Command_ID is returned in the immutable source snapshot when the
-      --  command is dequeued.
+      --  command is dequeued. An empty command is queued and dequeued like any other, as an empty line.
 
       procedure Cancel_Command;
       --  Cancel the currently enqueued command.
@@ -212,7 +212,8 @@ package Prunt.Gcode_Queues is
       function Get_Current_Line_Number return File_Line_Count;
 
       function Get_Current_Command return Virtual_String;
-      --  Get the currently running command. Returns empty string if no command is running.
+      --  Get the currently queued command. Returns empty string if no command is queued or the queued command is
+      --  empty.
 
       entry Get_Next_Line
         (Line : out Virtual_String; Source : out Queue_Item_Source; End_Of_Item : out Boolean; Stopped : out Boolean);
@@ -249,6 +250,8 @@ package Prunt.Gcode_Queues is
       Current_File_Name  : Virtual_String := "";
       Current_Command    : Virtual_String := "";
       Current_Command_ID : Gcode_Command_ID := 0;
+      Command_Pending    : Boolean := False;
+      --  Whether Current_Command is queued. It is kept apart from the text, as an empty command is still queued.
       Control_Pending    : Boolean := False;
       Pending_Control    : Machine_Control.Request;
       Pending_Control_ID : Gcode_Command_ID := 0;

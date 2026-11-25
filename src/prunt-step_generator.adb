@@ -293,8 +293,17 @@ package body Prunt.Step_Generator is
 
    procedure Resume is
    begin
-      if not Do_Halt then
-         Do_Pause := False;
+      if Do_Halt or else Cancellation_Is_Active then
+         return;
+      end if;
+
+      Do_Pause := False;
+
+      --  A cancellation pauses once it is active. If it became active since the check above, the clear may have undone
+      --  its pause, and a moving block would then run on until the cancellation requests the pause again, so restore
+      --  it. One that becomes active after this check pauses after the clear.
+      if Cancellation_Is_Active then
+         Do_Pause := True;
       end if;
    end Resume;
 
@@ -506,6 +515,17 @@ package body Prunt.Step_Generator is
       --  Wait for a reset after Planner_Terminated, acknowledging a halt meanwhile once the hardware has executed the
       --  last queued command, which is a safe stop.
 
+      procedure Enter_Halted_State (Reset_Requested : out Boolean);
+      --  Acknowledge the halt once the hardware has executed every queued command, then wait for the reset that
+      --  follows it. Only call this stopped, after a command that is safe to stop after.
+
+      procedure Halt_Pause_Plan (Pause_Position : Position; Reset_Requested : out Boolean);
+
+      procedure Hold_Primary_Block (Reset_Requested : out Boolean);
+      --  Before the dequeued primary block starts, wait while cancellation is active for the pause or halt that
+      --  follows it, and run the pause cycle when it arrives, or for a reset. A block-end wait that the cancellation
+      --  cut short, such as a heater wait, would otherwise let the next block extrude with a cold nozzle.
+
       function Primary_Pause_Requested return Boolean;
 
       function Halt_Requested return Boolean;
@@ -522,6 +542,24 @@ package body Prunt.Step_Generator is
          return Boolean;
 
       function No_Pause_Live_Scales (Resetting_Data : Pause_Planner.Flush_Resetting_Data_Type) return Boolean;
+
+      procedure Enter_Halted_State (Reset_Requested : out Boolean) is
+      begin
+         Wait_Until_Idle (Commands.Current_Command_Index);
+         Halt_Control.Acknowledge (True, Commands.Current_Command_Index);
+
+         loop
+            Reset_Requested := Reset_Control.Pending;
+            exit when Reset_Requested;
+            delay 0.1;
+         end loop;
+      end Enter_Halted_State;
+
+      procedure Halt_Pause_Plan (Pause_Position : Position; Reset_Requested : out Boolean) is
+         pragma Unreferenced (Pause_Position);
+      begin
+         Enter_Halted_State (Reset_Requested);
+      end Halt_Pause_Plan;
 
       function Primary_Pause_Requested return Boolean is
       begin
@@ -594,27 +632,47 @@ package body Prunt.Step_Generator is
            Uses_Live_Scales_Callback         => No_Pause_Live_Scales,
            Start_Corner_Callback             => Start_Pause_Corner,
            Finish_Block_Callback             => Finish_Pause_Planner_Block,
-           Publish_Corner_ID                 => Ignore_Corner_ID_Publication);
+           Publish_Corner_ID                 => Ignore_Corner_ID_Publication,
+           Pause_Requested                   => Halt_Requested,
+           Halt_Requested                    => Halt_Requested,
+           Handle_Pause                      => Halt_Pause_Plan);
+      --  A halt slews a pause or resume plan to a stop like primary motion, or stops it between blocks, and abandons
+      --  the rest of the plan. Running on after a halt would move the machine after a safe stop was requested, and
+      --  after a block-end wait that cancellation cut short, such as a resume plan's reheat, the rest of the plan
+      --  could extrude with a cold nozzle. The controller resets the pause planner after the halt, which drops the
+      --  blocks left in it.
 
       procedure Run_Pause_Cycle (Pause_Position : Position; Reset_Requested : out Boolean) is
          Stable_Pause_Position : constant Position := Pause_Position;
          --  Implicit pass-by-reference was a mistake.
 
-         procedure Enter_Halted_State;
          procedure Execute_Pause_Plan (Resume_Plan : Boolean);
          procedure Wait_For_Resume;
 
-         procedure Enter_Halted_State is
-         begin
-            Wait_Until_Idle (Commands.Current_Command_Index);
-            Halt_Control.Acknowledge (True, Commands.Current_Command_Index);
+         procedure Hold_While_Cancelling;
+         --  Cancellation cuts block-end waits short, such as a resume plan's reheat, and the reset or halt that
+         --  follows it may come later. Until then the resume goes no further: the rest of the plan could unretract
+         --  with a cold nozzle, and the primary block would print. Stop when either arrives, or go on if the
+         --  cancellation ends without one. A pending halt also stops here when there is no cancellation.
 
+         procedure Hold_While_Cancelling is
+         begin
             loop
                Reset_Requested := Reset_Control.Pending;
-               exit when Reset_Requested;
-               delay 0.1;
+               if Reset_Requested then
+                  return;
+               end if;
+
+               if Do_Halt then
+                  Enter_Halted_State (Reset_Requested);
+                  return;
+               end if;
+
+               exit when not Cancellation_Is_Active;
+
+               delay 0.01;
             end loop;
-         end Enter_Halted_State;
+         end Hold_While_Cancelling;
 
          procedure Execute_Pause_Plan (Resume_Plan : Boolean) is
             Plan_Done : Boolean;
@@ -636,6 +694,14 @@ package body Prunt.Step_Generator is
                end if;
                Plan_Done := Is_Pause_Plan_Done (Pause_Planner.Flush_Resetting_Data (Pause_Block));
                Pause_Planner.Release (Pause_Block);
+               --  Also after the last block, so a halt during its block-end callback does not resume the primary
+               --  block. A cancellation runs the pause plan to its end, so only the resume plan holds.
+               if Resume_Plan then
+                  Hold_While_Cancelling;
+                  if Reset_Requested then
+                     return;
+                  end if;
+               end if;
                exit when Plan_Done;
             end loop;
          end Execute_Pause_Plan;
@@ -648,7 +714,9 @@ package body Prunt.Step_Generator is
                   return;
                end if;
 
-               exit when Do_Halt or else not Do_Pause;
+               --  Resume ignores requests during a cancellation, but one requested just before it began waits here for
+               --  the reset or halt that follows it.
+               exit when Do_Halt or else (not Do_Pause and then not Cancellation_Is_Active);
 
                delay 0.1;
             end loop;
@@ -658,7 +726,7 @@ package body Prunt.Step_Generator is
          Paused := True;
 
          if Do_Halt then
-            Enter_Halted_State;
+            Enter_Halted_State (Reset_Requested);
             return;
          end if;
 
@@ -667,8 +735,9 @@ package body Prunt.Step_Generator is
             return;
          end if;
 
+         --  A halt during the plan's last block-end callback is only seen here.
          if Do_Halt then
-            Enter_Halted_State;
+            Enter_Halted_State (Reset_Requested);
             return;
          end if;
 
@@ -678,7 +747,7 @@ package body Prunt.Step_Generator is
          end if;
 
          if Do_Halt then
-            Enter_Halted_State;
+            Enter_Halted_State (Reset_Requested);
             return;
          end if;
 
@@ -722,6 +791,24 @@ package body Prunt.Step_Generator is
             delay 0.01;
          end loop;
       end Wait_After_Planner_Termination;
+
+      procedure Hold_Primary_Block (Reset_Requested : out Boolean) is
+      begin
+         Reset_Requested := False;
+
+         while Cancellation_Is_Active loop
+            Reset_Requested := Reset_Control.Pending;
+            exit when Reset_Requested;
+
+            if Primary_Pause_Requested then
+               --  The pause cycle does not resume while the cancellation is active.
+               Run_Pause_Cycle (Commands.Last_Queued_Position, Reset_Requested);
+               exit when Reset_Requested;
+            else
+               delay 0.01;
+            end if;
+         end loop;
+      end Hold_Primary_Block;
    begin
       loop
          Paused := False;
@@ -759,6 +846,9 @@ package body Prunt.Step_Generator is
                Reset_Requested : Boolean;
             begin
                Primary_Block_Executor.Dequeue_Block (Block, Commands, Reset_Requested);
+               exit Main when Reset_Requested;
+
+               Hold_Primary_Block (Reset_Requested);
                exit Main when Reset_Requested;
 
                Primary_Block_Executor.Execute_Block (Block, Active_Transform, Commands, Reset_Requested);

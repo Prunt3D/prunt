@@ -56,6 +56,8 @@ package body Prunt.Integration_Test_Catalog is
        To_Unbounded_String ("integration_scenarios/cancel_during_park.json")),
       (To_Unbounded_String ("integration.cancel_during_park_return"),
        To_Unbounded_String ("integration_scenarios/cancel_during_park_return.json")),
+      (To_Unbounded_String ("integration.cancel_during_resume_reheat"),
+       To_Unbounded_String ("integration_scenarios/cancel_during_resume_reheat.json")),
       (To_Unbounded_String ("integration.cancel_idle_then_move"),
        To_Unbounded_String ("integration_scenarios/cancel_idle_then_move.json")),
       (To_Unbounded_String ("integration.cancel_idle_then_flush"),

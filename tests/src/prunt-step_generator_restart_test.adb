@@ -26,6 +26,9 @@ package body Prunt.Step_Generator_Restart_Test is
 
    pragma Extensions_Allowed (On);
 
+   function Not_Cancelling return Boolean
+   is (False);
+
    function Block_Allows_Blended_Entry (Data : Boolean) return Boolean is
       pragma Unreferenced (Data);
    begin
@@ -316,6 +319,7 @@ package body Prunt.Step_Generator_Restart_Test is
               Is_Pause_Plan_Done           => Is_Pause_Plan_Done,
               Handle_Pause                 => Handle_Pause,
               Handle_Resume                => Handle_Pause,
+              Cancellation_Is_Active       => Not_Cancelling,
               Wait_Until_Idle              => Wait_Until_Idle,
               Interpolation_Time           => 0.001 * s,
               Runner_CPU                   => System.Multiprocessors.Not_A_Specific_CPU);
@@ -737,6 +741,7 @@ package body Prunt.Step_Generator_Restart_Test is
                  Is_Pause_Plan_Done           => Is_Pause_Plan_Done,
                  Handle_Pause                 => Handle_Pause,
                  Handle_Resume                => Handle_Pause,
+                 Cancellation_Is_Active       => Not_Cancelling,
                  Wait_Until_Idle              => Wait_Until_Idle,
                  Interpolation_Time           => 0.001 * s,
                  Runner_CPU                   => System.Multiprocessors.Not_A_Specific_CPU);
@@ -1010,6 +1015,7 @@ package body Prunt.Step_Generator_Restart_Test is
               Is_Pause_Plan_Done           => Is_Pause_Plan_Done,
               Handle_Pause                 => Handle_Pause,
               Handle_Resume                => Handle_Resume,
+              Cancellation_Is_Active       => Not_Cancelling,
               Wait_Until_Idle              => Wait_Until_Idle,
               Interpolation_Time           => 0.001 * s,
               Runner_CPU                   => System.Multiprocessors.Not_A_Specific_CPU);
@@ -1385,6 +1391,7 @@ package body Prunt.Step_Generator_Restart_Test is
               Is_Pause_Plan_Done           => Is_Pause_Plan_Done,
               Handle_Pause                 => Handle_Pause,
               Handle_Resume                => Handle_Resume,
+              Cancellation_Is_Active       => Not_Cancelling,
               Wait_Until_Idle              => Wait_Until_Idle,
               Interpolation_Time           => 0.001 * s,
               Runner_CPU                   => System.Multiprocessors.Not_A_Specific_CPU);
@@ -1609,10 +1616,663 @@ package body Prunt.Step_Generator_Restart_Test is
       end;
    end Test_Reset_Reports_Stop;
 
+   procedure Test_Halt_And_Cancellation_During_Pauses (T : in out Trendy_Test.Operation'Class) is
+   begin
+      T.Register;
+
+      declare
+         type Motor_Name is (X_Motor);
+         type Motor_Position is array (Motor_Name) of Dimensionless;
+         type Motor_Position_Map is array (Axis_Name, Motor_Name) of Curvature;
+         type Motor_Delta_Limits is array (Motor_Name) of Dimensionless;
+
+         package Planner is new
+           Motion_Planner.Planner
+             (Motor_Name                        => Motor_Name,
+              Motor_Position_Map                => Motor_Position_Map,
+              Motor_Delta_Limits                => Motor_Delta_Limits,
+              Maximum_Deltas_Per_Command        => [others => 1.0],
+              Flush_Resetting_Data_Type         => Boolean,
+              Flush_Resetting_Data_Type_Default => False,
+              Corner_Extra_Data_Type            => Boolean,
+              Home_Move_Minimum_Coast_Time      => 0.005 * s,
+              Home_Move_Maximum_Tail_Time       => 1.0 * s,
+              Interpolation_Time                => 0.001 * s,
+              Max_Corners                       => 10,
+              Max_Corners_Extra_Data_Count      => 10,
+              Max_Corners_Extra_Data_Storage    => 1_024,
+              Input_Queue_Length                => 10,
+              Allow_Blended_Entry               => Block_Allows_Blended_Entry);
+
+         package Pause_Planner is new
+           Motion_Planner.Planner
+             (Motor_Name                        => Motor_Name,
+              Motor_Position_Map                => Motor_Position_Map,
+              Motor_Delta_Limits                => Motor_Delta_Limits,
+              Maximum_Deltas_Per_Command        => [others => 1.0],
+              Flush_Resetting_Data_Type         => Boolean,
+              Flush_Resetting_Data_Type_Default => False,
+              Corner_Extra_Data_Type            => Boolean,
+              Home_Move_Minimum_Coast_Time      => 0.005 * s,
+              Home_Move_Maximum_Tail_Time       => 1.0 * s,
+              Interpolation_Time                => 0.001 * s,
+              Max_Corners                       => 10,
+              Max_Corners_Extra_Data_Count      => 10,
+              Max_Corners_Extra_Data_Storage    => 1_024,
+              Input_Queue_Length                => 10,
+              Allow_Blended_Entry               => Block_Allows_Blended_Entry);
+
+         type Resume_Plan_Kind is (Wait_Then_Move, Long_Move, Wait_At_End, Return_At_Once);
+         --  Wait_Then_Move: a block-end wait, like a reheat, then a move away from the pause position and back.
+         --  Long_Move: a long move away from the pause position and back.
+         --  Wait_At_End: a block-end wait in the plan's last block.
+         --  Return_At_Once: only the plan's last block, without a wait.
+
+         Hold_Command : constant Positive := 200;
+         --  Commands after Arm_Command_Hold at which Enqueue_Command stalls, so the test can act while a move is under
+         --  way.
+
+         protected Recorder is
+            procedure Set_Resume_Plan (Kind : Resume_Plan_Kind);
+            function Resume_Plan return Resume_Plan_Kind;
+            procedure Record_Command
+              (Pos : Position; Index : Command_Index; Safe_Stop_After : Boolean; Hold : out Boolean);
+            procedure Arm_Command_Hold;
+            procedure Record_Block_End (Primary, Data : Boolean; Index : Command_Index; Hold : out Boolean);
+            procedure Arm_Block_End_Hold (Primary, Data : Boolean);
+            --  Hold the next end of a primary or pause planner block whose data is Data.
+            entry Wait_For_Hold (Index : out Command_Index; Pos : out Position);
+            procedure Record_Pause (Pos : Position);
+            entry Wait_For_Pause (Pos : out Position);
+            procedure Record_Resume;
+            function Resume_Count return Natural;
+            procedure Restart;
+            --  Forget the commands of the previous run, whose indices the next setup restarts.
+            procedure Clear_Lowest;
+            function Last_Index return Command_Index;
+            function Last_Pos return Position;
+            function Last_Safe_Stop return Boolean;
+            function Lowest_X return Length;
+         private
+            Plan              : Resume_Plan_Kind := Wait_Then_Move;
+            Index_Value       : Command_Index := 0;
+            Pos_Value         : Position := [others => 0.0 * mm];
+            Safe_Stop_Value   : Boolean := True;
+            Lowest_X_Value    : Length := Length'Last;
+            Command_Armed     : Boolean := False;
+            Hold_Countdown    : Natural := 0;
+            Block_End_Armed   : Boolean := False;
+            Block_End_Primary : Boolean := False;
+            Block_End_Data    : Boolean := False;
+            Held              : Boolean := False;
+            Held_Index        : Command_Index := 0;
+            Held_Pos          : Position := [others => 0.0 * mm];
+            Has_Pause         : Boolean := False;
+            Pause_Pos         : Position := [others => 0.0 * mm];
+            Resumes           : Natural := 0;
+         end Recorder;
+
+         protected body Recorder is
+            procedure Set_Resume_Plan (Kind : Resume_Plan_Kind) is
+            begin
+               Plan := Kind;
+            end Set_Resume_Plan;
+
+            function Resume_Plan return Resume_Plan_Kind
+            is (Plan);
+
+            procedure Record_Command
+              (Pos : Position; Index : Command_Index; Safe_Stop_After : Boolean; Hold : out Boolean) is
+            begin
+               Index_Value := Index;
+               Pos_Value := Pos;
+               Safe_Stop_Value := Safe_Stop_After;
+               Lowest_X_Value := Length'Min (Lowest_X_Value, Pos (X_Axis));
+               Hold := False;
+               if Command_Armed then
+                  Hold_Countdown := @ - 1;
+                  if Hold_Countdown = 0 then
+                     Command_Armed := False;
+                     Held := True;
+                     Held_Index := Index;
+                     Held_Pos := Pos;
+                     Hold := True;
+                  end if;
+               end if;
+            end Record_Command;
+
+            procedure Arm_Command_Hold is
+            begin
+               Command_Armed := True;
+               Hold_Countdown := Hold_Command;
+            end Arm_Command_Hold;
+
+            procedure Record_Block_End (Primary, Data : Boolean; Index : Command_Index; Hold : out Boolean) is
+            begin
+               Hold := Block_End_Armed and then Primary = Block_End_Primary and then Data = Block_End_Data;
+               if Hold then
+                  Block_End_Armed := False;
+                  Held := True;
+                  Held_Index := Index;
+                  Held_Pos := Pos_Value;
+               end if;
+            end Record_Block_End;
+
+            procedure Arm_Block_End_Hold (Primary, Data : Boolean) is
+            begin
+               Block_End_Armed := True;
+               Block_End_Primary := Primary;
+               Block_End_Data := Data;
+            end Arm_Block_End_Hold;
+
+            entry Wait_For_Hold (Index : out Command_Index; Pos : out Position) when Held is
+            begin
+               Index := Held_Index;
+               Pos := Held_Pos;
+               Held := False;
+            end Wait_For_Hold;
+
+            procedure Record_Pause (Pos : Position) is
+            begin
+               Pause_Pos := Pos;
+               Has_Pause := True;
+            end Record_Pause;
+
+            entry Wait_For_Pause (Pos : out Position) when Has_Pause is
+            begin
+               Pos := Pause_Pos;
+               Has_Pause := False;
+            end Wait_For_Pause;
+
+            procedure Record_Resume is
+            begin
+               Resumes := @ + 1;
+            end Record_Resume;
+
+            function Resume_Count return Natural
+            is (Resumes);
+
+            procedure Restart is
+            begin
+               Index_Value := 0;
+               Safe_Stop_Value := True;
+               Lowest_X_Value := Length'Last;
+            end Restart;
+
+            procedure Clear_Lowest is
+            begin
+               Lowest_X_Value := Length'Last;
+            end Clear_Lowest;
+
+            function Last_Index return Command_Index
+            is (Index_Value);
+
+            function Last_Pos return Position
+            is (Pos_Value);
+
+            function Last_Safe_Stop return Boolean
+            is (Safe_Stop_Value);
+
+            function Lowest_X return Length
+            is (Lowest_X_Value);
+         end Recorder;
+
+         function Affects_Axis (Transform : Boolean; Motor : Motor_Name; Axis : Axis_Name) return Boolean is
+            pragma Unreferenced (Transform, Motor);
+         begin
+            return Axis = X_Axis;
+         end Affects_Axis;
+
+         procedure Enqueue_Command
+           (Pos             : Position;
+            Motor_Pos       : Motor_Position;
+            Index           : Command_Index;
+            Safe_Stop_After : Boolean;
+            Vel_Ratio       : Dimensionless)
+         is
+            pragma Unreferenced (Motor_Pos, Vel_Ratio);
+            Hold : Boolean;
+         begin
+            Recorder.Record_Command (Pos, Index, Safe_Stop_After, Hold);
+            if Hold then
+               --  Like a full hardware queue. The test halts while this command is stuck.
+               delay 0.5;
+            end if;
+         end Enqueue_Command;
+
+         function Extrusion_Is_Allowed return Boolean
+         is (True);
+
+         procedure Finish_Block (Data : Boolean; Pos : Position; Motor_Pos : Motor_Position; Index : Command_Index) is
+            pragma Unreferenced (Pos, Motor_Pos);
+            Hold : Boolean;
+         begin
+            Recorder.Record_Block_End (True, Data, Index, Hold);
+            if Hold then
+               --  Like a heater wait, which returns early once cancellation starts. The test cancels while it waits.
+               delay 0.5;
+            end if;
+         end Finish_Block;
+
+         Cancelling : Boolean := False
+         with Atomic, Volatile;
+
+         function Cancellation_Is_Active return Boolean
+         is (Cancelling);
+
+         function At_Offset (Pos : Position; Offset : Length) return Position is
+            Result : Position := Pos;
+         begin
+            Result (X_Axis) := Pos (X_Axis) + Offset;
+            return Result;
+         end At_Offset;
+
+         procedure Handle_Pause (Pos : Position; Index : Command_Index) is
+            pragma Unreferenced (Index);
+         begin
+            Recorder.Record_Pause (Pos);
+            Pause_Planner.Enqueue_Flush_And_Reset_Position (True, Pos, Ignore_Bounds => True);
+         end Handle_Pause;
+
+         procedure Handle_Resume (Pos : Position; Index : Command_Index) is
+            pragma Unreferenced (Index);
+         begin
+            Recorder.Record_Resume;
+            --  Arm the holds here, after the pause plan's own block end.
+            case Recorder.Resume_Plan is
+               when Wait_Then_Move =>
+                  Recorder.Arm_Block_End_Hold (Primary => False, Data => False);
+                  Pause_Planner.Enqueue_Flush (False);
+                  Pause_Planner.Enqueue_Move (At_Offset (Pos, -10.0 * mm), 10.0 * mm / s, Ignore_Bounds => True);
+                  Pause_Planner.Enqueue_Move (Pos, 10.0 * mm / s, Ignore_Bounds => True);
+
+               when Long_Move =>
+                  Recorder.Arm_Command_Hold;
+                  Pause_Planner.Enqueue_Move (At_Offset (Pos, -40.0 * mm), 10.0 * mm / s, Ignore_Bounds => True);
+                  Pause_Planner.Enqueue_Move (Pos, 10.0 * mm / s, Ignore_Bounds => True);
+
+               when Wait_At_End =>
+                  Recorder.Arm_Block_End_Hold (Primary => False, Data => True);
+
+               when Return_At_Once =>
+                  null;
+            end case;
+            Pause_Planner.Enqueue_Flush (True);
+         end Handle_Resume;
+
+         procedure Finish_Pause_Block
+           (Data : Boolean; Pos : Position; Motor_Pos : Motor_Position; Index : Command_Index)
+         is
+            pragma Unreferenced (Pos, Motor_Pos);
+            Hold : Boolean;
+         begin
+            Recorder.Record_Block_End (False, Data, Index, Hold);
+            if Hold then
+               --  Like a reheat wait, which returns early once cancellation starts. The test halts or cancels while it
+               --  waits.
+               delay 0.5;
+            end if;
+         end Finish_Pause_Block;
+
+         function Is_Pause_Plan_Done (Data : Boolean) return Boolean
+         is (Data);
+
+         function Live_Scales (Data : Boolean with Unreferenced) return Boolean is (True);
+
+         function Pin_Motor (Data, Transform : Boolean; Motor : Motor_Name) return Boolean is
+            pragma Unreferenced (Data, Transform, Motor);
+         begin
+            return False;
+         end Pin_Motor;
+
+         procedure Setup_Loop_Move (Data : Boolean; Repeated_Step : Length) is null;
+         procedure Start_Block (Data : Boolean; Index : Command_Index) is null;
+         procedure Start_Corner (Index : Command_Index; Data : Boolean) is null;
+         procedure Wait_Until_Idle (Index : Command_Index) is null;
+
+         function To_Motor (Pos : Position; Transform : Boolean) return Motor_Position is
+            pragma Unreferenced (Transform);
+         begin
+            return [X_Motor => Pos (X_Axis) / mm];
+         end To_Motor;
+
+         package Stepgen is new
+           Step_Generator
+             (Planner                      => Planner,
+              Pause_Planner                => Pause_Planner,
+              Motor_Name                   => Motor_Name,
+              Motor_Position               => Motor_Position,
+              Kinematic_Transform          => Boolean,
+              Setup_Loop_Move              => Setup_Loop_Move,
+              Pin_Motor_To_Block_Start     => Pin_Motor,
+              Block_Uses_Live_Scales       => Live_Scales,
+              Transform_To_Motor_Position  => To_Motor,
+              Transform_Motor_Affects_Axis => Affects_Axis,
+              Motor_Delta_Limits           => Motor_Delta_Limits,
+              Maximum_Deltas_Per_Command   => [others => 1.0],
+              Start_Planner_Block          => Start_Block,
+              Start_Pause_Planner_Block    => Start_Block,
+              Enqueue_Command              => Enqueue_Command,
+              Extrusion_Is_Allowed         => Extrusion_Is_Allowed,
+              Start_Corner                 => Start_Corner,
+              Start_Pause_Corner           => Start_Corner,
+              Finish_Planner_Block         => Finish_Block,
+              Finish_Pause_Planner_Block   => Finish_Pause_Block,
+              Is_Pause_Plan_Done           => Is_Pause_Plan_Done,
+              Handle_Pause                 => Handle_Pause,
+              Handle_Resume                => Handle_Resume,
+              Cancellation_Is_Active       => Cancellation_Is_Active,
+              Wait_Until_Idle              => Wait_Until_Idle,
+              Interpolation_Time           => 0.001 * s,
+              Runner_CPU                   => System.Multiprocessors.Not_A_Specific_CPU);
+
+         Params    : constant Motion_Planner.Kinematic_Parameters :=
+           (Tangential_Velocity_Max  => 10.0 * mm / s,
+            Axial_Velocity_Maxes     => [others => 10.0 * mm / s],
+            Axial_Acceleration_Maxes => [others => 100.0 * mm / s**2],
+            Axial_Jerk_Maxes         => [others => 1_000.0 * mm / s**3],
+            Axial_Snap_Maxes         => [others => 10_000.0 * mm / s**4],
+            Axial_Crackle_Maxes      => [others => 100_000.0 * mm / s**5],
+            others                   => <>);
+         Motor_Map : constant Motor_Position_Map := [X_Axis => [others => 1.0 / mm], others => [others => 0.0 / mm]];
+
+         Pause_Pos      : Position;
+         Hold_Index     : Command_Index;
+         Hold_Pos       : Position;
+         Idle_Confirmed : Boolean;
+         Halt_Index     : Command_Index;
+         Stop_Known     : Boolean;
+         Stop_Index     : Command_Index;
+         Stop_Pos       : Position;
+         Resumes        : Natural;
+
+         function At_X (X : Length) return Position
+         is ([X_Axis => X, others => 0.0 * mm]);
+
+         procedure Setup (Start : Position) is
+         begin
+            Recorder.Restart;
+            Planner.Runner.Setup (Params, Motor_Map, Start);
+            Pause_Planner.Runner.Setup (Params, Motor_Map, Start);
+            Stepgen.Runner.Setup (False, Start, Reset_Command_Index => True);
+         end Setup;
+
+         procedure Pause (Message : String) is
+         begin
+            Stepgen.Pause;
+            select
+               Recorder.Wait_For_Pause (Pause_Pos);
+            or
+               delay 5.0;
+               T.Fail ("Timed out waiting for the pause plan: " & Message);
+            end select;
+         end Pause;
+
+         procedure Wait_For_Hold (Message : String) is
+         begin
+            select
+               Recorder.Wait_For_Hold (Hold_Index, Hold_Pos);
+            or
+               delay 5.0;
+               T.Fail ("Timed out waiting for the hold: " & Message);
+            end select;
+         end Wait_For_Hold;
+
+         procedure Halt (Message : String) is
+         begin
+            --  Match Stop_Runtime_Pipeline: reset the primary planner, halt, then reset the pause planner.
+            Planner.Reset;
+            select
+               delay 5.0;
+               T.Fail ("Timed out halting: " & Message);
+            then abort
+               Stepgen.Soft_Halt (Idle_Confirmed, Halt_Index);
+            end select;
+            Pause_Planner.Reset;
+            T.Assert (Idle_Confirmed, Message & ": the halt must confirm physical idle");
+            T.Assert
+              (Halt_Index = Recorder.Last_Index,
+               Message
+               & ": the halt reported command"
+               & Halt_Index'Image
+               & " but the last queued command is"
+               & Recorder.Last_Index'Image);
+            T.Assert
+              (Recorder.Last_Safe_Stop, Message & ": the halt must stop on a command that is safe to stop after");
+         end Halt;
+
+         procedure Reset_Stepgen (Message : String) is
+         begin
+            --  Match Cancel_Gcode: stop the step generator before the planners it borrows blocks from.
+            select
+               delay 5.0;
+               T.Fail ("Timed out resetting: " & Message);
+            then abort
+               Stepgen.Reset (Stop_Known, Stop_Index, Stop_Pos);
+            end select;
+            Planner.Reset;
+            Pause_Planner.Reset;
+            T.Assert (Stop_Known, Message & ": the stop must be known");
+            T.Assert
+              (Stop_Index = Recorder.Last_Index,
+               Message
+               & ": the reset reported command"
+               & Stop_Index'Image
+               & " but the last queued command is"
+               & Recorder.Last_Index'Image);
+         end Reset_Stepgen;
+
+         procedure Check_Held (Message : String) is
+         begin
+            --  Leave the step generator time to run on past the wait, as it did before cancellation held it.
+            delay 1.0;
+            T.Assert
+              (Recorder.Last_Index = Hold_Index,
+               Message
+               & ", but commands up to"
+               & Recorder.Last_Index'Image
+               & " were queued after the wait ended at"
+               & Hold_Index'Image);
+         end Check_Held;
+      begin
+         --  A halt during a block-end wait, such as the reheat that cancellation cuts short, must not run the rest of
+         --  the resume plan, which could extrude with a cold nozzle.
+         Setup (At_X (50.0 * mm));
+         Recorder.Set_Resume_Plan (Wait_Then_Move);
+         Pause ("Wait_Then_Move");
+         Recorder.Clear_Lowest;
+         Stepgen.Resume;
+         Wait_For_Hold ("the resume plan's block-end wait");
+         Halt ("A halt during a resume plan's block-end wait");
+         T.Assert
+           (Halt_Index = Hold_Index,
+            "A halt during a resume plan's block-end wait must stop before the next block, but queued commands up to"
+            & Halt_Index'Image
+            & " after the wait ended at"
+            & Hold_Index'Image);
+         T.Assert
+           (Recorder.Lowest_X >= Pause_Pos (X_Axis),
+            "A halt during a resume plan's block-end wait must not run the rest of the plan, but X reached"
+            & Recorder.Lowest_X'Image);
+
+         --  A halt slews a moving resume plan to a stop like primary motion, and does not finish the plan.
+         Setup (At_X (50.0 * mm));
+         Recorder.Set_Resume_Plan (Long_Move);
+         Pause ("Long_Move");
+         Recorder.Clear_Lowest;
+         Stepgen.Resume;
+         Wait_For_Hold ("the resume plan's move");
+         Halt ("A halt during a resume plan's move");
+         T.Assert
+           (Recorder.Last_Pos (X_Axis) < Hold_Pos (X_Axis) and then Recorder.Last_Pos (X_Axis) > 10.0 * mm,
+            "A halt must slew a resume plan's move to a stop between the request and the move's target, but stopped at"
+            & " X ="
+            & Recorder.Last_Pos (X_Axis)'Image);
+         T.Assert
+           (Recorder.Lowest_X = Recorder.Last_Pos (X_Axis),
+            "A halted resume plan must not return towards the pause position, but went as far as X ="
+            & Recorder.Lowest_X'Image
+            & " before stopping at X ="
+            & Recorder.Last_Pos (X_Axis)'Image);
+
+         --  A halt during the resume plan's last block-end callback must not return to the primary block it paused.
+         Setup (At_X (20.0 * mm));
+         Recorder.Set_Resume_Plan (Wait_At_End);
+         Recorder.Arm_Command_Hold;
+         Planner.Enqueue_Move (At_X (100.0 * mm), 10.0 * mm / s, Ignore_Bounds => True);
+         Planner.Enqueue_Flush (False);
+         Wait_For_Hold ("the primary move");
+         Pause ("Wait_At_End");
+         Stepgen.Resume;
+         Wait_For_Hold ("the resume plan's last block end");
+         Halt ("A halt at the end of a resume plan");
+         T.Assert
+           (Halt_Index = Hold_Index,
+            "A halt at the end of a resume plan must not resume the primary block, but it queued commands up to"
+            & Halt_Index'Image
+            & " after the plan ended at"
+            & Hold_Index'Image);
+         T.Assert
+           (Recorder.Last_Pos = Pause_Pos,
+            "A halt at the end of a resume plan must stop at the pause position, but stopped at X ="
+            & Recorder.Last_Pos (X_Axis)'Image);
+
+         --  Cancellation cuts a resume plan's block-end wait short, such as a reheat, before Cancel_Gcode resets the
+         --  step generator. Until the reset arrives, the rest of the plan must not start: it could unretract with a
+         --  cold nozzle.
+         Setup (At_X (50.0 * mm));
+         Recorder.Set_Resume_Plan (Wait_Then_Move);
+         Pause ("Wait_Then_Move with a cancellation");
+         Recorder.Clear_Lowest;
+         Stepgen.Resume;
+         Wait_For_Hold ("the resume plan's block-end wait before a cancellation");
+         Cancelling := True;
+         Check_Held ("Cancellation during a resume plan's block-end wait must hold the plan");
+         T.Assert (Stepgen.Is_Paused, "A resume plan held by cancellation must still report the pause");
+         Reset_Stepgen ("A reset of a resume plan held by cancellation");
+         Cancelling := False;
+         T.Assert
+           (Stop_Index = Hold_Index and then Stop_Pos = Pause_Pos,
+            "A reset of a held resume plan must stop where it was held, but stopped after command"
+            & Stop_Index'Image
+            & " at X ="
+            & Stop_Pos (X_Axis)'Image);
+         T.Assert
+           (Recorder.Lowest_X >= Pause_Pos (X_Axis),
+            "A resume plan held by cancellation must not run on, but X reached" & Recorder.Lowest_X'Image);
+
+         --  On shutdown the halt follows the cancellation instead.
+         Setup (At_X (50.0 * mm));
+         Recorder.Set_Resume_Plan (Wait_Then_Move);
+         Pause ("Wait_Then_Move with a shutdown");
+         Stepgen.Resume;
+         Wait_For_Hold ("the resume plan's block-end wait before a shutdown");
+         Cancelling := True;
+         Check_Held ("Cancellation during a resume plan's block-end wait must hold the plan until the halt");
+         Halt ("A halt of a resume plan held by cancellation");
+         Cancelling := False;
+         T.Assert
+           (Halt_Index = Hold_Index,
+            "A halt of a held resume plan must stop where it was held, but stopped after command" & Halt_Index'Image);
+
+         --  A resume requested during a cancellation is ignored, even once the cancellation ends.
+         Setup (At_X (50.0 * mm));
+         Recorder.Set_Resume_Plan (Return_At_Once);
+         Pause ("Return_At_Once");
+         Resumes := Recorder.Resume_Count;
+         Cancelling := True;
+         Stepgen.Resume;
+         delay 0.5;
+         T.Assert
+           (Stepgen.Is_Paused and then Stepgen.Is_Pause_Requested and then Recorder.Resume_Count = Resumes,
+            "A resume requested during a cancellation must not start the resume plan");
+         Cancelling := False;
+         delay 0.5;
+         T.Assert
+           (Stepgen.Is_Paused and then Recorder.Resume_Count = Resumes,
+            "A resume requested during a cancellation must not start the resume plan once the cancellation ends");
+         Stepgen.Resume;
+         for Attempt in 1 .. 500 loop
+            exit when not Stepgen.Is_Paused;
+            delay 0.01;
+         end loop;
+         T.Assert
+           (not Stepgen.Is_Paused and then Recorder.Resume_Count = Resumes + 1,
+            "A resume requested after a cancellation ends must go ahead");
+         Halt ("A halt after a resume following a cancellation");
+
+         --  Cancellation cuts a primary block-end wait short, such as M109, before the pause or halt that follows it
+         --  arrives. The next primary block must not start meanwhile, and the pause must still run its plan.
+         Setup (At_X (20.0 * mm));
+         Recorder.Arm_Block_End_Hold (Primary => True, Data => True);
+         Planner.Enqueue_Move (At_X (25.0 * mm), 10.0 * mm / s, Ignore_Bounds => True);
+         Planner.Enqueue_Flush (True);
+         Planner.Enqueue_Move (At_X (30.0 * mm), 10.0 * mm / s, Ignore_Bounds => True);
+         Planner.Enqueue_Flush (False);
+         Wait_For_Hold ("the primary block-end wait");
+         Cancelling := True;
+         Check_Held ("Cancellation during a primary block-end wait must hold the next block");
+         T.Assert
+           (Recorder.Last_Pos = At_X (25.0 * mm),
+            "Cancellation during a primary block-end wait must not start the next block, but X reached"
+            & Recorder.Last_Pos (X_Axis)'Image);
+         Pause ("a primary block held by cancellation");
+         T.Assert
+           (Pause_Pos = At_X (25.0 * mm),
+            "The pause of a held primary block must pause where it would start, but paused at X ="
+            & Pause_Pos (X_Axis)'Image);
+         Reset_Stepgen ("A reset of a primary block held by cancellation");
+         Cancelling := False;
+         T.Assert
+           (Stop_Pos = At_X (25.0 * mm),
+            "A reset of a held primary block must stop where it was held, but stopped at X ="
+            & Stop_Pos (X_Axis)'Image);
+
+         --  A resume after the pause that a cancellation requests, such as one from another web client, must not undo
+         --  it before a moving block sees it. The block would run on until the cancellation next requests the pause.
+         Setup (At_X (20.0 * mm));
+         Recorder.Arm_Command_Hold;
+         Planner.Enqueue_Move (At_X (100.0 * mm), 10.0 * mm / s, Ignore_Bounds => True);
+         Planner.Enqueue_Flush (False);
+         Wait_For_Hold ("the primary move before a cancellation");
+         --  The step generator is stuck in Enqueue_Command, so it has not seen the pause when the resume comes.
+         Cancelling := True;
+         Stepgen.Pause;
+         Stepgen.Resume;
+         T.Assert
+           (Stepgen.Is_Pause_Requested, "A resume during a cancellation must not withdraw the cancellation's pause");
+         select
+            Recorder.Wait_For_Pause (Pause_Pos);
+         or
+            delay 5.0;
+            T.Fail ("A moving block must still pause for a cancellation after a resume during it");
+         end select;
+         T.Assert
+           (Pause_Pos (X_Axis) > Hold_Pos (X_Axis) and then Pause_Pos (X_Axis) < 100.0 * mm,
+            "A moving block must slew to a stop for a cancellation after a resume during it, but paused at X ="
+            & Pause_Pos (X_Axis)'Image);
+         Reset_Stepgen ("A reset of a block paused by a cancellation after a resume");
+         Cancelling := False;
+         T.Assert
+           (Stop_Pos = Pause_Pos,
+            "A reset of a block paused by a cancellation must stop at its pause, but stopped at X ="
+            & Stop_Pos (X_Axis)'Image);
+
+         abort Stepgen.Runner, Planner.Runner, Pause_Planner.Runner;
+      exception
+         when others =>
+            --  The runners may be waiting anywhere, so do not wait for them to reset.
+            Cancelling := False;
+            abort Stepgen.Runner, Planner.Runner, Pause_Planner.Runner;
+            raise;
+      end;
+   end Test_Halt_And_Cancellation_During_Pauses;
+
    function All_Tests return Trendy_Test.Test_Group
    is ([Test_Command_Indices_After_Restart'Access,
         Test_Halt_With_Cleanup_Failure'Access,
         Test_Pause_Position_Between_Blocks'Access,
-        Test_Reset_Reports_Stop'Access]);
+        Test_Reset_Reports_Stop'Access,
+        Test_Halt_And_Cancellation_During_Pauses'Access]);
 
 end Prunt.Step_Generator_Restart_Test;

@@ -336,7 +336,19 @@ package body Prunt.Controller is
       procedure Finish_Cancellation is
       begin
          Cancellation_Active := False;
+         Cancellation_Handed_Over := False;
       end Finish_Cancellation;
+
+      procedure Hand_Over_Cancellation is
+      begin
+         Cancellation_Handed_Over := True;
+      end Hand_Over_Cancellation;
+
+      entry Take_Over_Cancellation when not Cancellation_Active or else Cancellation_Handed_Over is
+      begin
+         Cancellation_Active := True;
+         Cancellation_Handed_Over := False;
+      end Take_Over_Cancellation;
 
       entry Start_Submission when not Cancellation_Active is
       begin
@@ -3001,7 +3013,9 @@ package body Prunt.Controller is
                Wait_For_Reload_Or_Error (Reason);
                Shutdown_In_Progress := True;
                Catch_Up_Stop.Stop;
-               Gcode_Cancellation_Barrier.Start_Cancellation;
+               --  A G-code cancellation that sees Shutdown_In_Progress hands its barrier over to this one, so the step
+               --  generator stays held from that cancellation through the halt below.
+               Gcode_Cancellation_Barrier.Take_Over_Cancellation;
                Gcode_Cancellation_Barrier.Wait_Until_Not_Submitting;
                Stop_Runtime_Pipeline;
             end;
@@ -3010,7 +3024,7 @@ package body Prunt.Controller is
          else
             Wait_For_Reload_Or_Error (Reason);
             Shutdown_In_Progress := True;
-            Gcode_Cancellation_Barrier.Start_Cancellation;
+            Gcode_Cancellation_Barrier.Take_Over_Cancellation;
             Gcode_Cancellation_Barrier.Wait_Until_Not_Submitting;
          end if;
       end Wait_For_Run_End;
@@ -3765,9 +3779,12 @@ package body Prunt.Controller is
       --  cancelled and the planner is reset below, so let it drop the rest of the line's input and finish the line.
       My_Motion_Planner.Discard_Input;
 
+      --  A shutdown that starts meanwhile halts the step generator and resets the planners itself, so leave the rest
+      --  to it. This cancellation may already have cut a block-end wait short, so its barrier stays until the
+      --  shutdown takes it over: the step generator holds back what that wait held back until the halt.
       while not My_Step_Generator.Is_Paused loop
          if Shutdown_In_Progress then
-            Gcode_Cancellation_Barrier.Finish_Cancellation;
+            Gcode_Cancellation_Barrier.Hand_Over_Cancellation;
             Succeeded := False;
             return;
          end if;
@@ -3775,12 +3792,15 @@ package body Prunt.Controller is
          delay 0.1;
       end loop;
 
+      --  The step generator ignores a resume requested from now on, and does not leave its pause for one requested
+      --  before while the cancellation is active.
+
       begin
          Gcode_Cancellation_Barrier.Wait_Until_Not_Submitting;
          My_Gcode_Queue.Cancel_All;
          loop
             if Shutdown_In_Progress then
-               Gcode_Cancellation_Barrier.Finish_Cancellation;
+               Gcode_Cancellation_Barrier.Hand_Over_Cancellation;
                Succeeded := False;
                return;
             end if;
@@ -3846,9 +3866,11 @@ package body Prunt.Controller is
          when E : others =>
             --  The step generator may have stopped without being set up again, and the primary planner may still be
             --  discarding its input, so G-code accepted from now on might never run. End the run with the error, as a
-            --  module that detects a hardware failure does, so that a reload sets everything up again.
+            --  module that detects a hardware failure does, so that a reload sets everything up again. That error is
+            --  certain to start a shutdown, so hand it the barrier, as above: the step generator may still be paused
+            --  with a resume waiting, and nothing should run before the shutdown halts it.
             Report_External_Error (E, Is_Fatal => False);
-            Gcode_Cancellation_Barrier.Finish_Cancellation;
+            Gcode_Cancellation_Barrier.Hand_Over_Cancellation;
             raise;
       end;
    end Cancel_Gcode;
@@ -3920,10 +3942,9 @@ package body Prunt.Controller is
    procedure Resume_Stepgen is
    begin
       --  Cancel_Gcode pauses the step generator before it stops it, so a resume in between would only run more of the
-      --  motion being cancelled. The web server cancels on another task than the one that resumes, so one can come.
-      if not Gcode_Cancellation_Barrier.Is_Cancellation_Active then
-         My_Step_Generator.Resume;
-      end if;
+      --  motion being cancelled. The web server cancels on another task than the one that resumes, so one can come,
+      --  and the step generator ignores it while the cancellation is active.
+      My_Step_Generator.Resume;
    end Resume_Stepgen;
 
    function Ready_For_Gcode return Boolean is
@@ -4078,6 +4099,11 @@ package body Prunt.Controller is
       Pause_Planner.Flush (Pause_Plan_End_Event'(null record));
    end Handle_Resume;
 
+   function Gcode_Cancellation_Is_Active return Boolean is
+   begin
+      return Gcode_Cancellation_Barrier.Is_Cancellation_Active;
+   end Gcode_Cancellation_Is_Active;
+
    function Is_Pause_Plan_Done (Resetting_Data : Extra_Block_Resetting_Data_Holders.Holder) return Boolean is
    begin
       return not Resetting_Data.Is_Empty and then Resetting_Data.Element in Pause_Plan_End_Event;
@@ -4192,7 +4218,8 @@ package body Prunt.Controller is
       --  After a position reset or a homing move, the next block does not start at the last queued command's position.
       --  Once that command has executed, the machine is where the next block starts, even if no move follows, so a
       --  cancellation restarts there. Record it before the handlers below, which may wait for idle and then report
-      --  the position.
+      --  the position. It replaces the last command's position rather than taking another slot, so it does not wait
+      --  for a report that an adapter may only make from Wait_Until_Idle.
       Last_Command_Executed.Record_Queued_Position
         (Last_Command_Index, Next_Block_Pos, Corner => My_Step_Generator.Get_Last_Executed_Primary_Corner_ID);
 
@@ -4218,13 +4245,14 @@ package body Prunt.Controller is
 
                if Data.Final then
                   Context.Wait_For_Idle;
-                  --  Cancellation can have cut the command short, for example by skipping the release of M18 or the
-                  --  power-off of M81, so it is left for Cancel_Gcode to report as cancelled.
-                  if Shutdown_In_Progress or else not Context.Cancellation_Is_Active then
-                     Gcode_Command_Lifecycle.Mark_Terminal (Data.Source.Command_ID, Changed);
-                     if Changed then
-                        Publish_Gcode_Command_Update (Data.Source.Command_ID, Completed);
-                     end if;
+                  --  The step generator starts no primary block while cancellation is active, so this block only got
+                  --  here if the cancellation started after it did. By then every earlier block-end handler of the
+                  --  command had run with cancellation inactive, so none skipped its action, such as the release of
+                  --  M18 or the power-off of M81. Cancellation does not cut the idle wait above short, so the command
+                  --  has run in full and is completed even if a cancellation has started since.
+                  Gcode_Command_Lifecycle.Mark_Terminal (Data.Source.Command_ID, Changed);
+                  if Changed then
+                     Publish_Gcode_Command_Update (Data.Source.Command_ID, Completed);
                   end if;
                end if;
             end;
@@ -4259,223 +4287,6 @@ package body Prunt.Controller is
    begin
       Last_Command_Executed.Report (Index);
    end Report_Last_Command_Executed;
-
-   package body Last_Command_Executed is
-      function Next_Slot (Slot : Pending_Position_Ring_Index) return Pending_Position_Ring_Index is
-      begin
-         if Slot = Pending_Position_Ring_Index'Last then
-            return Pending_Position_Ring_Index'First;
-         else
-            return Slot + 1;
-         end if;
-      end Next_Slot;
-
-      function Previous_Slot (Slot : Pending_Position_Ring_Index) return Pending_Position_Ring_Index is
-      begin
-         if Slot = Pending_Position_Ring_Index'First then
-            return Pending_Position_Ring_Index'Last;
-         else
-            return Slot - 1;
-         end if;
-      end Previous_Slot;
-
-      function Advance_Slot (Slot : Pending_Position_Ring_Index; Count : Natural) return Pending_Position_Ring_Index is
-         First_Pos : constant Natural := Pending_Position_Ring_Index'Pos (Pending_Position_Ring_Index'First);
-         Span      : constant Natural :=
-           Pending_Position_Ring_Index'Pos (Pending_Position_Ring_Index'Last) - First_Pos + 1;
-      begin
-         return
-           Pending_Position_Ring_Index'Val
-             (First_Pos + (Pending_Position_Ring_Index'Pos (Slot) - First_Pos + Count) mod Span);
-      end Advance_Slot;
-
-      function Slot_Distance (From_Slot, To_Slot : Pending_Position_Ring_Index) return Natural is
-         First_Pos : constant Natural := Pending_Position_Ring_Index'Pos (Pending_Position_Ring_Index'First);
-         Span      : constant Natural :=
-           Pending_Position_Ring_Index'Pos (Pending_Position_Ring_Index'Last) - First_Pos + 1;
-         From_Pos  : constant Natural := Pending_Position_Ring_Index'Pos (From_Slot) - First_Pos;
-         To_Pos    : constant Natural := Pending_Position_Ring_Index'Pos (To_Slot) - First_Pos;
-      begin
-         if To_Pos >= From_Pos then
-            return To_Pos - From_Pos;
-         else
-            return Span - (From_Pos - To_Pos);
-         end if;
-      end Slot_Distance;
-
-      procedure Write_Position (Target : out Atomic_Position_Array; Pos : Position) is
-      begin
-         for A in Axis_Name loop
-            Target (A) := Atomic_Length (Pos (A));
-         end loop;
-      end Write_Position;
-
-      function Read_Position (Source : Atomic_Position_Array) return Position is
-      begin
-         return Pos : Position do
-            for A in Axis_Name loop
-               Pos (A) := Length (Source (A));
-            end loop;
-         end return;
-      end Read_Position;
-
-      procedure Reset (Pos : Position; Reset_Command_Index : Boolean; Corner : Planner_Corner_ID) is
-      begin
-         if Executed_Command_Position_Ring_Capacity < 2 then
-            raise Constraint_Error with "Executed_Command_Position_Ring_Capacity must be at least 2.";
-         end if;
-
-         Read_Slot_Moves := @ + 1;
-         Pending_Position_Write_Slot := Pending_Position_Ring_Index'First;
-         Pending_Position_Read_Slot := Pending_Position_Ring_Index'First;
-
-         if Reset_Command_Index then
-            Last_Command_Executed_Index := 0;
-         end if;
-         Write_Position (Current_Position_Data, Pos);
-         Current_Corner_Data := Atomic_Corner_ID (Corner);
-      end Reset;
-
-      procedure Record_Queued_Position (Index : Command_Index; Pos : Position; Corner : Planner_Corner_ID) is
-         Write_Slot      : constant Pending_Position_Ring_Index := Pending_Position_Write_Slot;
-         Next_Write_Slot : constant Pending_Position_Ring_Index := Next_Slot (Write_Slot);
-         Slot            : Pending_Position_Slot renames Pending_Positions (Write_Slot);
-      begin
-         while Next_Write_Slot = Pending_Position_Read_Slot loop
-            if Command_Index (Pending_Positions (Previous_Slot (Write_Slot)).Index)
-              <= Command_Index (Last_Command_Executed_Index)
-            then
-               --  Every queued command has been reported executed, so the entries left were recorded after Report
-               --  last looked. Report changes nothing until a later command executes, which cannot happen before this
-               --  one is queued, so apply them here or the ring would never drain.
-               Current_Position_Data := Pending_Positions (Previous_Slot (Write_Slot)).Pos;
-               Current_Corner_Data := Pending_Positions (Previous_Slot (Write_Slot)).Corner;
-               Read_Slot_Moves := @ + 1;
-               Pending_Position_Read_Slot := Write_Slot;
-            else
-               --  We can delay here since the implementation should have a very full queue at this point.
-               delay 0.01;
-            end if;
-         end loop;
-
-         Slot.Index := Atomic_Command_Index (Index);
-         Write_Position (Slot.Pos, Pos);
-         Slot.Corner := Atomic_Corner_ID (Corner);
-         Pending_Position_Write_Slot := Next_Write_Slot;
-      end Record_Queued_Position;
-
-      procedure Report (Index : Command_Index) is
-         Current_Report_Index : constant Command_Index := Command_Index (Last_Command_Executed_Index);
-         Write_Slot_Snapshot  : constant Pending_Position_Ring_Index := Pending_Position_Write_Slot;
-      begin
-         if Index < Current_Report_Index then
-            raise Constraint_Error with "Executed command index moved backwards.";
-         end if;
-
-         if Index = Current_Report_Index then
-            return;
-         end if;
-
-         if Pending_Position_Read_Slot /= Write_Slot_Snapshot then
-            --  Perform an optimistic jump to the expected position of the target indext and then move backwards or
-            --  forwards for there as required.
-            declare
-               Initial_Read_Slot       : constant Pending_Position_Ring_Index := Pending_Position_Read_Slot;
-               Pending_Count           : constant Natural := Slot_Distance (Initial_Read_Slot, Write_Slot_Snapshot);
-               Expected_Consumed_Count : constant Natural :=
-                 (if Index - Current_Report_Index >= Command_Index (Pending_Count)
-                  then Pending_Count
-                  else Natural (Index - Current_Report_Index));
-               Search_Read_Slot        : Pending_Position_Ring_Index :=
-                 Advance_Slot (Initial_Read_Slot, Expected_Consumed_Count);
-            begin
-               while Search_Read_Slot /= Initial_Read_Slot
-                 and then Command_Index (Pending_Positions (Previous_Slot (Search_Read_Slot)).Index) > Index
-               loop
-                  Search_Read_Slot := Previous_Slot (Search_Read_Slot);
-               end loop;
-
-               while Search_Read_Slot /= Write_Slot_Snapshot
-                 and then Command_Index (Pending_Positions (Search_Read_Slot).Index) <= Index
-               loop
-                  Search_Read_Slot := Next_Slot (Search_Read_Slot);
-               end loop;
-
-               if Search_Read_Slot /= Initial_Read_Slot then
-                  Current_Position_Data := Pending_Positions (Previous_Slot (Search_Read_Slot)).Pos;
-                  Current_Corner_Data := Pending_Positions (Previous_Slot (Search_Read_Slot)).Corner;
-                  Read_Slot_Moves := @ + 1;
-               end if;
-
-               Pending_Position_Read_Slot := Search_Read_Slot;
-            end;
-         end if;
-
-         Last_Command_Executed_Index := Atomic_Command_Index (Index);
-      end Report;
-
-      function Get return Command_Index is
-      begin
-         return Command_Index (Last_Command_Executed_Index);
-      end Get;
-
-      function Is_Idle return Boolean is
-         Write_Slot : constant Pending_Position_Ring_Index := Pending_Position_Write_Slot;
-      begin
-         --  Entries recorded after their index was reported stay in the ring until a later command executes.
-         return
-           Pending_Position_Read_Slot = Write_Slot
-           or else
-             Command_Index (Pending_Positions (Previous_Slot (Write_Slot)).Index)
-             <= Command_Index (Last_Command_Executed_Index);
-      end Is_Idle;
-
-      function Get_Current_Corner return Planner_Corner_ID is
-         Moves      : constant Read_Slot_Move_Count := Read_Slot_Moves;
-         Read_Slot  : constant Pending_Position_Ring_Index := Pending_Position_Read_Slot;
-         Executed   : constant Command_Index := Command_Index (Last_Command_Executed_Index);
-         Write_Slot : constant Pending_Position_Ring_Index := Pending_Position_Write_Slot;
-         Slot       : Pending_Position_Ring_Index := Read_Slot;
-         Result     : Planner_Corner_ID := Planner_Corner_ID (Current_Corner_Data);
-      begin
-         --  As in Get_Current_Position, entries recorded after Report last looked may already have executed.
-         while Slot /= Write_Slot and then Command_Index (Pending_Positions (Slot).Index) <= Executed loop
-            Result := Planner_Corner_ID (Pending_Positions (Slot).Corner);
-            Slot := Next_Slot (Slot);
-         end loop;
-
-         if Read_Slot_Moves /= Moves then
-            return Planner_Corner_ID (Current_Corner_Data);
-         end if;
-
-         return Result;
-      end Get_Current_Corner;
-
-      function Get_Current_Position return Position is
-         Moves      : constant Read_Slot_Move_Count := Read_Slot_Moves;
-         Read_Slot  : constant Pending_Position_Ring_Index := Pending_Position_Read_Slot;
-         Executed   : constant Command_Index := Command_Index (Last_Command_Executed_Index);
-         Write_Slot : constant Pending_Position_Ring_Index := Pending_Position_Write_Slot;
-         Slot       : Pending_Position_Ring_Index := Read_Slot;
-         Result     : Position := Read_Position (Current_Position_Data);
-      begin
-         --  Report ignores an index it has already reported, but a block end records where the next block starts
-         --  against its last command, which may already have executed. That happens after a position reset with no
-         --  move following it, so apply such entries here. An entry can only be overwritten after Read_Slot has moved
-         --  past it, so the entries read here are intact if Read_Slot has not moved, as Read_Slot_Moves tells.
-         while Slot /= Write_Slot and then Command_Index (Pending_Positions (Slot).Index) <= Executed loop
-            Result := Read_Position (Pending_Positions (Slot).Pos);
-            Slot := Next_Slot (Slot);
-         end loop;
-
-         if Read_Slot_Moves /= Moves then
-            --  Report has applied entries since this started, so the committed position is the latest.
-            return Read_Position (Current_Position_Data);
-         end if;
-
-         return Result;
-      end Get_Current_Position;
-   end Last_Command_Executed;
 
    protected body Reload_Signal is
       procedure Reset_Configuration is
