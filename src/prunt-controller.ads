@@ -135,7 +135,7 @@ generic
    Executed_Command_Position_Ring_Capacity : Positive;
    --  Capacity of the ring buffer used to transfer queued execution positions from the step generator path to
    --  execution reporting. This sets an upper bound on how many commands may be queued before new commands stop being
-   --  emitted.
+   --  emitted. Each block end also records a position, where the next block starts.
 
    Web_Server_Port : GNAT.Sockets.Port_Type := Command_Line_Arguments.Web_Server_Port;
    --  Port used by this controller's web server. Defaults to the value from Prunt.Command_Line_Arguments.
@@ -174,11 +174,14 @@ package Prunt.Controller is
    --  initialise the board.
 
    procedure Run;
-   --  Start the controller. Does not return while the controller is running.
+   --  Start the controller. Does not return while the controller is running. Call it with the hardware as
+   --  Reset_Hardware leaves it: connected, idle and with no commands queued.
 
    procedure Report_Last_Command_Executed (Index : Command_Index);
    --  Report the last command that has been fully executed. There are no restrictions on how often this procedure
-   --  needs to be called.
+   --  needs to be called, but it must be called as commands execute, not only from Wait_Until_Idle: once
+   --  Executed_Command_Position_Ring_Capacity positions wait for their commands to be reported, Prunt queues nothing
+   --  more, and calls no Wait_Until_Idle, until a report makes room.
 
    procedure Report_External_Error (Message : String; Is_Fatal : Boolean := True);
    --  Report an error to Prunt and soft-halt the printer. Recoverable errors allow an in-process reload; fatal errors
@@ -202,7 +205,10 @@ package Prunt.Controller is
    --  Queue a G-code file for execution.
 
    procedure Cancel_Gcode (Succeeded : out Boolean);
-   --  Cancel all pending G-code and reset the runtime planners around the last executed physical position.
+   --  Cancel all pending G-code, stop motion, wait for the hardware to execute every queued command, and restart the
+   --  runtime planners where the machine stopped. Raise Hardware_Communication_Error if the step generator could not
+   --  confirm where it stopped. That and any other exception from the cancellation, which may leave the step generator
+   --  or the planners stopped, also end the run as a recoverable error, so that a reload sets them up again.
 
    procedure Pause_Stepgen;
    --  Request runtime pause handling.
@@ -231,6 +237,9 @@ package Prunt.Controller is
 
    function Get_Config_Schema_String return Virtual_String;
    --  Return the JSON configuration schema currently used by this controller instance.
+
+   function Get_Config_Save_Count return Config.Save_Counter;
+   --  Return a counter that changes whenever the stored configuration is written, so web clients know to refetch it.
 
    procedure Reset_Live_Config_To_Stored;
    --  Replace the live configuration with the stored configuration values.
@@ -355,9 +364,15 @@ private
       --  We use a package here rather than a protected object as this needs to be lock free to be used in the realtime
       --  path. In practice, a lock here would probably be fine, but it is still better to avoid it if we can.
 
-      procedure Reset (Pos : Position);
+      procedure Reset (Pos : Position; Reset_Command_Index : Boolean);
+      --  Start again from Pos with nothing queued. Set Reset_Command_Index when the hardware's command indices start
+      --  over. Leave it False when cancelling queued work, so that a position recorded against the last queued command
+      --  still counts as executed.
 
       procedure Record_Queued_Position (Index : Command_Index; Pos : Position);
+      --  Record that the machine is at Pos once command Index has executed. Indices must not decrease. Several
+      --  positions may share an index and the last one wins, so a block end can record where the next block starts,
+      --  which differs from its last command's position after a position reset or a homing move.
 
       procedure Report (Index : Command_Index);
 
@@ -367,8 +382,9 @@ private
       --  Return True when execution has caught up to every queued command.
 
       function Get_Current_Position return Position;
-      --  Note that this function may return parts from different position reports. This is really only intended for
-      --  retrieval of a value for status reporting purposes.
+      --  Return the position recorded for the last executed command. Note that this function may return parts from
+      --  different position reports while commands are executing. This is really only intended for retrieval of a
+      --  value for status reporting purposes, and for cancellation once execution has stopped.
 
    private
       type Atomic_Command_Index is new Command_Index with Atomic, Volatile;
@@ -620,7 +636,10 @@ private
 
    Gcode_Line_Planner_Input_Reserve : constant Ada.Containers.Count_Type := 64;
    --  Free primary planner input entries to wait for before each line. A line that enqueues more than this may
-   --  still wait for space from inside a module's lock. Motion lines enqueue a few entries at most.
+   --  still wait for space from inside a module's lock, which deadlocks if the step generator needs that lock for a
+   --  pause handler or a block-end handler such as M500's before it can release its block. Motion lines enqueue a few
+   --  entries at most. Corner data also needs room in the planner's corner data store, which this does not reserve,
+   --  and the lines of the default modules enqueue a few small items of it at most.
 
    package My_Motion_Planner is new
      Motion_Planner.Planner
@@ -670,10 +689,12 @@ private
    --  Process a corner's extra data after the final command reaching that corner has been queued.
 
    procedure Finish_Planner_Block
-     (Resetting_Data     : Extra_Block_Resetting_Data_Holders.Holder;
-      Next_Block_Pos     : Motor_Position;
-      Last_Command_Index : Command_Index);
-   --  Process block-reset data and reset the hardware position when step generation finishes a planner block.
+     (Resetting_Data       : Extra_Block_Resetting_Data_Holders.Holder;
+      Next_Block_Pos       : Position;
+      Next_Block_Motor_Pos : Motor_Position;
+      Last_Command_Index   : Command_Index);
+   --  Record where the next block starts, process block-reset data, and reset the hardware position when step
+   --  generation finishes a planner block.
 
    procedure Handle_Pause (Pause_Position : Position; Last_Command_Index : Command_Index);
    --  Ask registered pause handlers, in initialization order, to build a pause plan from Pause_Position.
@@ -732,7 +753,6 @@ private
 
    function Get_Config_Save_Count return Config.Save_Counter
    is (Active_Config_File.Last_Save);
-   --  Return a counter that changes whenever the stored configuration is written, so web clients know to refetch it.
 
    Active_Module_Gcode_Dispatch_Map : constant Gcode_Dispatch_Maps.Map := Build_Gcode_Dispatch_Map (Active_Modules);
 
@@ -808,14 +828,13 @@ private
      (Executed_Corner_ID      : Planner_Corner_ID;
       Cancellation_Barrier_ID : Planner_Corner_ID;
       Current_Position        : Position);
-   --  Notify loaded cancellation handlers after G-code intake has been stopped and in-flight G-code processing has
-   --  drained. Executed_Corner_ID is the last primary planner corner executed before cancellation.
+   --  Notify loaded cancellation handlers after G-code intake has been stopped, in-flight G-code processing has
+   --  drained, the step generator has stopped and the hardware has executed every command it queued.
+   --  Executed_Corner_ID is the last primary planner corner executed before cancellation.
    --  Cancellation_Barrier_ID is the last primary planner corner assigned before the pending planner work is flushed.
    --  Current_Position is the physical position that planning will restart from.
 
    Startup_Position : constant Position := [others => 0.0 * mm];
-
-   type Cancellation_Generation_Type is mod 2**64;
 
    type Gcode_Command_Lifecycle_State is (Queued_State, Running_State);
 
@@ -931,7 +950,8 @@ private
 
       entry Start_Line;
       --  Register processing of one dequeued G-code line. This entry is only open when no cancellation is active.
-      --  Successful calls must be paired with Finish_Line.
+      --  Successful calls must be paired with Finish_Line. A cancellation may have finished between the dequeue and
+      --  this call without waiting for the line, so callers must drop the line if the queue reports it stale.
 
       procedure Finish_Line;
       --  Mark the current G-code line as finished.
@@ -945,9 +965,6 @@ private
       entry Wait_Until_Not_Cancelling;
       --  Wait until the active cancellation barrier has finished.
 
-      function Cancellation_Generation return Cancellation_Generation_Type;
-      --  Return a monotonic generation value which changes when cancellation starts.
-
       function Is_Cancellation_Active return Boolean;
       --  Return True while a cancellation barrier is active.
 
@@ -955,7 +972,6 @@ private
       Processing_Line     : Boolean := False;
       Active_Submissions  : Natural := 0;
       Cancellation_Active : Boolean := False;
-      Cancellation_Count  : Cancellation_Generation_Type := 0;
    end Gcode_Cancellation_Barrier;
 
    type Homed_Axis_Array is array (Axis_Name) of Boolean;

@@ -283,7 +283,6 @@ package body Prunt.Controller is
    protected body Gcode_Cancellation_Barrier is
       entry Start_Cancellation when not Cancellation_Active is
       begin
-         Cancellation_Count := @ + 1;
          Cancellation_Active := True;
       end Start_Cancellation;
 
@@ -326,11 +325,6 @@ package body Prunt.Controller is
       begin
          null;
       end Wait_Until_Not_Cancelling;
-
-      function Cancellation_Generation return Cancellation_Generation_Type is
-      begin
-         return Cancellation_Count;
-      end Cancellation_Generation;
 
       function Is_Cancellation_Active return Boolean is
       begin
@@ -1101,7 +1095,10 @@ package body Prunt.Controller is
 
    procedure Run is
       Active_Module_Instances : Module_Instance_Maps.Map := [];
-      Motion_Idle_Confirmed   : Boolean := False;
+      Motion_Idle_Confirmed   : Boolean := True;
+      --  True when the hardware is known to have executed every command up to Shutdown_Command_Index, so shutdown
+      --  can fence module output changes with a further stationary command. Run starts with the hardware as
+      --  Reset_Hardware leaves it, so a run that never set up its pipeline has nothing for Soft_Halt to confirm.
       Shutdown_Command_Index  : Command_Index := 0;
       Runtime_Workers_Stopped : Boolean := True;
 
@@ -1156,7 +1153,7 @@ package body Prunt.Controller is
          Primary_Planner_State.Reset;
          Pause_Planner_State.Reset;
          Pause_Default_State.Reset;
-         Last_Command_Executed.Reset (Startup_Position);
+         Last_Command_Executed.Reset (Startup_Position, Reset_Command_Index => True);
          Idle_Notification_State.Reset;
          My_Gcode_Queue.Cancel_All;
          Gcode_Command_Lifecycle.Reset;
@@ -1201,7 +1198,7 @@ package body Prunt.Controller is
          Pause_Planner_State.Set_Last_Position (Startup_Position);
          Pause_Default_State.Set_Last_Kinematic_Parameters (Startup_Parameters);
          Pause_Default_State.Set_Last_Position (Startup_Position);
-         Last_Command_Executed.Reset (Startup_Position);
+         Last_Command_Executed.Reset (Startup_Position, Reset_Command_Index => True);
          Reset_Position ([others => 0.0]);
       end Setup_Runtime_Pipeline;
 
@@ -1222,6 +1219,17 @@ package body Prunt.Controller is
          Startup_Planner : constant Planner_Wrapper :=
            (Startup_Mode => True, Target => Primary_Planner_Target, Source => (Kind => Internal_Source));
       begin
+         if My_Default_Modules.Worker_Was_Abandoned then
+            --  The abandoned worker may still return from its hardware call and carry on with the released module's
+            --  settings, so no new module may use the hardware alongside it.
+            Report_External_Error
+              ("A background task of a released module did not stop and may still be running. Restart Prunt to start "
+               & "again.",
+               Is_Fatal => False);
+            Started := False;
+            return;
+         end if;
+
          Active_Module_Instances :=
            Recursive_Module_Initialization
              (Report_Config_Error'Access, Active_Config_File, Log_Dependency_Tree => False);
@@ -1430,12 +1438,11 @@ package body Prunt.Controller is
          procedure Process_Next_Gcode_Item (Stopped : out Boolean) is
             use type Gcode_Queues.Queue_Item_Kind;
 
-            Line                            : Virtual_String;
-            Queue_Source                    : Gcode_Queues.Queue_Item_Source;
-            End_Of_Item                     : Boolean;
-            Queue_Stopped                   : Boolean;
-            Initial_Cancellation_Generation : Cancellation_Generation_Type;
-            Active_Planner                  : Planner_Wrapper;
+            Line           : Virtual_String;
+            Queue_Source   : Gcode_Queues.Queue_Item_Source;
+            End_Of_Item    : Boolean;
+            Queue_Stopped  : Boolean;
+            Active_Planner : Planner_Wrapper;
          begin
             My_Gcode_Queue.Get_Next_Line (Line, Queue_Source, End_Of_Item, Queue_Stopped);
 
@@ -1456,12 +1463,12 @@ package body Prunt.Controller is
                        File_Name   => Queue_Source.File_Name,
                        Line_Number => Queue_Source.Line_Number)));
 
-            Initial_Cancellation_Generation := Gcode_Cancellation_Barrier.Cancellation_Generation;
-
             Retry_Line : loop
-               --  Modules such as Motion enqueue planner input from inside their protected operations, and the step
-               --  generator takes those modules' locks to run pause handlers. Wait for planner space here, outside any
-               --  module and before starting the line, so a full queue during a pause cannot block the pause cycle.
+               --  Modules such as Motion enqueue planner input from inside their protected operations. The step
+               --  generator takes those modules' locks before it releases its current block, to run pause handlers and
+               --  block-end handlers such as M500's state catch-up, and a full queue can not drain until it does. Wait
+               --  for planner space here, outside any module and before starting the line, so that a line never waits
+               --  for queue space while holding a lock the step generator needs.
                My_Motion_Planner.Wait_For_Input_Space;
 
                select
@@ -1473,7 +1480,10 @@ package body Prunt.Controller is
                end select;
 
                begin
-                  if Gcode_Cancellation_Barrier.Cancellation_Generation /= Initial_Cancellation_Generation then
+                  --  The line was removed from the queue before Start_Line, so a cancellation may have run to
+                  --  completion in between without waiting for it. A completed cancellation has cleared the queue, and
+                  --  the queue stamps each line as it is removed, so a line from before that clear is dropped here.
+                  if My_Gcode_Queue.Line_Is_Stale (Queue_Source) then
                      Gcode_Cancellation_Barrier.Finish_Line;
                      Stopped := False;
                      return;
@@ -1565,7 +1575,13 @@ package body Prunt.Controller is
             Reset_Hardware;
             Shutdown_Command_Index := 0;
          elsif not Motion_Idle_Confirmed then
-            raise Hardware_Communication_Error with "Unable to confirm idle before shutdown.";
+            --  Soft_Halt could not confirm physical idle, for example after a board link failure or the death of the
+            --  step generator worker, so a stationary command might never complete. Keep the error that ended the
+            --  run, cut power and release the modules. A later explicit reload resets the board without idle.
+            My_Logger.Log ("Unable to confirm that motion stopped before shutdown.");
+            Cut_Smart_Plug_Power;
+            Clear_Active_Modules;
+            return;
          end if;
 
          --  The stopped generator cannot emit anything beyond the index returned by Soft_Halt.
@@ -2259,6 +2275,8 @@ package body Prunt.Controller is
    procedure Cancel_Gcode (Succeeded : out Boolean) is
       Executed_Corner_ID      : Planner_Corner_ID;
       Cancellation_Barrier_ID : Planner_Corner_ID;
+      Stop_Known              : Boolean;
+      Last_Command_Index      : Command_Index;
       Current_Position        : Position;
       Params                  : Motion_Planner.Kinematic_Parameters;
       Cancelled_Command_IDs   : Gcode_Command_ID_Vectors.Vector;
@@ -2314,19 +2332,31 @@ package body Prunt.Controller is
             Publish_Gcode_Command_Update (Command_ID, Cancelled);
          end loop;
 
+         --  Being paused only means the step generator has reached its pause point. The pause plan may still be
+         --  moving the machine and the hardware may still have seconds of queued commands, so stop the step generator,
+         --  which slews a moving plan to a stop, and wait for the hardware to execute everything it queued before
+         --  restarting from the reported position. That position also follows a position reset sent after the last
+         --  command, such as the one ending a homing move.
+         My_Step_Generator.Reset (Stop_Known, Last_Command_Index, Current_Position);
+         if not Stop_Known then
+            raise Hardware_Communication_Error with "Step generator stopped without confirming where it stopped.";
+         end if;
+         Wait_Until_Idle (Last_Command_Index);
+
+         --  The stopped step generator queues no further corners, so the handlers see the final executed state.
          Executed_Corner_ID := My_Step_Generator.Get_Last_Executed_Primary_Corner_ID;
          Cancellation_Barrier_ID := My_Motion_Planner.Get_Last_Assigned_Corner_ID;
-         Current_Position := Last_Command_Executed.Get_Current_Position;
          Handle_Cancellation_Handlers (Executed_Corner_ID, Cancellation_Barrier_ID, Current_Position);
 
          Params := Primary_Planner_State.Get_Last_Kinematic_Parameters;
 
-         My_Step_Generator.Reset;
          My_Motion_Planner.Reset;
          My_Pause_Motion_Planner.Reset;
 
-         Last_Command_Executed.Reset (Current_Position);
-         Idle_Notification_State.Abandon_Activities (Last_Command_Executed.Get);
+         --  The step generator keeps its command indices, so keep the executed index too. A position reset after
+         --  this, with no move following it, is recorded against the last queued command, which has already run.
+         Last_Command_Executed.Reset (Current_Position, Reset_Command_Index => False);
+         Idle_Notification_State.Abandon_Activities (Last_Command_Index);
 
          --  The planners and the step generator restart where the machine stopped, so the next move, or a pause
          --  before it, does not start from the origin.
@@ -2341,7 +2371,11 @@ package body Prunt.Controller is
          Succeeded := True;
          Gcode_Cancellation_Barrier.Finish_Cancellation;
       exception
-         when others =>
+         when E : others =>
+            --  The step generator may have stopped without being set up again, and the primary planner may still be
+            --  discarding its input, so G-code accepted from now on might never run. End the run with the error, as a
+            --  module that detects a hardware failure does, so that a reload sets everything up again.
+            Report_External_Error (E, Is_Fatal => False);
             Gcode_Cancellation_Barrier.Finish_Cancellation;
             raise;
       end;
@@ -2398,6 +2432,11 @@ package body Prunt.Controller is
    begin
       Pause_Planner_State.Set_Homed_Axes (Homed_Axes);
       Pause_Default_State.Set_Homed_Axes (Homed_Axes);
+      --  Every block tells the hardware it ends where the planner is, and the pause planner is still where the
+      --  previous pause plan left it. Move it to the pause position first, so the parameter change below does not
+      --  briefly give the hardware that old position, which a cancellation stopping here would keep. The machine is
+      --  already at the pause position, so the bounds check is left to the reset after the parameter change.
+      Pause_Planner.Flush_And_Reset_Position (Pause_Position, Ignore_Bounds => True);
       Pause_Planner.Flush_And_Change_Kinematic_Parameters (Params);
       --  Caps sent during an earlier pause must not carry over to this one.
       Pause_Planner.Change_Move_Limits (Motion_Planner.No_Motion_Limits);
@@ -2510,9 +2549,10 @@ package body Prunt.Controller is
    end Start_Corner;
 
    procedure Finish_Planner_Block
-     (Resetting_Data     : Extra_Block_Resetting_Data_Holders.Holder;
-      Next_Block_Pos     : Motor_Position;
-      Last_Command_Index : Command_Index)
+     (Resetting_Data       : Extra_Block_Resetting_Data_Holders.Holder;
+      Next_Block_Pos       : Position;
+      Next_Block_Motor_Pos : Motor_Position;
+      Last_Command_Index   : Command_Index)
    is
       function Block_Source return Gcode_Source;
 
@@ -2530,6 +2570,12 @@ package body Prunt.Controller is
          State_Catch_Up_Corner_ID => My_Step_Generator.Get_Last_Executed_Primary_Corner_ID,
          Source                   => Block_Source);
    begin
+      --  After a position reset or a homing move, the next block does not start at the last queued command's position.
+      --  Once that command has executed, the machine is where the next block starts, even if no move follows, so a
+      --  cancellation restarts there. Record it before the handlers below, which may wait for idle and then report
+      --  the position.
+      Last_Command_Executed.Record_Queued_Position (Last_Command_Index, Next_Block_Pos);
+
       if not Resetting_Data.Is_Empty then
          if Resetting_Data.Element in Gcode_Block_End_Data then
             declare
@@ -2564,7 +2610,7 @@ package body Prunt.Controller is
          end if;
       end if;
 
-      Reset_Position (Next_Block_Pos);
+      Reset_Position (Next_Block_Motor_Pos);
       Idle_Notification_State.Complete_Activity (Last_Command_Index);
    exception
       when Controller_Shutdown_Requested =>
@@ -2650,7 +2696,7 @@ package body Prunt.Controller is
          end return;
       end Read_Position;
 
-      procedure Reset (Pos : Position) is
+      procedure Reset (Pos : Position; Reset_Command_Index : Boolean) is
       begin
          if Executed_Command_Position_Ring_Capacity < 2 then
             raise Constraint_Error with "Executed_Command_Position_Ring_Capacity must be at least 2.";
@@ -2659,7 +2705,9 @@ package body Prunt.Controller is
          Pending_Position_Write_Slot := Pending_Position_Ring_Index'First;
          Pending_Position_Read_Slot := Pending_Position_Ring_Index'First;
 
-         Last_Command_Executed_Index := 0;
+         if Reset_Command_Index then
+            Last_Command_Executed_Index := 0;
+         end if;
          Write_Position (Current_Position_Data, Pos);
       end Reset;
 
@@ -2669,8 +2717,18 @@ package body Prunt.Controller is
          Slot            : Pending_Position_Slot renames Pending_Positions (Write_Slot);
       begin
          while Next_Write_Slot = Pending_Position_Read_Slot loop
-            --  We can delay here since the implementation should have a very full queue at this point.
-            delay 0.01;
+            if Command_Index (Pending_Positions (Previous_Slot (Write_Slot)).Index)
+              <= Command_Index (Last_Command_Executed_Index)
+            then
+               --  Every queued command has been reported executed, so the entries left were recorded after Report
+               --  last looked. Report changes nothing until a later command executes, which cannot happen before this
+               --  one is queued, so apply them here or the ring would never drain.
+               Current_Position_Data := Pending_Positions (Previous_Slot (Write_Slot)).Pos;
+               Pending_Position_Read_Slot := Write_Slot;
+            else
+               --  We can delay here since the implementation should have a very full queue at this point.
+               delay 0.01;
+            end if;
          end loop;
 
          Slot.Index := Atomic_Command_Index (Index);
@@ -2732,13 +2790,38 @@ package body Prunt.Controller is
       end Get;
 
       function Is_Idle return Boolean is
+         Write_Slot : constant Pending_Position_Ring_Index := Pending_Position_Write_Slot;
       begin
-         return Pending_Position_Read_Slot = Pending_Position_Write_Slot;
+         --  Entries recorded after their index was reported stay in the ring until a later command executes.
+         return
+           Pending_Position_Read_Slot = Write_Slot
+           or else
+             Command_Index (Pending_Positions (Previous_Slot (Write_Slot)).Index)
+             <= Command_Index (Last_Command_Executed_Index);
       end Is_Idle;
 
       function Get_Current_Position return Position is
+         Read_Slot  : constant Pending_Position_Ring_Index := Pending_Position_Read_Slot;
+         Executed   : constant Command_Index := Command_Index (Last_Command_Executed_Index);
+         Write_Slot : constant Pending_Position_Ring_Index := Pending_Position_Write_Slot;
+         Slot       : Pending_Position_Ring_Index := Read_Slot;
+         Result     : Position := Read_Position (Current_Position_Data);
       begin
-         return Read_Position (Current_Position_Data);
+         --  Report ignores an index it has already reported, but a block end records where the next block starts
+         --  against its last command, which may already have executed. That happens after a position reset with no
+         --  move following it, so apply such entries here. An entry can only be overwritten after Read_Slot has moved
+         --  past it, so the entries read here are intact if Read_Slot has not moved.
+         while Slot /= Write_Slot and then Command_Index (Pending_Positions (Slot).Index) <= Executed loop
+            Result := Read_Position (Pending_Positions (Slot).Pos);
+            Slot := Next_Slot (Slot);
+         end loop;
+
+         if Pending_Position_Read_Slot /= Read_Slot then
+            --  Report has applied entries since this started, so the committed position is the latest.
+            return Read_Position (Current_Position_Data);
+         end if;
+
+         return Result;
       end Get_Current_Position;
    end Last_Command_Executed;
 

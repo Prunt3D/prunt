@@ -82,15 +82,20 @@ generic
 
    with
      procedure Finish_Planner_Block
-       (Resetting_Data     : Planner.Flush_Resetting_Data_Type;
-        Next_Block_Pos     : Motor_Position;
-        Last_Command_Index : Command_Index);
+       (Resetting_Data       : Planner.Flush_Resetting_Data_Type;
+        Next_Block_Pos       : Position;
+        Next_Block_Motor_Pos : Motor_Position;
+        Last_Command_Index   : Command_Index);
 
    with
      procedure Finish_Pause_Planner_Block
-       (Resetting_Data     : Pause_Planner.Flush_Resetting_Data_Type;
-        Next_Block_Pos     : Motor_Position;
-        Last_Command_Index : Command_Index);
+       (Resetting_Data       : Pause_Planner.Flush_Resetting_Data_Type;
+        Next_Block_Pos       : Position;
+        Next_Block_Motor_Pos : Motor_Position;
+        Last_Command_Index   : Command_Index);
+   --  Called once a block's commands through Last_Command_Index are queued. The next block starts from Next_Block_Pos,
+   --  and Next_Block_Motor_Pos is that position transformed. After a position reset or a homing move it is not the
+   --  position of the last queued command.
 
    with function Is_Pause_Plan_Done (Resetting_Data : Pause_Planner.Flush_Resetting_Data_Type) return Boolean;
 
@@ -126,6 +131,13 @@ package Prunt.Step_Generator is
    procedure Reset;
    --  Reset the step generator state. This should be called when the machine is disabled or reset.
 
+   procedure Reset (Stop_Known : out Boolean; Last_Command_Index : out Command_Index; Stop_Position : out Position);
+   --  Reset as above and report where the worker stopped. A reset slews moving execution to a standstill, so the
+   --  worker can stop after the hardware has been sent commands it has not yet executed. Last_Command_Index is the
+   --  last command queued before the stop, and Stop_Position is where the machine stands once the hardware has
+   --  executed through it, in the coordinates the hardware was last given. Stop_Known is False, and the other values
+   --  are meaningless, if the worker terminated or lost hardware communication instead of stopping normally.
+
    procedure Soft_Halt;
    --  Slew to a safe stop, wait for the hardware to execute the stop, and reset the step generator. This blocks until
    --  the halt is complete. Raise Hardware_Communication_Error if physical idle could not be confirmed.
@@ -133,7 +145,8 @@ package Prunt.Step_Generator is
    procedure Soft_Halt (Idle_Confirmed : out Boolean; Last_Command_Index : out Command_Index);
    --  Stop the worker even after a hardware failure. Idle_Confirmed reports whether physical idle was acknowledged,
    --  and stays True if subsequent cleanup fails. Without that acknowledgement a failed or terminated worker returns
-   --  False. Last_Command_Index is the final command submitted before stopping.
+   --  False. Last_Command_Index is the final command submitted before stopping. If a reset has already stopped the
+   --  worker, this waits for the hardware to execute the commands it queued before that stop.
 
    procedure Pause;
    --  Request the step generator to pause execution. This call is non-blocking. Use Is_Paused to check if the pause
@@ -141,7 +154,9 @@ package Prunt.Step_Generator is
    procedure Resume;
    --  Request the step generator to resume execution from a paused state. Ignored while a soft halt is active.
    function Is_Paused return Boolean;
-   --  Returns True if the step generator is currently fully paused.
+   --  Returns True from the moment the step generator has queued the stop at its pause point until it returns to the
+   --  primary plan, which includes running the pause and resume plans. It does not mean the machine has stopped: the
+   --  hardware may still be executing queued commands, and the pause plan may still be moving it.
 
    function Get_Last_Executed_Primary_Corner_ID return Planner_Corner_ID;
    --  Returns the last primary planner corner whose final stepgen command has been queued.

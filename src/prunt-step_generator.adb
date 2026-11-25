@@ -28,6 +28,13 @@ package body Prunt.Step_Generator is
    --  Keep rounded PA catch-up commands below the exact hardware limit.
    Catch_Up_Numerical_Safety_Factor : constant Dimensionless := 0.999;
 
+   type Stop_Report is record
+      Known              : Boolean := True;
+      Last_Command_Index : Command_Index := 0;
+      Stop_Position      : Position := [others => 0.0 * mm];
+   end record;
+   --  Where the runner stopped. See the Reset overload that reports it.
+
    package Reset_Control is
       procedure Request;
       --  Request that the runner stop at the next reset check. If the runner is idle, acknowledge immediately.
@@ -39,12 +46,19 @@ package body Prunt.Step_Generator is
       procedure Mark_Running;
       --  Mark the runner as active after setup has completed.
 
-      procedure Acknowledge;
-      --  Mark the runner as stopped and clear any pending reset request.
+      procedure Acknowledge (Stop : Stop_Report);
+      --  Mark the runner as stopped at Stop and clear any pending reset request.
 
-      procedure Wait_For_Acknowledgement (Timeout : Duration; Acknowledged : out Boolean);
+      procedure Acknowledge_Termination;
+      --  Mark a terminated runner as stopped at an unknown point and clear any pending reset request.
+
+      procedure Get_Stop (Runner_Stopped : out Boolean; Stop : out Stop_Report);
+      --  Runner_Stopped is True when the runner has stopped and not been set up again, and Stop is where it stopped.
+
+      procedure Wait_For_Acknowledgement (Timeout : Duration; Acknowledged : out Boolean; Stop : out Stop_Report);
       --  Block until Request has been acknowledged or there was no active runner to reset. Acknowledged is False if
-      --  Timeout expired first.
+      --  Timeout expired first. Stop is where the runner last stopped, which stays valid while it is not running
+      --  because it queues nothing until the next setup.
    end Reset_Control;
 
    package body Reset_Control is
@@ -55,11 +69,13 @@ package body Prunt.Step_Generator is
       protected Lifecycle is
          procedure Request;
          procedure Mark_Running;
-         procedure Acknowledge;
-         entry Wait_For_Acknowledgement;
+         procedure Acknowledge (Stop : Stop_Report);
+         procedure Get_Stop (Runner_Stopped : out Boolean; Stop : out Stop_Report);
+         entry Wait_For_Acknowledgement (Stop : out Stop_Report);
       private
          Reset_Acknowledged : Boolean := True;
          Runner_Running     : Boolean := False;
+         Last_Stop          : Stop_Report;
       end Lifecycle;
 
       protected body Lifecycle is
@@ -81,16 +97,23 @@ package body Prunt.Step_Generator is
             Reset_Acknowledged := True;
          end Mark_Running;
 
-         procedure Acknowledge is
+         procedure Acknowledge (Stop : Stop_Report) is
          begin
             Runner_Running := False;
             Reset_Pending := False;
             Reset_Acknowledged := True;
+            Last_Stop := Stop;
          end Acknowledge;
 
-         entry Wait_For_Acknowledgement when Reset_Acknowledged is
+         procedure Get_Stop (Runner_Stopped : out Boolean; Stop : out Stop_Report) is
          begin
-            null;
+            Runner_Stopped := not Runner_Running;
+            Stop := Last_Stop;
+         end Get_Stop;
+
+         entry Wait_For_Acknowledgement (Stop : out Stop_Report) when Reset_Acknowledged is
+         begin
+            Stop := Last_Stop;
          end Wait_For_Acknowledgement;
       end Lifecycle;
 
@@ -107,19 +130,30 @@ package body Prunt.Step_Generator is
          Lifecycle.Mark_Running;
       end Mark_Running;
 
-      procedure Acknowledge is
+      procedure Acknowledge (Stop : Stop_Report) is
       begin
-         Lifecycle.Acknowledge;
+         Lifecycle.Acknowledge (Stop);
       end Acknowledge;
 
-      procedure Wait_For_Acknowledgement (Timeout : Duration; Acknowledged : out Boolean) is
+      procedure Acknowledge_Termination is
+      begin
+         Lifecycle.Acknowledge ((Known => False, others => <>));
+      end Acknowledge_Termination;
+
+      procedure Get_Stop (Runner_Stopped : out Boolean; Stop : out Stop_Report) is
+      begin
+         Lifecycle.Get_Stop (Runner_Stopped, Stop);
+      end Get_Stop;
+
+      procedure Wait_For_Acknowledgement (Timeout : Duration; Acknowledged : out Boolean; Stop : out Stop_Report) is
       begin
          select
-            Lifecycle.Wait_For_Acknowledgement;
+            Lifecycle.Wait_For_Acknowledgement (Stop);
             Acknowledged := True;
          or
             delay Timeout;
             Acknowledged := False;
+            Stop := (Known => False, others => <>);
          end select;
       end Wait_For_Acknowledgement;
    end Reset_Control;
@@ -166,20 +200,35 @@ package body Prunt.Step_Generator is
    Last_Executed_Primary_Corner_ID : Planner_Corner_ID := 0
    with Atomic, Volatile;
 
-   procedure Reset is
+   procedure Reset (Stop_Known : out Boolean; Last_Command_Index : out Command_Index; Stop_Position : out Position) is
       Acknowledged : Boolean;
+      Stop         : Stop_Report;
    begin
       Reset_Control.Request;
 
       loop
-         Reset_Control.Wait_For_Acknowledgement (0.1, Acknowledged);
+         Reset_Control.Wait_For_Acknowledgement (0.1, Acknowledged, Stop);
          exit when Acknowledged;
 
          if Runner'Terminated then
-            Reset_Control.Acknowledge;
+            Reset_Control.Acknowledge_Termination;
+            Stop := (Known => False, others => <>);
             exit;
          end if;
       end loop;
+
+      Stop_Known := Stop.Known;
+      Last_Command_Index := Stop.Last_Command_Index;
+      Stop_Position := Stop.Stop_Position;
+   end Reset;
+
+   procedure Reset is
+      Stop_Known         : Boolean;
+      Last_Command_Index : Command_Index;
+      Stop_Position      : Position;
+      pragma Unreferenced (Stop_Known, Last_Command_Index, Stop_Position);
+   begin
+      Reset (Stop_Known, Last_Command_Index, Stop_Position);
    end Reset;
 
    procedure Soft_Halt is
@@ -193,9 +242,30 @@ package body Prunt.Step_Generator is
    end Soft_Halt;
 
    procedure Soft_Halt (Idle_Confirmed : out Boolean; Last_Command_Index : out Command_Index) is
+      Runner_Stopped : Boolean;
+      Stop           : Stop_Report;
    begin
       Idle_Confirmed := False;
       Last_Command_Index := 0;
+
+      Reset_Control.Get_Stop (Runner_Stopped, Stop);
+      if Runner_Stopped then
+         --  A reset has already stopped the worker, for example a cancellation that could not confirm its stop. It
+         --  queues nothing until the next setup, so it can not acknowledge a halt, but the hardware may still be
+         --  executing what it queued.
+         Last_Command_Index := Stop.Last_Command_Index;
+         if Stop.Known then
+            begin
+               Wait_Until_Idle (Stop.Last_Command_Index);
+               Idle_Confirmed := True;
+            exception
+               when Hardware_Communication_Error =>
+                  null;
+            end;
+         end if;
+         return;
+      end if;
+
       Halt_Control.Request;
       Do_Halt := True;
       Do_Pause := True;
@@ -384,6 +454,8 @@ package body Prunt.Step_Generator is
    task body Runner is
       Commands         : Command_State;
       Active_Transform : Kinematic_Transform;
+      Stop_Known       : Boolean := True;
+      --  False once hardware communication has failed, as the hardware may never execute the queued commands.
 
       type Runner_Finalizer is new Ada.Finalization.Limited_Controlled with null record;
 
@@ -585,7 +657,13 @@ package body Prunt.Step_Generator is
          Do_Halt := False;
          Planner.Release (Block);
          Pause_Planner.Release (Pause_Block);
-         Reset_Control.Acknowledge;
+         --  Main only exits once the last queued command is a safe stop. Unless hardware communication failed,
+         --  Last_Queued_Position is then where the hardware will be after executing it: the slewed stop of a reset,
+         --  or the position the last finished block reset the hardware to.
+         Reset_Control.Acknowledge
+           ((Known              => Stop_Known,
+             Last_Command_Index => Commands.Current_Command_Index,
+             Stop_Position      => Commands.Last_Queued_Position));
          Commands.Extrusion_Check_Cycles_Remaining := 0;
 
          accept Setup
@@ -600,6 +678,7 @@ package body Prunt.Step_Generator is
             if Reset_Command_Index then
                Commands.Current_Command_Index := 0;
             end if;
+            Stop_Known := True;
             Reset_Control.Mark_Running;
          end Setup;
 
@@ -615,6 +694,7 @@ package body Prunt.Step_Generator is
                exit Main when Reset_Requested;
             exception
                when Hardware_Communication_Error =>
+                  Stop_Known := False;
                   loop
                      Halt_Control.Acknowledge (False, Commands.Current_Command_Index);
                      exit when Reset_Control.Pending;

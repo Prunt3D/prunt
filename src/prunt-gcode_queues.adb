@@ -81,7 +81,13 @@ package body Prunt.Gcode_Queues is
       begin
          Cancel_File;
          Cancel_Command;
+         Cancellation_Count := @ + 1;
       end Cancel_All;
+
+      function Line_Is_Stale (Source : Queue_Item_Source) return Boolean is
+      begin
+         return Source.Generation /= Cancellation_Count;
+      end Line_Is_Stale;
 
       function Get_Current_File return Virtual_String is
       begin
@@ -105,7 +111,7 @@ package body Prunt.Gcode_Queues is
       begin
          if Stop_Requested then
             Line := "";
-            Source := (Kind => Command_Item, Command_ID => 0);
+            Source := (Kind => Command_Item, Generation => Cancellation_Count, Command_ID => 0);
             End_Of_Item := False;
             Stopped := True;
             Stop_Requested := False;
@@ -120,7 +126,11 @@ package body Prunt.Gcode_Queues is
 
             Line := Conversions.To_Virtual_String (Mockable.Text_IO.Unbounded_IO.Get_Line (Current_File));
             Current_Line_Number := @ + 1;
-            Source := (Kind => File_Item, File_Name => Current_File_Name, Line_Number => Current_Line_Number);
+            Source :=
+              (Kind        => File_Item,
+               Generation  => Cancellation_Count,
+               File_Name   => Current_File_Name,
+               Line_Number => Current_Line_Number);
             End_Of_Item := Current_File.End_Of_File;
             Stopped := False;
 
@@ -131,7 +141,7 @@ package body Prunt.Gcode_Queues is
             end if;
          else
             Line := Current_Command;
-            Source := (Kind => Command_Item, Command_ID => Current_Command_ID);
+            Source := (Kind => Command_Item, Generation => Cancellation_Count, Command_ID => Current_Command_ID);
             End_Of_Item := True;
             Stopped := False;
             Current_Command := "";

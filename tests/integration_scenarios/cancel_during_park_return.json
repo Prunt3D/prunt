@@ -1,0 +1,63 @@
+{
+  "description": "Park the paused machine, resume, and cancel while the resume plan is moving back from the park position. The step generator still reports itself paused while the resume plan runs, so a cancellation that took the position then would leave the hardware labelled with a position the return move has since left, and the next move would miss its target.",
+  "config": {
+    "Motion": {
+      "Pause_Park": {
+        "Kind": {
+          "Selected": "Absolute_Park_Move",
+          "Children": {
+            "Absolute_Park_Move": {
+              "Absolute_Park_Move": {
+                "Out_Of_Bounds_Behavior": "CLIP_TO_BOUNDS",
+                "X_Position": 10.0,
+                "Y_Position": 5.0,
+                "Z_Target": {
+                  "Kind": {
+                    "Selected": "Absolute_Z_Position",
+                    "Children": {
+                      "Absolute_Z_Position": {
+                        "Z_Position": 0.0,
+                        "Avoid_Lowering_Z": true
+                      }
+                    }
+                  }
+                },
+                "E_Offset": 0.0,
+                "Feedrate": 50.0,
+                "Return_Feedrate": 10.0
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "actions": [
+    { "kind": "submit_gcode", "command": "G28" },
+    { "kind": "wait_idle", "timeout_s": 5.0 },
+    { "kind": "submit_gcode", "command": "G1 X60 Y30 F1200" },
+    { "kind": "wait_idle", "timeout_s": 20.0 },
+    { "kind": "pause" },
+    { "kind": "advance_by_s", "duration_s": 6.0 },
+    { "kind": "resume", "wait_until_resumed": false },
+    { "kind": "advance_by_s", "duration_s": 1.0 },
+    { "kind": "cancel_at_s", "time_s": 0.0 },
+    { "kind": "wait_idle", "timeout_s": 10.0 },
+    { "kind": "submit_gcode", "command": "G1 X60 Y30 F1200" },
+    { "kind": "wait_idle", "timeout_s": 20.0 }
+  ],
+  "expect": {
+    "final_position": { "X": 60.0, "Y": 30.0, "Z": 0.0, "E": 0.0 },
+    "position_tolerance": 0.05,
+    "sample_position_drops_below": { "X": 11.0 },
+    "max_position_offset": { "X": 0.001, "Y": 0.001, "Z": 0.001, "E": 0.001 },
+    "event_counts": { "pause": 3, "cancel": 2 },
+    "event_order": [
+      { "kind": "pause", "label": "pause_requested" },
+      { "kind": "pause", "label": "paused" },
+      { "kind": "pause", "label": "resume_requested" },
+      { "kind": "cancel", "label": "cancel_requested" },
+      { "kind": "cancel", "label": "cancel_completed" }
+    ]
+  }
+}

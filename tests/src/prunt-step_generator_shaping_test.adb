@@ -235,8 +235,8 @@ package body Prunt.Step_Generator_Shaping_Test is
          function Extrusion_Is_Allowed return Boolean
          is (True);
 
-         procedure Finish_Block (Data : Boolean; Pos : Motor_Position; Index : Command_Index) is
-            pragma Unreferenced (Data, Pos, Index);
+         procedure Finish_Block (Data : Boolean; Pos : Position; Motor_Pos : Motor_Position; Index : Command_Index) is
+            pragma Unreferenced (Data, Pos, Motor_Pos, Index);
          begin
             Block_Finishes := @ + 1;
             --  A pause requested during the final drain is serviced by the next dequeue.
@@ -245,8 +245,10 @@ package body Prunt.Step_Generator_Shaping_Test is
             end if;
          end Finish_Block;
 
-         procedure Finish_Pause_Block (Data : Boolean; Pos : Motor_Position; Index : Command_Index) is
-            pragma Unreferenced (Pos, Index);
+         procedure Finish_Pause_Block
+           (Data : Boolean; Pos : Position; Motor_Pos : Motor_Position; Index : Command_Index)
+         is
+            pragma Unreferenced (Pos, Motor_Pos, Index);
          begin
             if Data and then Resuming_Plan and then Timing /= During_Motion then
                Completion.Finish;

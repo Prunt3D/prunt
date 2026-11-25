@@ -177,13 +177,15 @@ package body Prunt.Step_Generator_Timing_Test is
          function Extrusion_Is_Allowed return Boolean
          is (True);
 
-         procedure Finish_Block (Data : Boolean; Pos : Motor_Position; Index : Command_Index) is
-            pragma Unreferenced (Data, Pos, Index);
+         procedure Finish_Block (Data : Boolean; Pos : Position; Motor_Pos : Motor_Position; Index : Command_Index) is
+            pragma Unreferenced (Data, Pos, Motor_Pos, Index);
          begin
             Completion.Finish;
          end Finish_Block;
 
-         procedure Finish_Pause_Block (Data : Boolean; Pos : Motor_Position; Index : Command_Index) is null;
+         procedure Finish_Pause_Block
+           (Data : Boolean; Pos : Position; Motor_Pos : Motor_Position; Index : Command_Index)
+         is null;
 
          procedure Handle_Pause (Pos : Position; Index : Command_Index) is
             pragma Unreferenced (Index);
@@ -507,13 +509,15 @@ package body Prunt.Step_Generator_Timing_Test is
             return False;
          end Pin_Motor;
 
-         procedure Finish_Block (Data : Boolean; Pos : Motor_Position; Index : Command_Index) is
-            pragma Unreferenced (Data, Pos, Index);
+         procedure Finish_Block (Data : Boolean; Pos : Position; Motor_Pos : Motor_Position; Index : Command_Index) is
+            pragma Unreferenced (Data, Pos, Motor_Pos, Index);
          begin
             Completion.Finish;
          end Finish_Block;
 
-         procedure Finish_Pause_Block (Data : Boolean; Pos : Motor_Position; Index : Command_Index) is null;
+         procedure Finish_Pause_Block
+           (Data : Boolean; Pos : Position; Motor_Pos : Motor_Position; Index : Command_Index)
+         is null;
          procedure Handle_Pause (Pos : Position; Index : Command_Index) is null;
          procedure Handle_Resume (Pos : Position; Index : Command_Index) is null;
          procedure Setup_Loop_Move (Data : Boolean) is null;

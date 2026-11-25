@@ -29,6 +29,11 @@ with Prunt.Default_Modules.Basic_Motor_Drivers;
 with Prunt.Default_Modules.Basic_Motor_Drivers.Test;
 with Prunt.Default_Modules.Blocking_Tracker;
 with Prunt.Default_Modules.Thermistors;
+with Prunt.Default_Modules.Thermistors.Test;
+with Prunt.Default_Modules.Tachometers;
+with Prunt.Default_Modules.Tachometers.Test;
+with Prunt.Default_Modules.Input_Switches;
+with Prunt.Default_Modules.Input_Switches.Test;
 with Prunt.Default_Modules.Heaters;
 with Prunt.Default_Modules.Heaters.Test;
 with Prunt.Default_Modules.Homing.No_Input_Switches_Test;
@@ -74,6 +79,7 @@ with Prunt.Step_Generator_Timing_Test;
 with Prunt.Thermistors.Test;
 with Prunt.Motion_Planner.Trajectory.Test;
 with Prunt.TMC2240_Test_UART;
+with Prunt.Worker_Release_Test_Support;
 with Trendy_Test.Reports;
 
 procedure Tests is
@@ -94,7 +100,9 @@ procedure Tests is
    package Machine_Idle_Timeout_Test_Default_Modules is new
      Prunt.Default_Modules
        (My_Controller_Generic_Types => Machine_Idle_Timeout_Test_Controller_Types,
-        My_Logger                   => Machine_Idle_Timeout_Test_Logger);
+        My_Logger                   => Machine_Idle_Timeout_Test_Logger,
+        Worker_Stop_Timeout         => 2.0);
+   --  A shorter worker stop timeout keeps the stalled-worker release tests quick.
    package Machine_Idle_Timeout_Test_Config_Saving is new Machine_Idle_Timeout_Test_Default_Modules.Config_Saving;
    package Cold_Extrusion_Thermistors is new
      Machine_Idle_Timeout_Test_Default_Modules.Thermistors
@@ -102,6 +110,17 @@ procedure Tests is
    package Cold_Extrusion_Blocking_Tracker is new Machine_Idle_Timeout_Test_Default_Modules.Blocking_Tracker;
    Heater_Disable_Count : Natural := 0;
    Fail_Heater_Start    : Boolean := False;
+   Heater_Current_Reads : Prunt.Worker_Release_Test_Support.Read_Fault;
+
+   function Get_Heater_Current
+     (Heater : Machine_Idle_Timeout_Test_Name; Requires_Fresh : Boolean) return Prunt.Current
+   is
+      pragma Unreferenced (Heater, Requires_Fresh);
+      use type Prunt.Current;
+   begin
+      Prunt.Worker_Release_Test_Support.Read (Heater_Current_Reads);
+      return 0.0 * Prunt.amp;
+   end Get_Heater_Current;
 
    procedure Reconfigure_Heater
      (Heater     : Machine_Idle_Timeout_Test_Name;
@@ -128,10 +147,10 @@ procedure Tests is
              (Reconfigure     => Reconfigure_Heater'Unrestricted_Access,
               Set_Temperature => Set_Heater_Temperature'Unrestricted_Access,
               Autotune        => null,
-              others          => <>)],
+              Get_Current     => Get_Heater_Current'Unrestricted_Access)],
         Thermistors_Module      => Cold_Extrusion_Thermistors,
         Blocking_Tracker_Module => Cold_Extrusion_Blocking_Tracker);
-   package Cold_Extrusion_Test is new Cold_Extrusion_Heaters.Test (Heater_Disable_Count, Fail_Heater_Start);
+   package Cold_Extrusion_Test is new
    package Excessive_Extrusion_Motor_Drivers is new Machine_Idle_Timeout_Test_Default_Modules.Motor_Drivers;
    package Motor_Drivers_Test is new Excessive_Extrusion_Motor_Drivers.Test;
    Basic_Motor_Power_Trace : VSS.Strings.Virtual_String;
@@ -281,6 +300,60 @@ procedure Tests is
        (Get_Report_Count   => Get_Timeout_Report_Count,
         Reset_Report_Count => Reset_Timeout_Report_Count);
 
+   Thermistor_Reads   : Prunt.Worker_Release_Test_Support.Read_Fault;
+   Tachometer_Reads   : Prunt.Worker_Release_Test_Support.Read_Fault;
+   Input_Switch_Reads : Prunt.Worker_Release_Test_Support.Read_Fault;
+   --  Each counts the reads its module's background worker makes and can make them fail.
+
+   procedure Reconfigure_Fault_Injected_Thermistor
+     (Thermistor : Machine_Idle_Timeout_Test_Name; Parameters : Prunt.Thermistors.Thermistor_Parameters)
+   is null;
+
+   function Get_Fault_Injected_Temperature
+     (Thermistor : Machine_Idle_Timeout_Test_Name; Requires_Fresh : Boolean) return Prunt.Temperature
+   is
+      pragma Unreferenced (Thermistor, Requires_Fresh);
+      use type Prunt.Temperature;
+   begin
+      Prunt.Worker_Release_Test_Support.Read (Thermistor_Reads);
+      return 20.0 * Prunt.celsius;
+   end Get_Fault_Injected_Temperature;
+
+   function Get_Fault_Injected_Pulse_Frequency
+     (Tachometer : Machine_Idle_Timeout_Test_Name; Requires_Fresh : Boolean) return Prunt.Frequency
+   is
+      pragma Unreferenced (Tachometer, Requires_Fresh);
+      use type Prunt.Frequency;
+   begin
+      Prunt.Worker_Release_Test_Support.Read (Tachometer_Reads);
+      return 0.0 * Prunt.hertz;
+   end Get_Fault_Injected_Pulse_Frequency;
+
+   function Get_Fault_Injected_Switch_State (Switch : Machine_Idle_Timeout_Test_Name) return Boolean is
+      pragma Unreferenced (Switch);
+   begin
+      Prunt.Worker_Release_Test_Support.Read (Input_Switch_Reads);
+      return False;
+   end Get_Fault_Injected_Switch_State;
+
+   package Fault_Injected_Thermistors is new
+     Machine_Idle_Timeout_Test_Default_Modules.Thermistors
+       (Thermistor_Hardware =>
+          [others =>
+             (Reconfigure     => Reconfigure_Fault_Injected_Thermistor'Unrestricted_Access,
+              Get_Temperature => Get_Fault_Injected_Temperature'Unrestricted_Access)]);
+   package Thermistors_Module_Test is new Fault_Injected_Thermistors.Test (Thermistor_Reads);
+   package Fault_Injected_Tachometers is new
+     Machine_Idle_Timeout_Test_Default_Modules.Tachometers
+       (Tachometer_Hardware =>
+          [others => (Get_Pulse_Frequency => Get_Fault_Injected_Pulse_Frequency'Unrestricted_Access)]);
+   package Tachometers_Module_Test is new Fault_Injected_Tachometers.Test (Tachometer_Reads);
+   package Fault_Injected_Input_Switches is new
+     Machine_Idle_Timeout_Test_Default_Modules.Input_Switches
+       (Input_Switch_Hardware =>
+          [others => (Visible_To_User => True, Get_State => Get_Fault_Injected_Switch_State'Unrestricted_Access)]);
+   package Input_Switches_Module_Test is new Fault_Injected_Input_Switches.Test (Input_Switch_Reads);
+
    type No_Input_Switch_Name is range 1 .. 0;
    --  Hardware without input switches, such as a board with only basic motor drivers.
    package No_Input_Switch_Controller_Types is new
@@ -377,6 +450,9 @@ begin
    Trendy_Test.Register (Cold_Extrusion_Test.All_Tests);
    Trendy_Test.Register (Excessive_Extrusion_Test.All_Tests);
    Trendy_Test.Register (TMC2240_Drivers_Test.All_Tests);
+   Trendy_Test.Register (Thermistors_Module_Test.All_Tests);
+   Trendy_Test.Register (Tachometers_Module_Test.All_Tests);
+   Trendy_Test.Register (Input_Switches_Module_Test.All_Tests);
    Trendy_Test.Register (No_Input_Switch_Homing_Test.All_Tests);
    Trendy_Test.Register (Moving_Averages_Float_Test.All_Tests);
    Trendy_Test.Register (Moving_Averages_Long_Float_Test.All_Tests);

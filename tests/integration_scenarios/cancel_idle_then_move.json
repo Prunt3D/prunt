@@ -1,0 +1,22 @@
+{
+  "description": "Cancel an idle machine at X=100, then send a move. Cancelling restarts the planners even with no motion in flight, and they must restart where the machine stopped. A primary planner restarted at the origin plans G1 X101 from X=0 while the hardware is still at X=100, so the first command jumps back toward zero.",
+  "config": {},
+  "actions": [
+    { "kind": "submit_gcode", "command": "G28" },
+    { "kind": "wait_idle", "timeout_s": 5.0 },
+    { "kind": "submit_gcode", "command": "G1 X100 F6000" },
+    { "kind": "wait_for_motion", "timeout_s": 10.0 },
+    { "kind": "wait_idle", "timeout_s": 20.0 },
+    { "kind": "cancel_at_s", "time_s": 0.0 },
+    { "kind": "wait_idle", "timeout_s": 10.0 },
+    { "kind": "submit_gcode", "command": "G1 X101 F600" },
+    { "kind": "wait_idle", "timeout_s": 20.0 }
+  ],
+  "expect": {
+    "final_position": { "X": 101.0, "Y": 0.0, "Z": 0.0, "E": 0.0 },
+    "position_tolerance": 0.05,
+    "max_sample_delta": { "X": 0.5, "Y": 0.01, "Z": 0.01, "E": 0.01 },
+    "max_position_offset": { "X": 0.001, "Y": 0.001, "Z": 0.001, "E": 0.001 },
+    "event_counts": { "cancel": 2 }
+  }
+}

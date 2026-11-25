@@ -413,7 +413,20 @@ package body Prunt.Default_Modules.Heaters is
    overriding
    procedure Finalize (Object : in out Extrusion_Temperature_Monitor_Wrapper) is
    begin
-      Object.Monitor.Stop;
+      begin
+         select
+            Object.Monitor.Stop;
+         or
+            delay Worker_Stop_Timeout;
+            --  The stalled monitor cannot revoke its permission, so revoke it here.
+            Extrusion_Allowed_Until := Ada.Real_Time.Time_First;
+            Abandon_Worker ("The extrusion temperature monitor");
+         end select;
+      exception
+         when Tasking_Error =>
+            --  A failed sensor read has already terminated the monitor, and its handler revoked the permission.
+            null;
+      end;
       while not Object.Monitor'Terminated loop
          delay 0.001;
       end loop;
@@ -450,7 +463,18 @@ package body Prunt.Default_Modules.Heaters is
    overriding
    procedure Finalize (Object : in out Current_Reporter_Wrapper) is
    begin
-      Object.Reporter.Stop;
+      begin
+         select
+            Object.Reporter.Stop;
+         or
+            delay Worker_Stop_Timeout;
+            Abandon_Worker ("The heater current reporter");
+         end select;
+      exception
+         when Tasking_Error =>
+            --  A failed current read has already terminated the reporter.
+            null;
+      end;
       while not Object.Reporter'Terminated loop
          delay 0.001;
       end loop;
@@ -460,21 +484,22 @@ package body Prunt.Default_Modules.Heaters is
       procedure Finalize is
          Failed : Boolean := False;
       begin
+         --  Disable the heaters before releasing the background workers. Releasing a worker waits for it to stop, so a
+         --  worker stalled in a sensor read or a failure while stopping one must not leave the last targets active.
+         if Started then
+            Started := False;
+            for H in Heater_Name loop
+               begin
+                  --  Disable control itself: a zero target can still leave an accumulated PID output active.
+                  Heater_Hardware (H).Reconfigure (H, (Kind => Disabled_Kind), Thermistor_Name'First);
+               exception
+                  when Hardware_Communication_Error =>
+                     Failed := True;
+               end;
+            end loop;
+         end if;
          Monitor := Extrusion_Temperature_Monitor_Pointers.Null_Ref;
          Current_Reporting := Current_Reporter_Pointers.Null_Ref;
-         if not Started then
-            return;
-         end if;
-         Started := False;
-         for H in Heater_Name loop
-            begin
-               --  Disable control itself: a zero target can still leave an accumulated PID output active.
-               Heater_Hardware (H).Reconfigure (H, (Kind => Disabled_Kind), Thermistor_Name'First);
-            exception
-               when Hardware_Communication_Error =>
-                  Failed := True;
-            end;
-         end loop;
          if Failed then
             raise Hardware_Communication_Error with "Unable to disable every heater.";
          end if;

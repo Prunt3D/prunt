@@ -437,7 +437,13 @@ package body Prunt.Default_Modules.Heaters.Test is
       Sensor_Ref  : My_Modules.Module_Instance_Shared_Pointers.Ref;
       Sensor_Weak : My_Modules.Module_Instance_Shared_Pointers.Weak_Ref;
       Planner     : Mock_Planner;
-      type Startup_State is (Unstarted, Started, Failed_Start, Failed_Release);
+      type Startup_State is
+        (Unstarted, Started, Failed_Start, Failed_Release, Failed_Monitor, Failed_Reporter, Stalled_Reporter);
+      subtype Started_State is Startup_State
+      with Static_Predicate => Started_State in Started | Failed_Monitor | Failed_Reporter | Stalled_Reporter;
+      --  Failed_Monitor and Failed_Reporter fail the first background read, so each worker ends before it can accept
+      --  Stop and release has to disable the heaters without stopping it. Stalled_Reporter blocks the first current
+      --  read, so release has to disable the heaters and then give up on the reporter.
 
       function Create_Heater return My_Modules.Module_Instance_Parent'Class;
       function Create_Sensor return My_Modules.Module_Instance_Parent'Class;
@@ -475,6 +481,13 @@ package body Prunt.Default_Modules.Heaters.Test is
                begin
                   Instance_Ref.Set (Create_Heater'Access);
                   Fail_Heater_Start := State = Failed_Start;
+                  Mock_Thermistors (Sensor_Ref.Get.Element.all).Set_Failed (State = Failed_Monitor);
+                  Current_Reads.Reset
+                    (Mode =>
+                       (case State is
+                          when Failed_Reporter  => Worker_Release_Test_Support.Fail,
+                          when Stalled_Reporter => Worker_Release_Test_Support.Stall,
+                          when others           => Worker_Release_Test_Support.Succeed));
                   if State /= Unstarted then
                      begin
                         Module_Instance (Instance_Ref.Get.Element.all).Start (Instance_Ref.Weak, Planner);
@@ -495,12 +508,21 @@ package body Prunt.Default_Modules.Heaters.Test is
                   Release_Failed := True;
             end;
             Fail_Heater_Start := False;
-            T.Assert (Release_Failed = (State = Failed_Release), "release must propagate cleanup failures");
+            Mock_Thermistors (Sensor_Ref.Get.Element.all).Set_Failed (False);
+            --  Fail the read an abandoned reporter is stalled in, which ends it.
+            Current_Reads.Reset (Mode => Worker_Release_Test_Support.Fail);
+            T.Assert
+              (Release_Failed = (State in Failed_Release | Stalled_Reporter),
+               "release must propagate heater cleanup failures, tolerate workers that already failed, and give up on "
+               & "stalled ones");
+            T.Assert
+              (Worker_Was_Abandoned or else State /= Stalled_Reporter,
+               "giving up on a stalled reporter must stop the controller from starting another run");
          end;
          T.Assert
            (Heater_Disable_Count = (if State in Unstarted | Failed_Release then 0 else Heater_Name'Range_Length),
             "release disables heaters after full or partial startup and leaves unstarted hardware alone");
-         if State = Started then
+         if State in Started_State then
             T.Assert (not Extrusion_Is_Allowed, "release joins the temperature monitor");
          end if;
       end loop;
@@ -508,6 +530,7 @@ package body Prunt.Default_Modules.Heaters.Test is
       Sensor_Ref.Set (Sensor_Weak);
       T.Assert (Sensor_Ref.Is_Null, "instance components must be finalized even when the release hook fails");
       Extrusion_Allowed_Until := Ada.Real_Time.Time_Last;
+      Current_Reads.Reset (Mode => Worker_Release_Test_Support.Succeed);
    end Test_Heater_Release;
 
    function All_Tests return Trendy_Test.Test_Group

@@ -67,6 +67,57 @@ package body Prunt.Gcode_Queues.Test is
       T.Assert (Q.Get_Current_Command = "", "Command not cancelled");
    end Test_Cancel_All;
 
+   procedure Test_Cancel_All_Makes_Dequeued_Lines_Stale (T : in out Trendy_Test.Operation'Class) is
+   begin
+      T.Register;
+
+      Succeeded      : Boolean;
+      Filename       : constant String := Prunt.Next_Test_Filename;
+      File           : Mockable.Text_IO.File_Type;
+      Line           : Virtual_String;
+      Command_Source : Queue_Item_Source;
+      File_Source    : Queue_Item_Source;
+      Next_Source    : Queue_Item_Source;
+      End_Of_Item    : Boolean;
+      Stopped        : Boolean;
+      Q              : Queue;
+
+      Mockable.Text_IO.Create (File, Mockable.Text_IO.Out_File, Filename);
+      File.Put_Line ("G1 X1");
+      File.Put_Line ("G1 X2");
+      File.Close;
+
+      Q.Try_Set_Command ("G28", 1, Succeeded);
+      T.Assert (Succeeded, "Failed to queue command");
+      Q.Get_Next_Line (Line, Command_Source, End_Of_Item, Stopped);
+      T.Assert (Line = "G28", "Wrong command line");
+      T.Assert (not Q.Line_Is_Stale (Command_Source), "Command should be current until Cancel_All");
+
+      Q.Try_Set_File (+Filename, Succeeded);
+      T.Assert (Succeeded, "Failed to queue file");
+      Q.Get_Next_Line (Line, File_Source, End_Of_Item, Stopped);
+      T.Assert (Line = "G1 X1", "Wrong file line");
+      T.Assert (not Q.Line_Is_Stale (File_Source), "File line should be current until Cancel_All");
+
+      --  A cancellation that completes after a line is dequeued, but before its consumer can hold cancellation off,
+      --  must leave that line recognisably stale even once new work is queued.
+      Q.Cancel_All;
+      T.Assert (Q.Line_Is_Stale (Command_Source), "Command dequeued before Cancel_All should be stale");
+      T.Assert (Q.Line_Is_Stale (File_Source), "File line dequeued before Cancel_All should be stale");
+
+      Q.Try_Set_Command ("G28", 2, Succeeded);
+      T.Assert (Succeeded, "Failed to queue command after Cancel_All");
+      Q.Get_Next_Line (Line, Next_Source, End_Of_Item, Stopped);
+      T.Assert (Next_Source.Command_ID = 2, "Wrong command after Cancel_All");
+      T.Assert (not Q.Line_Is_Stale (Next_Source), "Command dequeued after Cancel_All should be current");
+      T.Assert (Q.Line_Is_Stale (Command_Source), "Earlier command should stay stale");
+
+      --  Only Cancel_All starts a new generation, so a file cancelled by its own consumer does not drop other lines.
+      Q.Cancel_File;
+      Q.Cancel_Command;
+      T.Assert (not Q.Line_Is_Stale (Next_Source), "Cancel_File and Cancel_Command should not make lines stale");
+   end Test_Cancel_All_Makes_Dequeued_Lines_Stale;
+
    procedure Test_Cancel_Command (T : in out Trendy_Test.Operation'Class) is
    begin
       T.Register;
@@ -374,6 +425,7 @@ package body Prunt.Gcode_Queues.Test is
       return
         [Test_Barrier_False'Unrestricted_Access,
          Test_Cancel_All'Unrestricted_Access,
+         Test_Cancel_All_Makes_Dequeued_Lines_Stale'Unrestricted_Access,
          Test_Cancel_Command'Unrestricted_Access,
          Test_Cancel_File'Unrestricted_Access,
          Test_Cancel_File_No_File'Unrestricted_Access,

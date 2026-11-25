@@ -1806,8 +1806,117 @@ package body Prunt.Motion_Planner.Block_Ring_Test is
       end;
    end Test_Inter_Block_Retired_Cleanup_Error;
 
+   procedure Test_Restart_Start_Position (T : in out Trendy_Test.Operation'Class) is
+   begin
+      T.Register;
+      declare
+         type Motor_Name is (Motor);
+         type Motor_Map is array (Axis_Name, Motor_Name) of Curvature;
+         type Motor_Limits is array (Motor_Name) of Dimensionless;
+         package Planner is new
+           Motion_Planner.Planner
+             (Motor_Name,
+              Motor_Map,
+              Motor_Limits,
+              [others => 1.0],
+              Integer,
+              0,
+              Integer,
+              0.005 * s,
+              1.0 * s,
+              0.001 * s,
+              Max_Corners                    => 4,
+              Max_Corners_Extra_Data_Count   => 2,
+              Max_Corners_Extra_Data_Storage => 128,
+              Input_Queue_Length             => 16,
+              Allow_Blended_Entry            => Block_Allows_Blended_Entry);
+         Params    : constant Kinematic_Parameters :=
+           (Bounds                   =>
+              (Kind                                  => Rectangular_Workspace,
+               Lower_X | Lower_Y | Lower_Z | Lower_E => -100.0 * mm,
+               Upper_X | Upper_Y | Upper_Z | Upper_E => 100.0 * mm),
+            Tangential_Velocity_Max  => 100.0 * mm / s,
+            Axial_Velocity_Maxes     => [others => 100.0 * mm / s],
+            Axial_Acceleration_Maxes => [others => 1_000.0 * mm / s**2],
+            Axial_Jerk_Maxes         => [others => 10_000.0 * mm / s**3],
+            Axial_Snap_Maxes         => [others => 100_000.0 * mm / s**4],
+            Axial_Crackle_Maxes      => [others => 1_000_000.0 * mm / s**5],
+            others                   => <>);
+         use type Planner.Corners_Index;
+         Motor_Zero : constant Motor_Map := [others => [Motor => 0.0 / mm]];
+         --  Stopped and Finish are 60 degrees apart on a 60 mm circle around Center, and so is the origin, on the
+         --  far side. The counter-clockwise arc from Stopped to Finish stays in bounds. The same arc from the origin
+         --  passes X = 120, outside the workspace.
+         Arc_Y      : constant Length := 51.961_524_227_066_32 * mm;
+         Stopped    : constant Position := [X_Axis => 90.0 * mm, Y_Axis => Arc_Y, others => 0.0 * mm];
+         Finish     : constant Position := [X_Axis => 30.0 * mm, Y_Axis => Arc_Y, others => 0.0 * mm];
+         Center     : constant Position := [X_Axis => 60.0 * mm, others => 0.0 * mm];
+         Block      : Planner.Block_Handle;
+         Timed_Out  : Boolean;
+      begin
+         --  Startup leaves the planner at the origin. Move away from it before restarting.
+         Planner.Runner.Setup (Params, Motor_Zero);
+         Planner.Enqueue_Move (Stopped, 100.0 * mm / s);
+         Planner.Enqueue_Flush (1);
+         Planner.Dequeue (Block, Timed_Out);
+         T.Assert (not Timed_Out, "The move away from the origin is planned");
+         T.Assert (Planner.Next_Block_Pos (Block) = Stopped, "The move away from the origin ends at Stopped");
+         Planner.Release (Block);
+
+         --  Cancellation resets the planner and restarts it where the machine stopped, with no motion in flight.
+         Planner.Reset;
+         Planner.Runner.Setup (Params, Motor_Zero, In_Start_Position => Stopped);
+
+         --  A command that flushes without moving, such as M106, leaves the hardware at the block's end position.
+         Planner.Enqueue_Flush (2);
+         Planner.Dequeue (Block, Timed_Out);
+         T.Assert (not Timed_Out, "The empty block after the restart is planned");
+         T.Assert (Planner.Block_Start_Pos (Block) = Stopped, "The empty block starts where the machine stopped");
+         T.Assert (Planner.Next_Block_Pos (Block) = Stopped, "The empty block leaves the machine where it stopped");
+         Planner.Release (Block);
+
+         --  The preprocessor checks an arc's bounds from where the previous command ended.
+         begin
+            Planner.Enqueue_Helix (Pos => Finish, Center => Center, Clockwise => False, Feedrate => 100.0 * mm / s);
+         exception
+            when Planner.Out_Of_Bounds_Error =>
+               T.Fail ("The first arc after the restart is bounds checked from where the machine stopped");
+               raise;
+         end;
+         Planner.Enqueue_Flush (3);
+         Planner.Dequeue (Block, Timed_Out);
+         T.Assert (not Timed_Out, "The arc after the restart is planned");
+         T.Assert (Planner.Block_Start_Pos (Block) = Stopped, "The first move after the restart starts at Stopped");
+         T.Assert (Planner.Corner_Count (Block) = 2, "The arc is the block's only segment");
+         Planner.Prepare_Segment (Block, 2);
+         T.Assert
+           (abs (Planner.Segment_Pos_At_Time (Block, 2, 0.0 * s) - Stopped) < 1.0E-9 * mm,
+            "The first move after the restart is planned from where the machine stopped");
+         T.Assert (Planner.Next_Block_Pos (Block) = Finish, "The arc ends at its target");
+         Planner.Release (Block);
+         Planner.Reset;
+         abort Planner.Runner;
+      exception
+         when others =>
+            begin
+               Planner.Release (Block);
+            exception
+               when others =>
+                  null;
+            end;
+            select
+               delay 2.0;
+            then abort
+               Planner.Reset;
+            end select;
+            abort Planner.Runner;
+            raise;
+      end;
+   end Test_Restart_Start_Position;
+
    function All_Tests return Trendy_Test.Test_Group
-   is ([Test_Inter_Block_Streaming'Access,
+   is ([Test_Restart_Start_Position'Access,
+        Test_Inter_Block_Streaming'Access,
         Test_Inter_Block_Missed_Deadline'Access,
         Test_Inter_Block_Chain_Lifetime'Access,
         Test_Inter_Block_Declined_Successor'Access,

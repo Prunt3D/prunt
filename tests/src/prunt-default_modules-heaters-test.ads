@@ -18,10 +18,13 @@
 --------------------------------------------------
 
 with Trendy_Test;
+with Prunt.Worker_Release_Test_Support;
 
 generic
    Heater_Disable_Count : in out Natural;
    Fail_Heater_Start : in out Boolean;
+   Current_Reads : in out Prunt.Worker_Release_Test_Support.Read_Fault;
+   --  Counts the heater current reads and can make them fail or stall, which ends or stalls the current reporter.
 package Prunt.Default_Modules.Heaters.Test is
    function All_Tests return Trendy_Test.Test_Group;
 end Prunt.Default_Modules.Heaters.Test;

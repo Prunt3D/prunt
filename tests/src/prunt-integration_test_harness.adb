@@ -148,6 +148,9 @@ package body Prunt.Integration_Test_Harness is
       --  Largest distance, per axis, between the reported position and where the motors really are, at any executed
       --  command or now. A position reset never moves the motors, so a reset away from the current position offsets
       --  every later command until another reset undoes it. Homing that sets a new position offsets it too.
+      function Current_Position_Offset return Axis_Position;
+      --  Distance, per axis, between the reported position and where the motors really are now. Unlike
+      --  Max_Position_Offset this tells apart a homing offset that must persist from a later reset that undoes it.
       function Last_Executed return Command_Index;
       function Sample_Count return Natural;
       function Event_Count return Natural;
@@ -517,6 +520,11 @@ package body Prunt.Integration_Test_Harness is
       begin
          return [for Axis in Axis_Name => Long_Float'Max (Max_Command_Offset (Axis), abs Position_Offset (Axis))];
       end Max_Position_Offset;
+
+      function Current_Position_Offset return Axis_Position is
+      begin
+         return Position_Offset;
+      end Current_Position_Offset;
 
       function Last_Executed return Command_Index is
       begin
@@ -1154,6 +1162,9 @@ package body Prunt.Integration_Test_Harness is
       Log_Event ("cancel", "cancel_completed");
    end Run_Cancel_At;
 
+   Config_Saves_At_Record : Config.Save_Counter := 0;
+   --  The controller's count of stored config saves when the last "record_config_saves" action ran.
+
    procedure Run_Action
      (Action      : JSON_Value;
       Submit      :
@@ -1163,7 +1174,23 @@ package body Prunt.Integration_Test_Harness is
    is
       Kind : constant String := VSS.Strings.Conversions.To_UTF_8_String (Virtual_String'(Action.Get ("kind").Get));
    begin
-      if Kind = "submit_gcode" then
+      if Kind = "record_config_saves" then
+         --  Remember how many times the stored config has been saved, for a later "check_config_saves".
+         Config_Saves_At_Record := Controller_Instance.Get_Config_Save_Count;
+      elsif Kind = "check_config_saves" then
+         --  Check that the stored config has been saved "count" times since the last "record_config_saves".
+         declare
+            use type Config.Save_Counter;
+
+            Expected : constant Config.Save_Counter := Config.Save_Counter (Natural'(Action.Get ("count").Get));
+            Saves    : constant Config.Save_Counter :=
+              Controller_Instance.Get_Config_Save_Count - Config_Saves_At_Record;
+         begin
+            Assert
+              (Saves = Expected,
+               "The stored config was saved" & Saves'Image & " times, expected" & Expected'Image & ".");
+         end;
+      elsif Kind = "submit_gcode" then
          declare
             Command    : constant Virtual_String := Action.Get ("command").Get;
             Success    : Boolean := False;
@@ -1341,8 +1368,12 @@ package body Prunt.Integration_Test_Harness is
          end;
       elsif Kind = "resume" then
          declare
-            Timeout : Long_Float := 20.0;
+            Timeout            : Long_Float := 20.0;
+            Wait_Until_Resumed : Boolean := True;
          begin
+            if Action.Has_Field ("wait_until_resumed") then
+               Wait_Until_Resumed := Action.Get ("wait_until_resumed").Get;
+            end if;
             if Action.Has_Field ("timeout_s") then
                Timeout := Action.Get ("timeout_s").Get;
             end if;
@@ -1350,20 +1381,25 @@ package body Prunt.Integration_Test_Harness is
             Log_Event ("pause", "resume_requested");
             Controller_Instance.Resume_Stepgen;
 
-            declare
-               Deadline : constant Ada.Calendar.Time := Ada.Calendar."+" (Ada.Calendar.Clock, Duration (Timeout));
-            begin
-               --  As for pause. The step generator clears its paused state only after queueing the resume plan's last
-               --  command. When no motion follows the resume, a step can run out of commands before it reaches its
-               --  target time, and waiting for more would outlast the deadline.
-               while Controller_Instance.Stepgen_Paused loop
-                  Advance_By (0.01);
-                  delay 0.001;
-                  Assert (Ada.Calendar.Clock < Deadline, "Timed out waiting for resume.");
-               end loop;
-            end;
+            if Wait_Until_Resumed then
+               declare
+                  Deadline : constant Ada.Calendar.Time := Ada.Calendar."+" (Ada.Calendar.Clock, Duration (Timeout));
+               begin
+                  --  As for pause. The step generator clears its paused state only after queueing the resume plan's
+                  --  last command. When no motion follows the resume, a step can run out of commands before it
+                  --  reaches its target time, and waiting for more would outlast the deadline.
+                  while Controller_Instance.Stepgen_Paused loop
+                     Advance_By (0.01);
+                     delay 0.001;
+                     --  As for pause, a resume seen after the deadline counts.
+                     Assert
+                       (not Controller_Instance.Stepgen_Paused or else Ada.Calendar.Clock < Deadline,
+                        "Timed out waiting for resume.");
+                  end loop;
+               end;
 
-            Log_Event ("pause", "resumed");
+               Log_Event ("pause", "resumed");
+            end if;
          end;
       elsif Kind = "wait_idle" then
          declare
@@ -1472,6 +1508,35 @@ package body Prunt.Integration_Test_Harness is
             end Check_Axis;
          begin
             Expect.Get ("max_position_offset").Map_JSON_Object (Check_Axis'Access);
+         end;
+      end if;
+
+      if Expect.Has_Field ("final_position_offset") then
+         declare
+            Offset    : constant Axis_Position := Machine.Current_Position_Offset;
+            Tolerance : Long_Float := 0.01;
+
+            procedure Check_Axis (Name : Virtual_String; Value : JSON_Value);
+
+            procedure Check_Axis (Name : Virtual_String; Value : JSON_Value) is
+               Name_String : constant String := VSS.Strings.Conversions.To_UTF_8_String (Name);
+               Expected    : constant Long_Float := Value.Get;
+               Actual      : constant Long_Float := Axis_Value (Offset, Name_String);
+            begin
+               Assert
+                 (abs (Actual - Expected) <= Tolerance,
+                  "Axis "
+                  & Name_String
+                  & " reported position ended "
+                  & Image (Actual)
+                  & " from the motors, expected "
+                  & Image (Expected));
+            end Check_Axis;
+         begin
+            if Expect.Has_Field ("position_tolerance") then
+               Tolerance := Expect.Get ("position_tolerance").Get;
+            end if;
+            Expect.Get ("final_position_offset").Map_JSON_Object (Check_Axis'Access);
          end;
       end if;
 

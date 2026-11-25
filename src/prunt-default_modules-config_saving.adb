@@ -48,6 +48,9 @@ package body Prunt.Default_Modules.Config_Saving is
    procedure Process_After_Block (This : Config_Save_Event; Context : Block_End_Context'Class) is
       Instance : Module_Instance renames Module_Instance (This.Module_Instance_Ref.Get.Element.all);
    begin
+      --  This runs on the step generator, which keeps its planner block until this returns, and the catch-up and
+      --  preparation take the motion module's lock. That is only safe while no module operation waits for the planner
+      --  inside its lock, see Planner_State_Handler.
       Context.Wait_For_Idle;
       Context.Catch_Up_Planner_State;
       Context.Prepare_Config_For_Save;

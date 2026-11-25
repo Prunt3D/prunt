@@ -23,7 +23,13 @@ package Prunt.Gcode_Queues is
 
    type Queue_Item_Kind is (Command_Item, File_Item);
 
+   type Cancellation_Generation is mod 2**64;
+   --  Counts the calls to Queue.Cancel_All.
+
    type Queue_Item_Source (Kind : Queue_Item_Kind := Command_Item) is record
+      Generation : Cancellation_Generation := 0;
+      --  The queue's cancellation generation when the line was removed, captured in the same protected action.
+
       case Kind is
          when Command_Item =>
             Command_ID : Gcode_Command_ID := 0;
@@ -57,7 +63,13 @@ package Prunt.Gcode_Queues is
       --  Cancel the currently enqueued command.
 
       procedure Cancel_All;
-      --  Cancel all queued or running G-code and forget the current file.
+      --  Cancel all queued or running G-code and forget the current file. Every line already removed by Get_Next_Line
+      --  becomes stale, see Line_Is_Stale.
+
+      function Line_Is_Stale (Source : Queue_Item_Source) return Boolean;
+      --  Return True when Cancel_All has run since Get_Next_Line returned Source. A consumer that removes a line
+      --  before it can hold off cancellation uses this, once cancellation is held off, to drop a line that a
+      --  completed cancellation could not have waited for.
 
       function Get_Current_File return Virtual_String;
       --  Get the name of the currently running file. Returns empty string if no file is running.
@@ -83,6 +95,7 @@ package Prunt.Gcode_Queues is
       Current_Command_ID  : Gcode_Command_ID := 0;
       Current_Line_Number : File_Line_Count := 0;
       Stop_Requested      : Boolean := False;
+      Cancellation_Count  : Cancellation_Generation := 0;
    end Queue;
 
 end Prunt.Gcode_Queues;

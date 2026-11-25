@@ -218,10 +218,12 @@ package Prunt.Module_Types is
    --  Wait until hardware execution has reached the end of the completed block.
 
    procedure Catch_Up_Planner_State (This : Block_End_Context) is abstract;
-   --  Commit speculative module state through the last physically executed primary-planner corner.
+   --  Commit speculative module state through the last physically executed primary-planner corner. This takes the
+   --  lock of every Planner_State_Handler before the step generator releases the completed block.
 
    procedure Prepare_Config_For_Save (This : Block_End_Context) is abstract;
-   --  Ask registered modules to copy their current runtime settings into their persistent configuration handles.
+   --  Ask registered modules to copy their current runtime settings into their persistent configuration handles. This
+   --  takes the lock of every Config_Save_Preparer before the step generator releases the completed block.
 
    procedure Log (This : Block_End_Context; Message : Virtual_String) is abstract;
    --  Emit command output using the source associated with this block. Interactive commands send output to their web
@@ -278,12 +280,21 @@ package Prunt.Module_Types is
    --  where it is ready to do so. For example, a module might need to wait for heaters to heat back up.
 
    type Planner_State_Handler is synchronized interface;
+   --  The step generator calls Catch_Up_Planner_State and Prepare_Config_For_Save from block-end handlers such as
+   --  M500's, and calls pause handlers, before it releases its current planner block. A protected operation of a
+   --  Pause_Handler, Planner_State_Handler or Config_Save_Preparer must therefore never wait for queued motion to be
+   --  planned or executed while it holds the module's lock. Enqueueing planner input from inside the lock is safe only
+   --  because the G-code processor waits for 64 free input entries before each line, outside every module lock, so a
+   --  line that enqueues at most that many entries never waits for queue space. Corner data is also kept in a store
+   --  of the planner's Max_Corners_Extra_Data_Storage, by default 1 MB, which that wait does not reserve, so a line
+   --  that enqueues much corner data, or large items of it, may still wait for that store.
 
    procedure Catch_Up_Planner_State (This : in out Planner_State_Handler; Executed_Corner_ID : Planner_Corner_ID)
    is null;
    --  Commit pending module state anchored at or before Executed_Corner_ID.
 
    type Config_Save_Preparer is synchronized interface;
+   --  See Planner_State_Handler for what this module's protected operations may not wait for.
 
    procedure Prepare_Config_For_Save (This : in out Config_Save_Preparer) is null;
    --  Copy the module's current runtime settings into the configuration data used for saving.

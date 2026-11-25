@@ -137,12 +137,20 @@ package body Prunt.Default_Modules.TMC2240_Drivers is
 
    overriding
    procedure Finalize (Object : in out TMC_Motor_Manager) is
+      Stalled : Boolean := False;
    begin
       case Object.Kind is
          when TMC2240_UART_Kind =>
             if not Object.UART.Is_Null then
                begin
-                  Object.UART.Get.Stop;
+                  select
+                     Object.UART.Get.Stop;
+                  or
+                     delay Worker_Stop_Timeout;
+                     --  Record the abandonment before the disable below, which may itself fail.
+                     Abandoned_Worker := True;
+                     Stalled := True;
+                  end select;
                exception
                   when Tasking_Error =>
                      --  An exception escaping an entry body, such as a TMC_UART_Error from an unconfirmed write,
@@ -150,13 +158,20 @@ package body Prunt.Default_Modules.TMC2240_Drivers is
                      --  uses the UART, so the disable below must still be attempted.
                      null;
                end;
-               while not Object.UART.Get.Element.all'Terminated loop
-                  delay 0.001;
-               end loop;
+               if not Stalled then
+                  while not Object.UART.Get.Element.all'Terminated loop
+                     delay 0.001;
+                  end loop;
+               end if;
             end if;
             if Object.Started then
                Object.Started := False;
+               --  A stalled manager may still be in a UART call. Disabling the driver matters more than keeping the
+               --  UART to one caller, and the UART callbacks allow concurrent calls.
                Disable_Hardware (Object.Motor);
+            end if;
+            if Stalled then
+               Abandon_Worker ("The TMC2240 UART manager for motor " & Object.Motor'Image);
             end if;
 
          when others            =>

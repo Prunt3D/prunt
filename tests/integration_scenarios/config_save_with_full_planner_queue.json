@@ -1,0 +1,34 @@
+{
+  "description": "Run M500 from a G-code file while the G-code processor is waiting for space in the planner's full input queue. The M500 ends the first block, five stopped Y blocks fill the planner's block ring behind it, and plain X moves fill the input queue. The real-time delay lets the processor fill both queues while the machine is stalled on its hardware queue, so the processor is waiting to enqueue a G1 move when the step generator runs the M500 save after the first block, which takes the motion module's lock. The save must finish, store the config once, and motion must continue into the Y blocks (Y only moves after the save), then the cancellation must finish.",
+  "config": {},
+  "actions": [
+    { "kind": "submit_gcode", "command": "G28" },
+    { "kind": "wait_idle", "timeout_s": 5.0 },
+    { "kind": "record_config_saves" },
+    {
+      "kind": "submit_gcode_file",
+      "commands": [
+        "G1 X10 F600", "M207 S3", "M500",
+        "G1 Y10 F600", "M400", "G1 Y0 F600", "M400",
+        "G1 Y10 F600", "M400", "G1 Y0 F600", "M400",
+        "G1 Y10 F600", "M400"
+      ],
+      "repeated_commands": ["G1 X11 F600", "G1 X10.5 F600"],
+      "repeat_count": 1000
+    },
+    { "kind": "real_time_delay", "duration_s": 2.0 },
+    { "kind": "advance_by_s", "duration_s": 4.0 },
+    { "kind": "check_config_saves", "count": 1 },
+    { "kind": "cancel_at_s", "time_s": 0.0 },
+    { "kind": "wait_idle", "timeout_s": 10.0 }
+  ],
+  "expect": {
+    "sample_position_reaches": { "X": 9.95, "Y": 9.95 },
+    "max_sample_position": { "X": 10.05, "Y": 10.05 },
+    "event_counts": { "cancel": 2 },
+    "event_order": [
+      { "kind": "cancel", "label": "cancel_requested" },
+      { "kind": "cancel", "label": "cancel_completed" }
+    ]
+  }
+}

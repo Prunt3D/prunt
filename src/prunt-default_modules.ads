@@ -30,7 +30,16 @@ pragma Warnings (On, "unit ""Prunt.Status_Manager"" is not referenced");
 
 generic
    with package My_Controller_Generic_Types is new Prunt.Controller_Generic_Types (<>);
+   pragma Warnings (Off, "package ""My_Logger"" is not referenced");
+   --  Used by child units.
    with package My_Logger is new Prunt.Logger;
+   pragma Warnings (On, "package ""My_Logger"" is not referenced");
+   pragma Warnings (Off, "formal object ""Worker_Stop_Timeout"" is not referenced");
+   --  Used by child units.
+   Worker_Stop_Timeout : Duration := 5.0;
+   --  How long releasing a module waits for each of its background workers to accept Stop. A worker only takes longer
+   --  while it is stalled in a hardware call, and release then gives up on it instead of waiting forever.
+   pragma Warnings (On, "formal object ""Worker_Stop_Timeout"" is not referenced");
 package Prunt.Default_Modules is
    pragma Warnings (Off, "use clause for package ""My_Controller_Generic_Types"" has no effect");
    --  Used by child units.
@@ -40,4 +49,23 @@ package Prunt.Default_Modules is
    package My_Modules renames My_Controller_Generic_Types.My_Modules;
 
    subtype Planner_Interface is Module_Types.Planner_Interface;
+
+   function Worker_Was_Abandoned return Boolean;
+   --  Return True once releasing a module has given up on a stalled background worker. That worker may still return
+   --  from its hardware call and carry on with the settings of the released module, so no further run may start in
+   --  this process.
+
+private
+
+   Abandoned_Worker : Boolean := False
+   with Atomic;
+
+   function Worker_Was_Abandoned return Boolean
+   is (Abandoned_Worker);
+
+   procedure Abandon_Worker (Worker : String)
+   with No_Return;
+   --  Set Abandoned_Worker and raise Hardware_Communication_Error saying that Worker did not stop. Release then fails
+   --  through the usual cleanup-failure path.
+
 end Prunt.Default_Modules;

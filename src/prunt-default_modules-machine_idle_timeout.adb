@@ -158,7 +158,12 @@ package body Prunt.Default_Modules.Machine_Idle_Timeout is
    overriding
    procedure Finalize (Object : in out Inactivity_Watchdog_Wrapper) is
    begin
-      Object.Watchdog.Stop;
+      select
+         Object.Watchdog.Stop;
+      or
+         delay Worker_Stop_Timeout;
+         Abandon_Worker ("The inactivity watchdog");
+      end select;
    end Finalize;
 
    protected body Module_Instance is

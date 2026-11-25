@@ -1,0 +1,23 @@
+{
+  "description": "Move X to 100, re-home X, then cancel while idle. The harness homes X with Set_To_Value at 0, and Move_To_After is 0 too, so no move follows the position reset, which relabels the executed X=100 command as X=0. A cancellation that restarts from that command's planned position tells the still-homed machine it is at X=100, so every later X move ends 100 mm short: G1 X50 stops where X=-50 should be.",
+  "config": {},
+  "actions": [
+    { "kind": "submit_gcode", "command": "G28" },
+    { "kind": "wait_idle", "timeout_s": 5.0 },
+    { "kind": "submit_gcode", "command": "G1 X100 F6000" },
+    { "kind": "wait_for_motion", "timeout_s": 10.0 },
+    { "kind": "wait_idle", "timeout_s": 20.0 },
+    { "kind": "submit_gcode", "command": "G28 X" },
+    { "kind": "wait_idle", "timeout_s": 5.0 },
+    { "kind": "cancel_at_s", "time_s": 0.0 },
+    { "kind": "wait_idle", "timeout_s": 10.0 },
+    { "kind": "submit_gcode", "command": "G1 X50 F600" },
+    { "kind": "wait_idle", "timeout_s": 20.0 }
+  ],
+  "expect": {
+    "final_position": { "X": 50.0, "Y": 0.0, "Z": 0.0, "E": 0.0 },
+    "final_position_offset": { "X": -100.0, "Y": 0.0, "Z": 0.0, "E": 0.0 },
+    "position_tolerance": 0.05,
+    "event_counts": { "cancel": 2 }
+  }
+}

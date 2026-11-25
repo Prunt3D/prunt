@@ -53,9 +53,10 @@ private generic
 
    with
      procedure Finish_Block_Callback
-       (Resetting_Data     : Active_Planner.Flush_Resetting_Data_Type;
-        Next_Block_Pos     : Motor_Position;
-        Last_Command_Index : Command_Index);
+       (Resetting_Data       : Active_Planner.Flush_Resetting_Data_Type;
+        Next_Block_Pos       : Position;
+        Next_Block_Motor_Pos : Motor_Position;
+        Last_Command_Index   : Command_Index);
    --  Runs after all commands through the next stopped boundary have been queued and its shapers have drained.
 
    with procedure Publish_Corner_ID (Corner_ID : Planner_Corner_ID);

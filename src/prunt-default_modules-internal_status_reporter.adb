@@ -175,7 +175,12 @@ package body Prunt.Default_Modules.Internal_Status_Reporter is
    overriding
    procedure Finalize (Object : in out Status_Updater_Wrapper) is
    begin
-      Object.Updater.Stop;
+      select
+         Object.Updater.Stop;
+      or
+         delay Worker_Stop_Timeout;
+         Abandon_Worker ("The internal status reporter");
+      end select;
       --  This is valid since this wrapper will always exist inside a smart pointer. Specifically, we do not have to
       --  worry about the fact that 7.6.1(4) says tasks are stopped before finalization of a master since finalization
       --  here is not happening via finalization of a master.

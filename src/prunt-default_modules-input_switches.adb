@@ -138,7 +138,18 @@ package body Prunt.Default_Modules.Input_Switches is
    overriding
    procedure Finalize (Object : in out Status_Updater_Wrapper) is
    begin
-      Object.Updater.Stop;
+      select
+         Object.Updater.Stop;
+      or
+         delay Worker_Stop_Timeout;
+         Abandon_Worker ("The input switch status updater");
+      end select;
+   exception
+      when Tasking_Error =>
+         --  A failed switch state read, such as a Hardware_Communication_Error, has already terminated the updater and
+         --  was reported by the task termination handler. Release must still succeed so the controller can reset the
+         --  hardware.
+         null;
    end Finalize;
 
    protected body Module_Instance is
