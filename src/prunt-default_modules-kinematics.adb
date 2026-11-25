@@ -125,6 +125,340 @@ package body Prunt.Default_Modules.Kinematics is
       Instance.Apply_Runtime_Config (This.Updates);
    end Process_After_Block;
 
+   Largest_Limits : constant Motion_Planner.Motion_Limits :=
+     (Tangential_Acceleration_Max => Derivative_Limit_Max * mm / s**2,
+      Tangential_Jerk_Max         => Derivative_Limit_Max * mm / s**3,
+      Tangential_Snap_Max         => Derivative_Limit_Max * mm / s**4,
+      Tangential_Crackle_Max      => Derivative_Limit_Max * mm / s**5,
+      Axial_Acceleration_Maxes    => [others => Derivative_Limit_Max * mm / s**2],
+      Axial_Jerk_Maxes            => [others => Derivative_Limit_Max * mm / s**3],
+      Axial_Snap_Maxes            => [others => Derivative_Limit_Max * mm / s**4],
+      Axial_Crackle_Maxes         => [others => Derivative_Limit_Max * mm / s**5],
+      others                      => <>);
+   --  Caps which lower nothing but a derivative limit above Derivative_Limit_Max. The velocity caps are the defaults,
+   --  the largest representable speed.
+
+   function Bounded_Limits (Params : Motion_Planner.Kinematic_Parameters) return Motion_Planner.Kinematic_Parameters
+   is (Motion_Planner.Capped_Parameters (Params, Largest_Limits));
+   --  The planner's own capping, which takes the lower of each limit and its cap and so returns a limit which is not
+   --  above its cap as it is.
+
+   procedure Find_Slow_Limits
+     (Params : Motion_Planner.Kinematic_Parameters; Report : not null access procedure (Problem : Slow_Limit))
+   is
+      B : constant Dimensionless := Reach_Time / s;
+
+      Factors : constant array (Limited_Derivative) of Dimensionless :=
+        [Acceleration_Limit => B, Jerk_Limit => B**2, Snap_Limit => 2.0 * B**3, Crackle_Limit => 8.0 * B**4];
+      --  How many times its limit a speed may be.
+
+      Tangential_Speed : constant Dimensionless := Params.Tangential_Velocity_Max / (mm / s);
+
+      Largest_Axial_Speed : Dimensionless := 0.0;
+      Squares             : Dimensionless := 0.0;
+      Diagonal_Speed      : Dimensionless := 0.0;
+      --  The fastest speed along any direction which the axial velocity limits allow together: every axis at its
+      --  limit at once. With Ignore_E_In_XYZE, a move with XYZ travel is measured in XYZ alone and an E-only move in
+      --  E, so it is the faster of XYZ at their limits together and E at its own.
+
+      function In_Diagonal (Axis : Axis_Name) return Boolean
+      is (Axis /= E_Axis or else not Params.Ignore_E_In_XYZE);
+
+      procedure Check (Problem : Slow_Limit);
+      --  Report Problem, with its minimum filled in, if its limit is slow for its top speed.
+
+      procedure Check (Problem : Slow_Limit) is
+         Minimum : constant Dimensionless := (Problem.Top_Speed / (mm / s)) / Factors (Problem.Derivative);
+      begin
+         --  Written as a negated comparison so that NaN fails as well.
+         if not (Minimum <= Problem.Limit) then
+            Report ((Problem with delta Minimum => Minimum));
+         end if;
+      end Check;
+   begin
+      for Axis in Axis_Name when In_Diagonal (Axis) loop
+         Largest_Axial_Speed := Dimensionless'Max (Largest_Axial_Speed, Params.Axial_Velocity_Maxes (Axis) / (mm / s));
+      end loop;
+      if Largest_Axial_Speed > 0.0 then
+         --  Scaled before squaring so that limits near the largest representable value cannot overflow.
+         for Axis in Axis_Name when In_Diagonal (Axis) loop
+            Squares := @ + ((Params.Axial_Velocity_Maxes (Axis) / (mm / s)) / Largest_Axial_Speed)**2;
+         end loop;
+         Diagonal_Speed := Largest_Axial_Speed * Dimensionless_Math.Sqrt (Squares);
+      end if;
+      if not In_Diagonal (E_Axis) then
+         Diagonal_Speed := Dimensionless'Max (Diagonal_Speed, Params.Axial_Velocity_Maxes (E_Axis) / (mm / s));
+      end if;
+
+      for Axis in Axis_Name loop
+         declare
+            Axial_Speed : constant Dimensionless := Params.Axial_Velocity_Maxes (Axis) / (mm / s);
+            Top_Speed   : constant Velocity :=
+              (if Axis = E_Axis and then Params.Ignore_E_In_XYZE
+               then Axial_Speed
+               else Dimensionless'Min (Axial_Speed, Tangential_Speed))
+              * mm
+              / s;
+         begin
+            Check
+              ((Derivative => Acceleration_Limit,
+                Tangential => False,
+                Axis       => Axis,
+                Limit      => Params.Axial_Acceleration_Maxes (Axis) / (mm / s**2),
+                Top_Speed  => Top_Speed,
+                Minimum    => 0.0));
+            Check
+              ((Derivative => Jerk_Limit,
+                Tangential => False,
+                Axis       => Axis,
+                Limit      => Params.Axial_Jerk_Maxes (Axis) / (mm / s**3),
+                Top_Speed  => Top_Speed,
+                Minimum    => 0.0));
+            Check
+              ((Derivative => Snap_Limit,
+                Tangential => False,
+                Axis       => Axis,
+                Limit      => Params.Axial_Snap_Maxes (Axis) / (mm / s**4),
+                Top_Speed  => Top_Speed,
+                Minimum    => 0.0));
+            Check
+              ((Derivative => Crackle_Limit,
+                Tangential => False,
+                Axis       => Axis,
+                Limit      => Params.Axial_Crackle_Maxes (Axis) / (mm / s**5),
+                Top_Speed  => Top_Speed,
+                Minimum    => 0.0));
+         end;
+      end loop;
+
+      declare
+         Top_Speed : constant Velocity := Dimensionless'Min (Tangential_Speed, Diagonal_Speed) * mm / s;
+      begin
+         Check
+           ((Derivative => Acceleration_Limit,
+             Tangential => True,
+             Axis       => <>,
+             Limit      => Params.Tangential_Acceleration_Max / (mm / s**2),
+             Top_Speed  => Top_Speed,
+             Minimum    => 0.0));
+         Check
+           ((Derivative => Jerk_Limit,
+             Tangential => True,
+             Axis       => <>,
+             Limit      => Params.Tangential_Jerk_Max / (mm / s**3),
+             Top_Speed  => Top_Speed,
+             Minimum    => 0.0));
+         Check
+           ((Derivative => Snap_Limit,
+             Tangential => True,
+             Axis       => <>,
+             Limit      => Params.Tangential_Snap_Max / (mm / s**4),
+             Top_Speed  => Top_Speed,
+             Minimum    => 0.0));
+         Check
+           ((Derivative => Crackle_Limit,
+             Tangential => True,
+             Axis       => <>,
+             Limit      => Params.Tangential_Crackle_Max / (mm / s**5),
+             Top_Speed  => Top_Speed,
+             Minimum    => 0.0));
+      end;
+   end Find_Slow_Limits;
+
+   function Number_Image (Value : Dimensionless; Round_Up : Boolean := False) return String;
+   --  Value to four significant digits, the last of them rounded up if Round_Up, without an exponent where that is
+   --  not too long.
+
+   function Number_Image (Value : Dimensionless; Round_Up : Boolean := False) return String is
+      Exponent : Integer;
+      --  Of the first digit: Value is at least 10**Exponent and below 10**(Exponent + 1).
+      Mantissa : Dimensionless;
+      --  The four digits, as a whole number.
+   begin
+      --  Written as a negated comparison so that NaN takes this branch as well.
+      if not (Value > 0.0 and then Value <= Dimensionless'Last) then
+         return (if Value = 0.0 then "0" else Value'Image);
+      end if;
+
+      Exponent := Integer (Dimensionless'Floor (Dimensionless_Math.Log (Value, 10.0)));
+      --  A power of ten with a whole exponent which is not negative is exact up to 10**22, so a value of four digits
+      --  or fewer gives exactly those digits and rounding up leaves it alone.
+      Mantissa := (if Exponent >= 3 then Value / 10.0**(Exponent - 3) else Value * 10.0**(3 - Exponent));
+      Mantissa := (if Round_Up then Dimensionless'Ceiling (Mantissa) else Dimensionless'Rounding (Mantissa));
+      if Mantissa >= 10_000.0 then
+         Mantissa := Mantissa / 10.0;
+         Exponent := Exponent + 1;
+      elsif Mantissa < 1_000.0 then
+         --  The logarithm was rounded up to a whole number.
+         Mantissa := 1_000.0;
+      end if;
+
+      declare
+         Image : constant String := Integer'Image (Integer (Mantissa));
+         Four  : constant String (1 .. 4) := Image (Image'Last - 3 .. Image'Last);
+         Last  : Natural := 4;
+         --  The last of the four digits which is not a trailing zero, and at least the first.
+      begin
+         while Last > 1 and then Four (Last) = '0' loop
+            Last := Last - 1;
+         end loop;
+
+         if Exponent in 0 .. 8 then
+            --  All of the digits before the point, and those after it up to Last.
+            declare
+               Whole : constant String :=
+                 (if Exponent <= 3 then Four (1 .. Exponent + 1) else Four & [1 .. Exponent - 3 => '0']);
+            begin
+               return (if Last > Exponent + 1 then Whole & "." & Four (Exponent + 2 .. Last) else Whole);
+            end;
+         elsif Exponent in -4 .. -1 then
+            return "0." & [1 .. -Exponent - 1 => '0'] & Four (1 .. Last);
+         else
+            declare
+               Exponent_Image : constant String := Integer'Image (abs Exponent);
+            begin
+               return
+                 Four (1 .. 1)
+                 & (if Last > 1 then "." & Four (2 .. Last) else "")
+                 & (if Exponent < 0 then "E-" else "E")
+                 & Exponent_Image (Exponent_Image'First + 1 .. Exponent_Image'Last);
+            end;
+         end if;
+      end;
+   end Number_Image;
+
+   function Slow_Limit_Message (Problem : Slow_Limit) return String is
+      Seconds : constant Dimensionless :=
+        (Reach_Time / s)
+        * (case Problem.Derivative is
+             when Acceleration_Limit => 1.0,
+             when Jerk_Limit         => 2.0,
+             when Snap_Limit         => 4.0,
+             when Crackle_Limit      => 8.0);
+      --  How long the fastest ramp which a limit of Problem.Minimum alone allows takes to reach the top speed.
+
+      Name : constant String :=
+        (case Problem.Derivative is
+           when Acceleration_Limit => "acceleration",
+           when Jerk_Limit         => "jerk",
+           when Snap_Limit         => "snap",
+           when Crackle_Limit      => "crackle");
+
+      Unit : constant String :=
+        (case Problem.Derivative is
+           when Acceleration_Limit => " mm/s^2",
+           when Jerk_Limit         => " mm/s^3",
+           when Snap_Limit         => " mm/s^4",
+           when Crackle_Limit      => " mm/s^5");
+
+      Axis : constant String :=
+        (case Problem.Axis is
+           when X_Axis => "X",
+           when Y_Axis => "Y",
+           when Z_Axis => "Z",
+           when E_Axis => "E");
+
+      Limiting_Setting : constant String := (if Problem.Tangential then "tangential" else Axis & " axis");
+   begin
+      return
+        "The "
+        & Limiting_Setting
+        & " "
+        & Name
+        & " limit of "
+        & Number_Image (Problem.Limit)
+        & Unit
+        & " is too low: the "
+        & (if Problem.Tangential then "toolhead" else "axis")
+        & " would need more than "
+        & Number_Image (Seconds)
+        & " seconds to reach its top speed of "
+        & Number_Image (Problem.Top_Speed / (mm / s))
+        & " mm/s."
+        & (if Problem.Minimum <= Derivative_Limit_Max
+           then " It must be at least " & Number_Image (Problem.Minimum, Round_Up => True) & Unit & " for that speed."
+           else
+             --  No limit the planner is given can be high enough, so only a lower top speed helps. The top speed is
+             --  never above this velocity limit, so lowering it always does.
+             " A limit above "
+             & Number_Image (Derivative_Limit_Max)
+             & Unit
+             & " is treated as "
+             & Number_Image (Derivative_Limit_Max)
+             & Unit
+             & ", so lower the "
+             & Limiting_Setting
+             & " velocity limit to at most "
+             & Number_Image (Derivative_Limit_Max * ((Problem.Top_Speed / (mm / s)) / Problem.Minimum))
+             & " mm/s instead.");
+   end Slow_Limit_Message;
+
+   procedure Report_Slow_Limits
+     (Params              : Motion_Planner.Kinematic_Parameters;
+      Report_Config_Error : not null access procedure (Path : Config.Config_Path; Message : Virtual_String))
+   is
+      procedure Report (Problem : Slow_Limit);
+      --  Report Problem at the setting of its limit.
+
+      procedure Report (Problem : Slow_Limit) is
+         Kinematics_Path : constant My_Config_Paths.Path_Node_2 := My_Config_Paths.Root.Kinematics;
+      begin
+         Report_Config_Error
+           ((case Problem.Derivative is
+               when Acceleration_Limit =>
+                 (if Problem.Tangential
+                  then Kinematics_Path.Maximum_Tangential_Acceleration
+                  else Kinematics_Path.Axial_Acceleration_Limits (Problem.Axis)),
+               when Jerk_Limit         =>
+                 (if Problem.Tangential
+                  then Kinematics_Path.Maximum_Tangential_Jerk
+                  else Kinematics_Path.Axial_Jerk_Limits (Problem.Axis)),
+               when Snap_Limit         =>
+                 (if Problem.Tangential
+                  then Kinematics_Path.Maximum_Tangential_Snap
+                  else Kinematics_Path.Axial_Snap_Limits (Problem.Axis)),
+               when Crackle_Limit      =>
+                 (if Problem.Tangential
+                  then Kinematics_Path.Maximum_Tangential_Crackle
+                  else Kinematics_Path.Axial_Crackle_Limits (Problem.Axis))),
+            +Slow_Limit_Message (Problem));
+      end Report;
+   begin
+      Find_Slow_Limits (Params, Report'Access);
+   end Report_Slow_Limits;
+
+   procedure Check_No_Slow_Limits (Params : Motion_Planner.Kinematic_Parameters; Caps : Motion_Planner.Motion_Limits)
+   is
+      procedure Reject (Problem : Slow_Limit);
+
+      procedure Reject (Problem : Slow_Limit) is
+      begin
+         raise Gcode_Bad_Inputs_Error with Slow_Limit_Message (Problem);
+      end Reject;
+   begin
+      Find_Slow_Limits (Params, Reject'Access);
+      Find_Slow_Limits (Motion_Planner.Capped_Parameters (Params, Caps), Reject'Access);
+   end Check_No_Slow_Limits;
+
+   procedure Change_Planner_Parameters
+     (Planner                        : Planner_Interface'Class;
+      Self_Ref                       : My_Modules.Module_Instance_Shared_Pointers.Ref;
+      Params                         : Motion_Planner.Kinematic_Parameters;
+      Updates                        : Runtime_Kinematics_Updates;
+      Configured_Tangential_Velocity : Velocity)
+   is
+      Bounded : constant Motion_Planner.Kinematic_Parameters := Bounded_Limits (Params);
+   begin
+      Check_No_Slow_Limits
+        ((Bounded
+          with delta Tangential_Velocity_Max =>
+            Velocity'Max (Bounded.Tangential_Velocity_Max, Configured_Tangential_Velocity)),
+         Planner.Get_Move_Limits);
+      Planner.Flush_And_Change_Kinematic_Parameters
+        (Params     => Bounded,
+         Extra_Data => Kinematics_Config_Update'(Module_Instance_Ref => Self_Ref, Updates => Updates));
+   end Change_Planner_Parameters;
+
    function Build_Cornering_Parameters (Cornering : User_Config_Cornering) return Motion_Planner.Cornering_Parameters
    is
    begin
@@ -269,6 +603,8 @@ package body Prunt.Default_Modules.Kinematics is
               Continuous_Timing           => <>),
          Transform  => (Kind => Linear_Transform, others => <>));
    begin
+      Result.Parameters := Bounded_Limits (Result.Parameters);
+
       for M in Motor_Name loop
          declare
             Distance_Per_Unit  : constant Length := Motor_Drivers_Module_Instance.Distance_Per_Unit (M);
@@ -456,6 +792,7 @@ package body Prunt.Default_Modules.Kinematics is
                Motor_Drivers_Module_Instance.Set_Motor_Axis_Map
                  ([for Axis in Axis_Name =>
                      [for Motor in Motor_Name => Motor_Affects_Axis (Planner_Config.Transform, Motor, Axis)]]);
+               Report_Slow_Limits (Planner_Config.Parameters, Report_Config_Error);
             end;
 
             case Parsed_Config.Kinematics.Workspace_Bounds.Kind is
@@ -718,9 +1055,6 @@ package body Prunt.Default_Modules.Kinematics is
       E        : Gcode_Optional_Float;
       T        : Gcode_Arguments.Argument_Integer := 0)
    is
-      pragma Unsuppress (All_Checks);
-      --  Required so we get a Constraint_Error when we try to set an invalid value.
-
       Updates    : Runtime_Kinematics_Updates;
       New_Params : Motion_Planner.Kinematic_Parameters := Planner.Get_Last_Kinematic_Parameters;
       Updated    : Boolean := False;
@@ -731,13 +1065,11 @@ package body Prunt.Default_Modules.Kinematics is
          Limit : Velocity;
       begin
          if Value.Present then
-            begin
-               Limit := Value.Value * mm / s;
-            exception
-               when Constraint_Error =>
-                  raise Gcode_Bad_Inputs_Error with Axis'Image & " feedrate must be between 1.0E-6 and 1.0E100 mm/s.";
-            end;
-
+            --  Written as a negated membership so NaN fails as well.
+            if not (Value.Value in 1.0E-6 .. 1.0E100) then
+               raise Gcode_Bad_Inputs_Error with Axis'Image & " feedrate must be between 1.0E-6 and 1.0E100 mm/s.";
+            end if;
+            Limit := Value.Value * mm / s;
             Updates.Has_Axial_Velocity_Limit (Axis) := True;
             Updates.Axial_Velocity_Limits (Axis) := Limit;
             New_Params.Axial_Velocity_Maxes (Axis) := Limit;
@@ -757,9 +1089,8 @@ package body Prunt.Default_Modules.Kinematics is
 
       Reject_Overridden_Limits (This, Updates);
 
-      Planner.Flush_And_Change_Kinematic_Parameters
-        (Params     => New_Params,
-         Extra_Data => Kinematics_Config_Update'(Module_Instance_Ref => Self_Ref, Updates => Updates));
+      Change_Planner_Parameters
+        (Planner, Self_Ref, New_Params, Updates, This.Get_Config.Kinematics.Maximum_Tangential_Velocity);
    end Set_Max_Feedrate;
 
    procedure Set_Dynamic_Kinematic_Limits
@@ -772,64 +1103,52 @@ package body Prunt.Default_Modules.Kinematics is
       S        : Gcode_Optional_Float;
       C        : Gcode_Optional_Float)
    is
-      pragma Unsuppress (All_Checks);
-      --  Required so we get a Constraint_Error when we try to set an invalid value.
-
       Updates    : Runtime_Kinematics_Updates;
       New_Params : Motion_Planner.Kinematic_Parameters := Planner.Get_Last_Kinematic_Parameters;
       Updated    : Boolean := False;
+
+      procedure Check_Range (Value : Dimensionless; Name, Unit : String);
+      --  Reject a limit outside the range of its setting.
+
+      procedure Check_Range (Value : Dimensionless; Name, Unit : String) is
+      begin
+         --  Written as a negated membership so NaN fails as well.
+         if not (Value in 1.0E-6 .. 1.0E100) then
+            raise Gcode_Bad_Inputs_Error with Name & " must be between 1.0E-6 and 1.0E100 " & Unit & ".";
+         end if;
+      end Check_Range;
    begin
       if P /= "Prunt" then
          raise Gcode_Bad_Inputs_Error with "The P parameter must be set to ""Prunt"".";
       end if;
 
       if A.Present then
-         begin
-            Updates.Axial_Acceleration_Limits := [others => A.Value * mm / Prunt.s**2];
-         exception
-            when Constraint_Error =>
-               raise Gcode_Bad_Inputs_Error with "Acceleration limit must be between 1.0E-6 and 1.0E100 mm/s^2.";
-         end;
-
+         Check_Range (A.Value, "Acceleration limit", "mm/s^2");
+         Updates.Axial_Acceleration_Limits := [others => A.Value * mm / Prunt.s**2];
          Updates.Has_Axial_Acceleration_Limit := [others => True];
          New_Params.Axial_Acceleration_Maxes := Updates.Axial_Acceleration_Limits;
          Updated := True;
       end if;
 
       if J.Present then
-         begin
-            Updates.Axial_Jerk_Limits := [others => J.Value * mm / Prunt.s**3];
-         exception
-            when Constraint_Error =>
-               raise Gcode_Bad_Inputs_Error with "Jerk limit must be between 1.0E-6 and 1.0E100 mm/s^3.";
-         end;
-
+         Check_Range (J.Value, "Jerk limit", "mm/s^3");
+         Updates.Axial_Jerk_Limits := [others => J.Value * mm / Prunt.s**3];
          Updates.Has_Axial_Jerk_Limit := [others => True];
          New_Params.Axial_Jerk_Maxes := Updates.Axial_Jerk_Limits;
          Updated := True;
       end if;
 
       if S.Present then
-         begin
-            Updates.Axial_Snap_Limits := [others => S.Value * mm / Prunt.s**4];
-         exception
-            when Constraint_Error =>
-               raise Gcode_Bad_Inputs_Error with "Snap limit must be between 1.0E-6 and 1.0E100 mm/s^4.";
-         end;
-
+         Check_Range (S.Value, "Snap limit", "mm/s^4");
+         Updates.Axial_Snap_Limits := [others => S.Value * mm / Prunt.s**4];
          Updates.Has_Axial_Snap_Limit := [others => True];
          New_Params.Axial_Snap_Maxes := Updates.Axial_Snap_Limits;
          Updated := True;
       end if;
 
       if C.Present then
-         begin
-            Updates.Axial_Crackle_Limits := [others => C.Value * mm / Prunt.s**5];
-         exception
-            when Constraint_Error =>
-               raise Gcode_Bad_Inputs_Error with "Crackle limit must be between 1.0E-6 and 1.0E100 mm/s^5.";
-         end;
-
+         Check_Range (C.Value, "Crackle limit", "mm/s^5");
+         Updates.Axial_Crackle_Limits := [others => C.Value * mm / Prunt.s**5];
          Updates.Has_Axial_Crackle_Limit := [others => True];
          New_Params.Axial_Crackle_Maxes := Updates.Axial_Crackle_Limits;
          Updated := True;
@@ -841,9 +1160,8 @@ package body Prunt.Default_Modules.Kinematics is
 
       Reject_Overridden_Limits (This, Updates);
 
-      Planner.Flush_And_Change_Kinematic_Parameters
-        (Params     => New_Params,
-         Extra_Data => Kinematics_Config_Update'(Module_Instance_Ref => Self_Ref, Updates => Updates));
+      Change_Planner_Parameters
+        (Planner, Self_Ref, New_Params, Updates, This.Get_Config.Kinematics.Maximum_Tangential_Velocity);
    end Set_Dynamic_Kinematic_Limits;
 
    function Updated_Move_Limits
@@ -980,7 +1298,13 @@ package body Prunt.Default_Modules.Kinematics is
          raise Gcode_Bad_Inputs_Error with "The P parameter must be set to ""Prunt"".";
       end if;
 
-      Planner.Change_Move_Limits (Updated_Move_Limits (Planner.Get_Move_Limits, A, J, S, C, X, Y, Z, E));
+      declare
+         Limits : constant Motion_Planner.Motion_Limits :=
+           Updated_Move_Limits (Planner.Get_Move_Limits, A, J, S, C, X, Y, Z, E);
+      begin
+         Check_No_Slow_Limits (Planner.Get_Last_Kinematic_Parameters, Limits);
+         Planner.Change_Move_Limits (Limits);
+      end;
    end Set_Move_Limits;
 
 end Prunt.Default_Modules.Kinematics;

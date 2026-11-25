@@ -439,43 +439,57 @@ private
       --  This is the maximum rate at which the combined speed of all axes may change, measured along the path in the
       --  same way as the maximum tangential velocity. It limits how quickly the toolhead speeds up and slows down, but
       --  not how quickly it turns, which only the per-axis limits below control. The default of `1E100` disables it.
+      --  Values above `1E24` are treated as `1E24`. A value so low that the toolhead would need more than 30 seconds
+      --  to reach its top speed is rejected.
 
       Maximum_Tangential_Jerk : Jerk range 0.000_001 * mm / s**3 .. 1.0E100 * mm / s**3 := 1.0E100 * mm / s**3;
-      --  This is the maximum rate of change of the tangential acceleration. The default of `1E100` disables it.
+      --  This is the maximum rate of change of the tangential acceleration. The default of `1E100` disables it. Values
+      --  above `1E24` are treated as `1E24`. A value so low that the toolhead would need more than a minute to reach
+      --  its top speed is rejected.
 
       Maximum_Tangential_Snap : Snap range 0.000_001 * mm / s**4 .. 1.0E100 * mm / s**4 := 1.0E100 * mm / s**4;
-      --  This is the maximum rate of change of the tangential jerk. The default of `1E100` disables it.
+      --  This is the maximum rate of change of the tangential jerk. The default of `1E100` disables it. Values above
+      --  `1E24` are treated as `1E24`. A value so low that the toolhead would need more than two minutes to reach its
+      --  top speed is rejected.
 
       Maximum_Tangential_Crackle : Crackle range 0.000_001 * mm / s**5 .. 1.0E100 * mm / s**5 := 1.0E100 * mm / s**5;
-      --  This is the maximum rate of change of the tangential snap. The default of `1E100` disables it.
+      --  This is the maximum rate of change of the tangential snap. The default of `1E100` disables it. Values above
+      --  `1E24` are treated as `1E24`. A value so low that the toolhead would need more than four minutes to reach its
+      --  top speed is rejected.
 
       Axial_Velocity_Limits : User_Config_Axial_Velocity_Limits_Array := [others => 10.0 * mm / s];
       --  This sets the maximum speed for each individual axis.
 
       Axial_Acceleration_Limits : User_Config_Axial_Acceleration_Limits_Array := [others => 100.0 * mm / s**2];
       --  This sets the maximum acceleration for each individual axis. These values can be set to a very high value to
-      --  effectively disable this limit and rely solely on the higher order constraints below.
+      --  effectively disable this limit and rely solely on the higher order constraints below. Values above `1E24`
+      --  are treated as `1E24`. A value so low that the axis would need more than 30 seconds to reach its maximum
+      --  speed is rejected.
 
       Axial_Jerk_Limits : User_Config_Axial_Jerk_Limits_Array := [others => 100.0E2 * mm / s**3];
       --  This sets the maximum jerk for each individual axis. Jerk is the rate of change of acceleration. A good
       --  starting point for tuning is to set the jerk to 100 times the maximum acceleration. This can be achieved by
       --  placing the max acceleration values in these fields and appending E2 to them.
       --
-      --  This can be set to a very high value to effectively disable the limit.
+      --  This can be set to a very high value to effectively disable the limit. Values above `1E24` are treated as
+      --  `1E24`. A value so low that the axis would need more than a minute to reach its maximum speed is rejected.
 
       Axial_Snap_Limits : User_Config_Axial_Snap_Limits_Array := [others => 100.0E5 * mm / s**4];
       --  This sets the maximum snap for each individual axis. Snap is the rate of change of jerk. A good starting
       --  point for tuning is to set the snap to 100,000 times the maximum acceleration. This can be achieved by
       --  placing the max acceleration values in these fields and appending E5 to them.
       --
-      --  This can be set to a very high value to effectively disable the limit.
+      --  This can be set to a very high value to effectively disable the limit. Values above `1E24` are treated as
+      --  `1E24`. A value so low that the axis would need more than two minutes to reach its maximum speed is rejected.
 
       Axial_Crackle_Limits : User_Config_Axial_Crackle_Limits_Array := [others => 100.0E9 * mm / s**5];
       --  This sets the maximum crackle for each individual axis. Crackle is the rate of change of snap. A good
       --  starting point for tuning is to set the crackle to 1,000,000,000 times the maximum acceleration. This can be
       --  achieved by placing the max acceleration values in these fields and appending E9 to them.
       --
-      --  This can be set to a very high value to effectively disable the limit.
+      --  This can be set to a very high value to effectively disable the limit. Values above `1E24` are treated as
+      --  `1E24`. A value so low that the axis would need more than four minutes to reach its maximum speed is
+      --  rejected.
 
       Cornering : User_Config_Cornering := (others => <>);
       --  Select the corner-transition model and configure the parameters relevant to that model.
@@ -532,6 +546,78 @@ private
 
    --  Convert the selected user-config cornering branch to the corresponding planner parameters.
 
+   ------------------------------------------------------------------------------------------------------------------
+   --  Limits which the feedrate profile solvers can work with
+   --
+   --  Prunt.Motion_Planner.Trajectory.Solvers is verified for acceleration, jerk, snap and crackle limits up to
+   --  2**80, about 1.2E24, and for requests in which the highest speed can be reached in reasonable time under each
+   --  limit alone. A phase of a ramp which would have to last a day is cut short there, and the profile is then
+   --  rejected. This module keeps far away from both. The settings accept limits up to 1.0E100, which is how a limit
+   --  is disabled, but no limit above Derivative_Limit_Max is handed to the planner: Bounded_Limits lowers it to
+   --  that, which leaves it just as disabled. And no limit is accepted which is slow, as defined below, for the
+   --  speed it applies to.
+   --
+   --  With the top speed V and B = Reach_Time, a limit is slow if V is more than B times an acceleration limit,
+   --  B**2 times a jerk limit, 2 * B**3 times a snap limit or 8 * B**4 times a crackle limit. The fastest ramp from
+   --  rest to V which that limit alone allows then lasts longer than B, 2 * B, 4 * B or 8 * B: half a minute to four
+   --  minutes. A higher limit or a lower speed is never slow, so a limit may still be set very high to disable it.
+   --
+   --  The speed which an axis's limits are compared with is the lower of its own velocity limit and the tangential
+   --  one, since the planner divides both the axis's velocity limit and its derivative limits by the same component
+   --  of the direction of travel. For E it is E's own velocity limit when Ignore_E_In_XYZE is set, because the
+   --  tangential velocity is then measured in XYZ and does not bound the speed of E. The speed which the tangential
+   --  limits are compared with is the lower of the tangential velocity limit and the fastest speed along any
+   --  direction which the axial velocity limits allow together, which with Ignore_E_In_XYZE is the faster of XYZ
+   --  together and E alone, as E-only moves measure their speed in E.
+   ------------------------------------------------------------------------------------------------------------------
+
+   Derivative_Limit_Max : constant := 1.0E24;
+   --  The largest acceleration, jerk, snap or crackle limit which the planner is given, in mm/s**2 through mm/s**5.
+
+   function Bounded_Limits (Params : Motion_Planner.Kinematic_Parameters) return Motion_Planner.Kinematic_Parameters;
+   --  Params with each acceleration, jerk, snap and crackle limit above Derivative_Limit_Max lowered to it, and
+   --  everything else, the limits which are not above it included, exactly as it is.
+   --
+   --  Every set of parameters which this module hands to the planner has been through this: those built from the
+   --  configuration, in Build_Motion_Planner_Configuration, and those which M203 and M205 change, in
+   --  Change_Planner_Parameters. Nothing else gives the planner limits: other callers pass on parameters which
+   --  they took from it, and the caps of M204 only ever lower a limit. So no limit above Derivative_Limit_Max
+   --  reaches a solver, whatever the settings say.
+
+   Reach_Time : constant Time := 30.0 * s;
+
+   type Limited_Derivative is (Acceleration_Limit, Jerk_Limit, Snap_Limit, Crackle_Limit);
+
+   type Slow_Limit is record
+      Derivative : Limited_Derivative := Acceleration_Limit;
+      Tangential : Boolean := False;
+      --  The tangential limit, and otherwise the limit of Axis.
+      Axis       : Axis_Name := X_Axis;
+      Limit      : Dimensionless := 0.0;
+      --  The limit, in mm/s**2 through mm/s**5.
+      Top_Speed  : Velocity := 0.0 * mm / s;
+      --  The speed which it is too low for.
+      Minimum    : Dimensionless := 0.0;
+      --  The lowest limit which is not slow for Top_Speed.
+   end record;
+
+   procedure Find_Slow_Limits
+     (Params : Motion_Planner.Kinematic_Parameters; Report : not null access procedure (Problem : Slow_Limit));
+   --  Call Report for each acceleration, jerk, snap and crackle limit of Params which is slow.
+
+   function Slow_Limit_Message (Problem : Slow_Limit) return String;
+   --  What is wrong with the limit and what would put it right, for the user.
+
+   procedure Report_Slow_Limits
+     (Params              : Motion_Planner.Kinematic_Parameters;
+      Report_Config_Error : not null access procedure (Path : Config.Config_Path; Message : Virtual_String));
+   --  Report each slow limit of Params at the setting which holds it.
+
+   procedure Check_No_Slow_Limits (Params : Motion_Planner.Kinematic_Parameters; Caps : Motion_Planner.Motion_Limits);
+   --  Raise Gcode_Bad_Inputs_Error with the message of the first slow limit of Params, or of Params as Caps lower
+   --  them. Params must pass by themselves as well as with the caps, because g-code cancellation removes the caps and
+   --  a cap on a velocity can be what keeps a limit from being slow.
+
    type Axial_Update_Set is array (Axis_Name) of Boolean;
 
    type Runtime_Kinematics_Updates is record
@@ -555,6 +641,18 @@ private
    overriding
    procedure Process_After_Block (This : Kinematics_Config_Update; Context : Block_End_Context'Class);
    --  Apply kinematic-limit changes.
+
+   procedure Change_Planner_Parameters
+     (Planner                        : Planner_Interface'Class;
+      Self_Ref                       : My_Modules.Module_Instance_Shared_Pointers.Ref;
+      Params                         : Motion_Planner.Kinematic_Parameters;
+      Updates                        : Runtime_Kinematics_Updates;
+      Configured_Tangential_Velocity : Velocity);
+   --  Give the planner Params with their limits bounded, as M203 or M205 leaves them, and have Updates applied to
+   --  the configuration once the planner has changed over. Raises Gcode_Bad_Inputs_Error instead if a limit would
+   --  then be slow. Updates holds the values as they were given, which is what M500 saves. The check uses the
+   --  tangential velocity limit of the configuration where the planner's is lower, as the controller lowers it on a
+   --  linear delta to what the motors allow, so that M500 never saves limits which loading the configuration rejects.
 
    function Build_Motion_Planner_Configuration
      (Config : User_Config; Motor_Drivers_Module_Instance : Motor_Drivers_Module.Module_Instance_Interface'Class)
@@ -580,6 +678,9 @@ private
    --  Set maximum axial feedrates. May be saved using `M500`. Feedrates fixed by a configuration override cannot be
    --  changed.
    --
+   --  A feedrate is rejected if the axis could not reach it within 30 seconds under its acceleration limit, or within
+   --  one, two or four minutes under its jerk, snap or crackle limit.
+   --
    --  Only tool zero is supported by the `T` parameter.
 
    procedure Set_Dynamic_Kinematic_Limits
@@ -600,6 +701,10 @@ private
    with Annotate => (Prunt_Config, Gcode_Command, "M205");
    --  Set dynamic kinematic limits. May be saved using `M500`. Limits fixed by a configuration override cannot be
    --  changed.
+   --
+   --  Each limit must be between 1.0E-6 and 1.0E100, and a limit above 1.0E24 is treated as 1.0E24. A limit is
+   --  rejected if an axis could not reach its maximum feedrate within 30 seconds under an acceleration limit that
+   --  low, or within one, two or four minutes under such a jerk, snap or crackle limit.
    --
    --  This command differs significantly from `M205` in Marlin, so `P"Prunt"` must always be present to prevent
    --  conflicts.
@@ -648,6 +753,10 @@ private
    --
    --  Each move keeps to its own caps. A rounded corner keeps to the lower caps of the two moves it joins, so changing
    --  caps between moves never stops the machine.
+   --
+   --  A cap is rejected if it lowers a limit so far that the axis, or the toolhead for a tangential cap, could not
+   --  reach its top speed within 30 seconds under the acceleration limit, or within one, two or four minutes under
+   --  the jerk, snap or crackle limit.
    --
    --  This command differs significantly from `M204` in Marlin, so `P"Prunt"` must always be present to prevent
    --  conflicts.

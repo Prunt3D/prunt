@@ -19,6 +19,7 @@
 
 with Trendy_Test; use Trendy_Test;
 with Prunt.JSON;
+with Prunt.Mockable.Text_IO;
 with Prunt.Motion_Planner;
 with Prunt.Worker_Release_Test_Support;
 with VSS.Strings.Conversions;
@@ -119,6 +120,884 @@ package body Prunt.Default_Modules.Kinematics.Test is
       T.Assert (Limits = Motion_Planner.No_Motion_Limits, "Rejected arguments change nothing");
    end Test_Updated_Move_Limits;
 
+   ------------------------------------------------------------------------------------------------------------------
+   --  Limits which are too low for the speed they apply to, and limits above what the planner is given
+   ------------------------------------------------------------------------------------------------------------------
+
+   function Fast_Parameters return Motion_Planner.Kinematic_Parameters
+   is ((Tangential_Velocity_Max     => 300.0 * mm / s,
+        Tangential_Acceleration_Max => 1.0E24 * mm / s**2,
+        Tangential_Jerk_Max         => 1.0E24 * mm / s**3,
+        Tangential_Snap_Max         => 1.0E24 * mm / s**4,
+        Tangential_Crackle_Max      => 1.0E24 * mm / s**5,
+        Axial_Velocity_Maxes        => [others => 300.0 * mm / s],
+        Axial_Acceleration_Maxes    => [others => 3_000.0 * mm / s**2],
+        Axial_Jerk_Maxes            => [others => 3.0E5 * mm / s**3],
+        Axial_Snap_Maxes            => [others => 3.0E8 * mm / s**4],
+        Axial_Crackle_Maxes         => [others => 3.0E11 * mm / s**5],
+        others                      => <>));
+   --  Parameters in which every limit is far from slow.
+
+   Problems      : array (1 .. 40) of Slow_Limit;
+   Problem_Count : Natural := 0;
+   --  The slow limits which the last call of Find reported.
+
+   procedure Collect (Problem : Slow_Limit);
+
+   procedure Collect (Problem : Slow_Limit) is
+   begin
+      Problem_Count := Problem_Count + 1;
+      Problems (Problem_Count) := Problem;
+   end Collect;
+
+   procedure Find (Params : Motion_Planner.Kinematic_Parameters);
+
+   procedure Find (Params : Motion_Planner.Kinematic_Parameters) is
+   begin
+      Problem_Count := 0;
+      Find_Slow_Limits (Params, Collect'Access);
+   end Find;
+
+   function Only_Problem_Is
+     (Derivative : Limited_Derivative; Tangential : Boolean; Axis : Axis_Name; Top_Speed : Velocity) return Boolean
+   is (Problem_Count = 1
+       and then Problems (1).Derivative = Derivative
+       and then Problems (1).Tangential = Tangential
+       and then (Tangential or else Problems (1).Axis = Axis)
+       and then Problems (1).Top_Speed = Top_Speed);
+
+   procedure Test_Find_Slow_Limits (T : in out Trendy_Test.Operation'Class);
+
+   procedure Test_Find_Slow_Limits (T : in out Trendy_Test.Operation'Class) is
+      Params : Motion_Planner.Kinematic_Parameters := Fast_Parameters;
+   begin
+      T.Register (Parallelize => False);
+
+      Find (Params);
+      T.Assert (Problem_Count = 0, "Ordinary limits are not slow");
+
+      --  Acceleration: the speed may be 30 times the limit.
+      Params.Axial_Acceleration_Maxes (X_Axis) := 10.0 * mm / s**2;
+      Find (Params);
+      T.Assert (Problem_Count = 0, "300 mm/s is reached in exactly 30 s at 10 mm/s^2, which is accepted");
+      Params.Axial_Acceleration_Maxes (X_Axis) := 9.99 * mm / s**2;
+      Find (Params);
+      T.Assert
+        (Only_Problem_Is (Acceleration_Limit, False, X_Axis, 300.0 * mm / s)
+         and then Problems (1).Minimum = 10.0
+         and then Problems (1).Limit = 9.99,
+         "An acceleration limit below a thirtieth of the axis's speed is slow, and nothing else is reported");
+
+      --  Jerk: 30**2 times.
+      Params := Fast_Parameters;
+      Params.Tangential_Velocity_Max := 900.0 * mm / s;
+      Params.Axial_Velocity_Maxes := [others => 900.0 * mm / s];
+      Params.Axial_Jerk_Maxes (Y_Axis) := 1.0 * mm / s**3;
+      Find (Params);
+      T.Assert (Problem_Count = 0, "A jerk limit of the speed over 900 is accepted");
+      Params.Axial_Jerk_Maxes (Y_Axis) := 0.999 * mm / s**3;
+      Find (Params);
+      T.Assert
+        (Only_Problem_Is (Jerk_Limit, False, Y_Axis, 900.0 * mm / s) and then Problems (1).Minimum = 1.0,
+         "A jerk limit below the speed over 900 is slow");
+
+      --  Snap: 2 * 30**3 times.
+      Params := Fast_Parameters;
+      Params.Tangential_Velocity_Max := 54_000.0 * mm / s;
+      Params.Axial_Velocity_Maxes := [others => 54_000.0 * mm / s];
+      Params.Axial_Snap_Maxes (Z_Axis) := 1.0 * mm / s**4;
+      Find (Params);
+      T.Assert (Problem_Count = 0, "A snap limit of the speed over 54000 is accepted");
+      Params.Axial_Snap_Maxes (Z_Axis) := 0.999 * mm / s**4;
+      Find (Params);
+      T.Assert
+        (Only_Problem_Is (Snap_Limit, False, Z_Axis, 54_000.0 * mm / s) and then Problems (1).Minimum = 1.0,
+         "A snap limit below the speed over 54000 is slow");
+
+      --  Crackle: 8 * 30**4 times.
+      Params := Fast_Parameters;
+      Params.Tangential_Velocity_Max := 6_480_000.0 * mm / s;
+      Params.Axial_Velocity_Maxes := [others => 6_480_000.0 * mm / s];
+      Params.Axial_Acceleration_Maxes := [others => 1.0E6 * mm / s**2];
+      Params.Axial_Crackle_Maxes (E_Axis) := 1.0 * mm / s**5;
+      Find (Params);
+      T.Assert (Problem_Count = 0, "A crackle limit of the speed over 6480000 is accepted");
+      Params.Axial_Crackle_Maxes (E_Axis) := 0.999 * mm / s**5;
+      Find (Params);
+      T.Assert
+        (Only_Problem_Is (Crackle_Limit, False, E_Axis, 6_480_000.0 * mm / s) and then Problems (1).Minimum = 1.0,
+         "A crackle limit below the speed over 6480000 is slow");
+
+      --  The tangential limits, against the tangential velocity limit.
+      Params := Fast_Parameters;
+      Params.Tangential_Acceleration_Max := 10.0 * mm / s**2;
+      Find (Params);
+      T.Assert (Problem_Count = 0, "A tangential acceleration limit of a thirtieth of the top speed is accepted");
+      Params.Tangential_Acceleration_Max := 9.99 * mm / s**2;
+      Params.Tangential_Jerk_Max := 0.3 * mm / s**3;
+      Params.Tangential_Snap_Max := 0.005 * mm / s**4;
+      Params.Tangential_Crackle_Max := 0.000_04 * mm / s**5;
+      Find (Params);
+      T.Assert
+        (Problem_Count = 4
+         and then (for all I in 1 .. 4 => Problems (I).Tangential and then Problems (I).Top_Speed = 300.0 * mm / s)
+         and then Problems (1).Derivative = Acceleration_Limit
+         and then Problems (2).Derivative = Jerk_Limit
+         and then Problems (3).Derivative = Snap_Limit
+         and then Problems (4).Derivative = Crackle_Limit,
+         "Each tangential limit is slow below its own share of the tangential top speed");
+
+      --  With the tangential velocity limit disabled the toolhead is as fast as the axes allow together.
+      Params := Fast_Parameters;
+      Params.Tangential_Velocity_Max := 1.0E100 * mm / s;
+      Params.Axial_Velocity_Maxes :=
+        [X_Axis => 300.0 * mm / s, Y_Axis => 400.0 * mm / s, Z_Axis => 1.0E-6 * mm / s, E_Axis => 1.0E-6 * mm / s];
+      Params.Tangential_Acceleration_Max := 17.0 * mm / s**2;
+      Find (Params);
+      T.Assert (Problem_Count = 0, "500 mm/s along the diagonal is reached within 30 s at 17 mm/s^2");
+      Params.Tangential_Acceleration_Max := 16.0 * mm / s**2;
+      Find (Params);
+      T.Assert
+        (Only_Problem_Is (Acceleration_Limit, True, X_Axis, 500.0 * mm / s),
+         "The tangential limits are compared with the fastest speed which the axial velocity limits allow");
+
+      --  An axis is no faster than the tangential velocity limit lets it be.
+      Params := Fast_Parameters;
+      Params.Axial_Velocity_Maxes (X_Axis) := 1.0E100 * mm / s;
+      Params.Axial_Acceleration_Maxes (X_Axis) := 10.0 * mm / s**2;
+      Find (Params);
+      T.Assert (Problem_Count = 0, "A disabled axial velocity limit leaves the tangential one as the top speed");
+      Params.Axial_Acceleration_Maxes (X_Axis) := 9.99 * mm / s**2;
+      Find (Params);
+      T.Assert
+        (Only_Problem_Is (Acceleration_Limit, False, X_Axis, 300.0 * mm / s),
+         "An axis's limits are compared with the tangential velocity limit where that is the lower");
+
+      --  Except E when the tangential velocity is measured in XYZ only.
+      Params := Fast_Parameters;
+      Params.Tangential_Velocity_Max := 10.0 * mm / s;
+      Params.Axial_Acceleration_Maxes (E_Axis) := 9.99 * mm / s**2;
+      Params.Ignore_E_In_XYZE := False;
+      Find (Params);
+      T.Assert (Problem_Count = 0, "The tangential velocity limit bounds E when it is measured in XYZE");
+      Params.Ignore_E_In_XYZE := True;
+      Find (Params);
+      T.Assert
+        (Only_Problem_Is (Acceleration_Limit, False, E_Axis, 300.0 * mm / s),
+         "The tangential velocity limit does not bound E when it is measured in XYZ");
+
+      --  The toolhead is then as fast as XYZ together, 17.3 mm/s here, or E alone, whichever is faster.
+      Params := Fast_Parameters;
+      Params.Tangential_Velocity_Max := 200.0 * mm / s;
+      Params.Axial_Velocity_Maxes := [X_Axis | Y_Axis | Z_Axis => 10.0 * mm / s, E_Axis => 100.0 * mm / s];
+      Params.Tangential_Acceleration_Max := 3.34 * mm / s**2;
+      Find (Params);
+      T.Assert (Problem_Count = 0, "E-only moves at 100 mm/s are reached within 30 s at 3.34 mm/s^2");
+      Params.Tangential_Acceleration_Max := 3.33 * mm / s**2;
+      Find (Params);
+      T.Assert
+        (Only_Problem_Is (Acceleration_Limit, True, X_Axis, 100.0 * mm / s),
+         "The tangential limits are compared with the faster of XYZ together and E when E is measured on its own");
+   end Test_Find_Slow_Limits;
+
+   procedure Test_Slow_Limit_Messages (T : in out Trendy_Test.Operation'Class);
+
+   procedure Test_Slow_Limit_Messages (T : in out Trendy_Test.Operation'Class) is
+      Axial      : constant String :=
+        Slow_Limit_Message
+          ((Derivative => Acceleration_Limit,
+            Tangential => False,
+            Axis       => X_Axis,
+            Limit      => 9.99,
+            Top_Speed  => 500.0 * mm / s,
+            Minimum    => 500.0 / 30.0));
+      Tangential : constant String :=
+        Slow_Limit_Message
+          ((Derivative => Crackle_Limit,
+            Tangential => True,
+            Axis       => X_Axis,
+            Limit      => 0.5,
+            Top_Speed  => 6_480_000.0 * mm / s,
+            Minimum    => 1.0));
+      High       : constant String :=
+        Slow_Limit_Message
+          ((Derivative => Jerk_Limit,
+            Tangential => False,
+            Axis       => E_Axis,
+            Limit      => 0.000_012_5,
+            Top_Speed  => 1.0E100 * mm / s,
+            Minimum    => 1.0E100 / 900.0));
+   begin
+      T.Register;
+
+      T.Assert
+        (Axial
+         = "The X axis acceleration limit of 9.99 mm/s^2 is too low: the axis would need more than 30 seconds to "
+           & "reach its top speed of 500 mm/s. It must be at least 16.67 mm/s^2 for that speed.",
+         "An axial limit's message names the axis, the time, the speed and the lowest limit, rounded up: " & Axial);
+      T.Assert
+        (Tangential
+         = "The tangential crackle limit of 0.5 mm/s^5 is too low: the toolhead would need more than 240 seconds to "
+           & "reach its top speed of 6480000 mm/s. It must be at least 1 mm/s^5 for that speed.",
+         "A tangential limit's message speaks of the toolhead: " & Tangential);
+      T.Assert
+        (High
+         = "The E axis jerk limit of 1.25E-5 mm/s^3 is too low: the axis would need more than 60 seconds to "
+           & "reach its top speed of 1E100 mm/s. A limit above 1E24 mm/s^3 is treated as 1E24 mm/s^3, so lower the "
+           & "E axis velocity limit to at most 9E26 mm/s instead.",
+         "Very large and very small numbers are written with an exponent, and a limit which would have to be above "
+         & "what the planner is given asks for a lower speed: " & High);
+   end Test_Slow_Limit_Messages;
+
+   Reported_Count   : Natural := 0;
+   Reported_Path    : Config.Config_Path;
+   Reported_Message : Virtual_String;
+   --  How many configuration errors Report_Slow_Limits reported last, and the last of them.
+
+   procedure Collect_Config_Error (Path : Config.Config_Path; Message : Virtual_String);
+
+   procedure Collect_Config_Error (Path : Config.Config_Path; Message : Virtual_String) is
+   begin
+      Reported_Count := Reported_Count + 1;
+      Reported_Path := Path;
+      Reported_Message := Message;
+   end Collect_Config_Error;
+
+   procedure Test_Report_Slow_Limits (T : in out Trendy_Test.Operation'Class);
+
+   procedure Test_Report_Slow_Limits (T : in out Trendy_Test.Operation'Class) is
+      use type Config.Config_Data_Paths.Vector;
+
+      Params : Motion_Planner.Kinematic_Parameters := Fast_Parameters;
+   begin
+      T.Register (Parallelize => False);
+
+      Reported_Count := 0;
+      Report_Slow_Limits (Params, Collect_Config_Error'Access);
+      T.Assert (Reported_Count = 0, "A configuration without slow limits has no such error");
+
+      Params.Axial_Snap_Maxes (Z_Axis) := 0.001 * mm / s**4;
+      Reported_Count := 0;
+      Report_Slow_Limits (Params, Collect_Config_Error'Access);
+      T.Assert
+        (Reported_Count = 1
+         and then Reported_Path.Path = Config.Config_Data_Paths.Vector'["Kinematics", "Axial_Snap_Limits", "Z_AXIS"]
+         and then Reported_Message
+                  = "The Z axis snap limit of 0.001 mm/s^4 is too low: the axis would need more than 120 seconds "
+                    & "to reach its top speed of 300 mm/s. It must be at least 0.005556 mm/s^4 for that speed.",
+         "A slow axial limit is reported at that axis's setting: "
+         & VSS.Strings.Conversions.To_UTF_8_String (Reported_Message));
+
+      Params := Fast_Parameters;
+      Params.Tangential_Jerk_Max := 0.1 * mm / s**3;
+      Reported_Count := 0;
+      Report_Slow_Limits (Params, Collect_Config_Error'Access);
+      T.Assert
+        (Reported_Count = 1
+         and then Reported_Path.Path = Config.Config_Data_Paths.Vector'["Kinematics", "Maximum_Tangential_Jerk"],
+         "A slow tangential limit is reported at the tangential setting");
+   end Test_Report_Slow_Limits;
+
+   --  A planner which holds parameters and caps, and counts the changes which the commands make to them.
+
+   Planner_Params    : Motion_Planner.Kinematic_Parameters;
+   Planner_Caps      : Motion_Planner.Motion_Limits;
+   Parameter_Changes : Natural := 0;
+   Cap_Changes       : Natural := 0;
+   Queued_Updates    : Runtime_Kinematics_Updates;
+   --  What the last change of parameters will store in the configuration once the planner has changed over.
+
+   type Mock_Planner is new Planner_Interface with null record;
+
+   overriding
+   function Get_Last_Position (This : Mock_Planner) return Position
+   is ([others => 0.0 * mm]);
+   overriding
+   function Next_Move_Starts_From_Stop (This : Mock_Planner) return Boolean
+   is (True);
+   overriding
+   function Get_Last_Kinematic_Parameters (This : Mock_Planner) return Motion_Planner.Kinematic_Parameters
+   is (Planner_Params);
+   overriding
+   function Get_State_Anchor_Corner_ID (This : Mock_Planner) return Planner_Corner_ID
+   is (0);
+   overriding
+   function Get_Last_Executed_Corner_ID (This : Mock_Planner) return Planner_Corner_ID
+   is (0);
+   overriding
+   procedure Mark_Axis_Homed (This : Mock_Planner; Axis : Axis_Name) is null;
+   overriding
+   procedure Mark_Axis_Unhomed (This : Mock_Planner; Axis : Axis_Name) is null;
+   overriding
+   function Axis_Is_Homed (This : Mock_Planner; Axis : Axis_Name) return Boolean
+   is (True);
+   overriding
+   function Cancellation_Is_Active (This : Mock_Planner) return Boolean
+   is (False);
+   overriding
+   procedure Add_Corner
+     (This          : Mock_Planner;
+      Pos           : Position;
+      Feedrate      : Velocity;
+      Dwell_After   : Time := 0.0 * s;
+      Require_Homed : Boolean := True;
+      Ignore_Bounds : Boolean := False)
+   is null;
+   overriding
+   procedure Add_Helix
+     (This          : Mock_Planner;
+      Center        : Position;
+      Pos           : Position;
+      Clockwise     : Boolean;
+      Feedrate      : Velocity;
+      Dwell_After   : Time := 0.0 * s;
+      Require_Homed : Boolean := True)
+   is null;
+   overriding
+   procedure Add_Corner_Data (This : Mock_Planner; Corner_Data : Extra_Corner_Data'Class) is null;
+   overriding
+   procedure Flush
+     (This : Mock_Planner; Extra_Data : Extra_Block_Resetting_Data'Class := Extra_Block_Resetting_Data'(null record))
+   is null;
+   overriding
+   procedure Resolve_Homing_Move (This : Mock_Planner; Stopped_Position : Position) is null;
+   overriding
+   procedure Flush_And_Change_Kinematic_Parameters
+     (This       : Mock_Planner;
+      Params     : Motion_Planner.Kinematic_Parameters;
+      Extra_Data : Extra_Block_Resetting_Data'Class := Extra_Block_Resetting_Data'(null record));
+   overriding
+   procedure Change_Move_Limits (This : Mock_Planner; Limits : Motion_Planner.Motion_Limits);
+   overriding
+   function Get_Move_Limits (This : Mock_Planner) return Motion_Planner.Motion_Limits
+   is (Planner_Caps);
+   overriding
+   procedure Flush_And_Reset_Position
+     (This          : Mock_Planner;
+      New_Position  : Position;
+      Extra_Data    : Extra_Block_Resetting_Data'Class := Extra_Block_Resetting_Data'(null record);
+      Ignore_Bounds : Boolean := False)
+   is null;
+
+   overriding
+   procedure Flush_And_Change_Kinematic_Parameters
+     (This       : Mock_Planner;
+      Params     : Motion_Planner.Kinematic_Parameters;
+      Extra_Data : Extra_Block_Resetting_Data'Class := Extra_Block_Resetting_Data'(null record))
+   is
+      pragma Unreferenced (This);
+   begin
+      Planner_Params := Params;
+      Parameter_Changes := Parameter_Changes + 1;
+      Queued_Updates := Kinematics_Config_Update (Extra_Data).Updates;
+   end Flush_And_Change_Kinematic_Parameters;
+
+   overriding
+   procedure Change_Move_Limits (This : Mock_Planner; Limits : Motion_Planner.Motion_Limits) is
+      pragma Unreferenced (This);
+   begin
+      Planner_Caps := Limits;
+      Cap_Changes := Cap_Changes + 1;
+   end Change_Move_Limits;
+
+   procedure Test_Limit_Commands (T : in out Trendy_Test.Operation'Class);
+
+   procedure Test_Limit_Commands (T : in out Trendy_Test.Operation'Class) is
+      Planner  : constant Mock_Planner := (null record);
+      Self_Ref : My_Modules.Module_Instance_Shared_Pointers.Ref;
+      Device   : constant Module := (My_Modules.Module with null record);
+      File     : constant Config.Config_File :=
+        Config.Create (Next_Test_Filename, ["Kinematics" => Device.Config_Schema]);
+      Instance : Module_Instance;
+      --  The commands take the instance which they are dispatched to. M203 and M205 read its configuration to reject
+      --  changes to overridden limits, so it is initialized without overrides. It is declared after File so that it
+      --  releases its configuration first.
+
+      X_Slow_Acceleration : constant Gcode_Optional_String :=
+        (Present => True, Value => VSS.Strings.Conversions.To_Virtual_String ("{""Acceleration"": 9.99}"));
+      X_Low_Velocity      : constant Gcode_Optional_String :=
+        (Present => True, Value => VSS.Strings.Conversions.To_Virtual_String ("{""Velocity"": 100}"));
+      X_No_Velocity_Cap   : constant Gcode_Optional_String :=
+        (Present => True, Value => VSS.Strings.Conversions.To_Virtual_String ("{""Velocity"": 0}"));
+
+      procedure Expect_Rejection (Name : String; Run : not null access procedure);
+      --  Check that Run raises Gcode_Bad_Inputs_Error and changes neither the parameters nor the caps.
+
+      procedure Expect_Rejection (Name : String; Run : not null access procedure) is
+         Parameter_Changes_Before : constant Natural := Parameter_Changes;
+         Cap_Changes_Before       : constant Natural := Cap_Changes;
+      begin
+         Run.all;
+         T.Assert (False, Name & " should be rejected");
+      exception
+         when Gcode_Bad_Inputs_Error =>
+            T.Assert
+              (Parameter_Changes = Parameter_Changes_Before and then Cap_Changes = Cap_Changes_Before,
+               Name & " should change nothing");
+      end Expect_Rejection;
+
+      procedure Feedrate_Too_High;
+      procedure Feedrate_Too_Low;
+      procedure Feedrate_Too_High_For_Cap;
+      procedure Feedrate_Too_High_For_Configuration;
+      procedure Acceleration_Too_Low;
+      procedure Jerk_Too_Low;
+      procedure Snap_Too_Low;
+      procedure Crackle_Too_Low;
+      procedure Acceleration_Above_Range;
+      procedure Jerk_Below_Range;
+      procedure Acceleration_Cap_Too_Low;
+      procedure Tangential_Cap_Too_Low;
+      procedure Velocity_Cap_Removed;
+
+      procedure Feedrate_Too_High is
+      begin
+         Set_Max_Feedrate (Instance, Self_Ref, Planner, X => Given (90_001.0), Y => None, Z => None, E => None);
+      end Feedrate_Too_High;
+
+      procedure Feedrate_Too_Low is
+      begin
+         Set_Max_Feedrate (Instance, Self_Ref, Planner, X => None, Y => Given (1.0E-7), Z => None, E => None);
+      end Feedrate_Too_Low;
+
+      procedure Feedrate_Too_High_For_Cap is
+      begin
+         Set_Max_Feedrate (Instance, Self_Ref, Planner, X => None, Y => None, Z => Given (301.0), E => None);
+      end Feedrate_Too_High_For_Cap;
+
+      procedure Feedrate_Too_High_For_Configuration is
+      begin
+         Set_Max_Feedrate (Instance, Self_Ref, Planner, X => Given (10.0), Y => None, Z => None, E => None);
+      end Feedrate_Too_High_For_Configuration;
+
+      procedure Acceleration_Too_Low is
+      begin
+         Set_Dynamic_Kinematic_Limits
+           (Instance, Self_Ref, Planner, "Prunt", A => Given (9.99), J => None, S => None, C => None);
+      end Acceleration_Too_Low;
+
+      procedure Jerk_Too_Low is
+      begin
+         Set_Dynamic_Kinematic_Limits
+           (Instance, Self_Ref, Planner, "Prunt", A => None, J => Given (0.33), S => None, C => None);
+      end Jerk_Too_Low;
+
+      procedure Snap_Too_Low is
+      begin
+         Set_Dynamic_Kinematic_Limits
+           (Instance, Self_Ref, Planner, "Prunt", A => None, J => None, S => Given (0.005), C => None);
+      end Snap_Too_Low;
+
+      procedure Crackle_Too_Low is
+      begin
+         Set_Dynamic_Kinematic_Limits
+           (Instance, Self_Ref, Planner, "Prunt", A => None, J => None, S => None, C => Given (0.000_04));
+      end Crackle_Too_Low;
+
+      procedure Acceleration_Above_Range is
+      begin
+         Set_Dynamic_Kinematic_Limits
+           (Instance, Self_Ref, Planner, "Prunt", A => Given (1.01E100), J => None, S => None, C => None);
+      end Acceleration_Above_Range;
+
+      procedure Jerk_Below_Range is
+      begin
+         Set_Dynamic_Kinematic_Limits
+           (Instance, Self_Ref, Planner, "Prunt", A => None, J => Given (1.0E-7), S => None, C => None);
+      end Jerk_Below_Range;
+
+      procedure Acceleration_Cap_Too_Low is
+      begin
+         Set_Move_Limits
+           (Instance,
+            Planner,
+            "Prunt",
+            A => None,
+            J => None,
+            S => None,
+            C => None,
+            X => X_Slow_Acceleration,
+            Y => No_JSON,
+            Z => No_JSON,
+            E => No_JSON);
+      end Acceleration_Cap_Too_Low;
+
+      procedure Tangential_Cap_Too_Low is
+      begin
+         Set_Move_Limits
+           (Instance,
+            Planner,
+            "Prunt",
+            A => Given (9.99),
+            J => None,
+            S => None,
+            C => None,
+            X => No_JSON,
+            Y => No_JSON,
+            Z => No_JSON,
+            E => No_JSON);
+      end Tangential_Cap_Too_Low;
+
+      procedure Velocity_Cap_Removed is
+      begin
+         Set_Move_Limits
+           (Instance,
+            Planner,
+            "Prunt",
+            A => None,
+            J => None,
+            S => None,
+            C => None,
+            X => X_No_Velocity_Cap,
+            Y => No_JSON,
+            Z => No_JSON,
+            E => No_JSON);
+      end Velocity_Cap_Removed;
+   begin
+      T.Register (Parallelize => False);
+
+      declare
+         Data : constant Config.Config_Data := File.Get_Data ("Kinematics");
+      begin
+         Instance.Initialize (Config_Data_To_User_Config (Data), Data, Self_Ref);
+      end;
+
+      Parameter_Changes := 0;
+      Cap_Changes := 0;
+      Planner_Caps := Motion_Planner.No_Motion_Limits;
+
+      --  M203: 3000 mm/s^2 reaches 90000 mm/s in 30 s. The tangential velocity limit is disabled so that the axis's
+      --  own limit is its top speed.
+      Planner_Params := Fast_Parameters;
+      Planner_Params.Tangential_Velocity_Max := 1.0E100 * mm / s;
+      Set_Max_Feedrate (Instance, Self_Ref, Planner, X => Given (90_000.0), Y => None, Z => None, E => None);
+      T.Assert
+        (Parameter_Changes = 1 and then Planner_Params.Axial_Velocity_Maxes (X_Axis) = 90_000.0 * mm / s,
+         "M203 accepts a feedrate which the axis reaches in 30 s");
+
+      --  On a linear delta the controller lowers the planner's tangential velocity limit to what the motors allow,
+      --  but loading the configuration checks the configured one, 10 mm/s here, so M203 does as well. Otherwise M500
+      --  could save a limit which the next start rejects.
+      Planner_Params := Fast_Parameters;
+      Planner_Params.Tangential_Velocity_Max := 1.0 * mm / s;
+      Planner_Params.Axial_Acceleration_Maxes (X_Axis) := 0.1 * mm / s**2;
+      Expect_Rejection
+        ("M203 with a feedrate which is slow for the configured tangential velocity limit",
+         Feedrate_Too_High_For_Configuration'Access);
+
+      Planner_Params := Fast_Parameters;
+      Planner_Params.Tangential_Velocity_Max := 1.0E100 * mm / s;
+      Expect_Rejection
+        ("M203 with a feedrate which the axis's acceleration cannot reach in 30 s", Feedrate_Too_High'Access);
+      Expect_Rejection ("M203 with a feedrate below 1E-6", Feedrate_Too_Low'Access);
+
+      --  M205 sets the limit of every axis.
+      Planner_Params := Fast_Parameters;
+      Set_Dynamic_Kinematic_Limits
+        (Instance, Self_Ref, Planner, "Prunt", A => Given (10.0), J => Given (1.0E24), S => None, C => None);
+      T.Assert
+        (Parameter_Changes = 2
+         and then Planner_Params.Axial_Acceleration_Maxes (Z_Axis) = 10.0 * mm / s**2
+         and then Planner_Params.Axial_Jerk_Maxes (E_Axis) = 1.0E24 * mm / s**3,
+         "M205 accepts a limit of a thirtieth of the speed, and gives the planner a limit of 1E24 as it is");
+
+      --  A limit above 1E24 behaves as 1E24: that is what the planner gets, while the configuration keeps the value
+      --  as it was given.
+      Planner_Params := Fast_Parameters;
+      Set_Dynamic_Kinematic_Limits
+        (Instance,
+         Self_Ref,
+         Planner,
+         "Prunt",
+         A => Given (1.0E100),
+         J => Given (1.0E24),
+         S => Given (12_345.678),
+         C => Given (1.0E25));
+      T.Assert
+        (Parameter_Changes = 3
+         and then (for all Axis in Axis_Name =>
+                     Planner_Params.Axial_Acceleration_Maxes (Axis) = 1.0E24 * mm / s**2
+                     and then Planner_Params.Axial_Jerk_Maxes (Axis) = 1.0E24 * mm / s**3
+                     and then Planner_Params.Axial_Snap_Maxes (Axis) = 12_345.678 * mm / s**4
+                     and then Planner_Params.Axial_Crackle_Maxes (Axis) = 1.0E24 * mm / s**5),
+         "M205 gives the planner 1E24 for a limit above it and every other limit unchanged");
+      T.Assert
+        (Queued_Updates.Has_Axial_Acceleration_Limit (X_Axis)
+         and then Queued_Updates.Axial_Acceleration_Limits (X_Axis) = 1.0E100 * mm / s**2
+         and then Queued_Updates.Axial_Snap_Limits (Y_Axis) = 12_345.678 * mm / s**4
+         and then Queued_Updates.Axial_Crackle_Limits (E_Axis) = 1.0E25 * mm / s**5,
+         "M205 leaves the limit as it was given for the configuration to store");
+      Planner_Params := Fast_Parameters;
+      Expect_Rejection ("M205 with a slow acceleration limit", Acceleration_Too_Low'Access);
+      Expect_Rejection ("M205 with a slow jerk limit", Jerk_Too_Low'Access);
+      Expect_Rejection ("M205 with a slow snap limit", Snap_Too_Low'Access);
+      Expect_Rejection ("M205 with a slow crackle limit", Crackle_Too_Low'Access);
+      Expect_Rejection ("M205 with an acceleration limit above 1E100", Acceleration_Above_Range'Access);
+      Expect_Rejection ("M205 with a jerk limit below 1E-6", Jerk_Below_Range'Access);
+
+      --  M204 lowers limits, so a cap can make one slow.
+      Planner_Params := Fast_Parameters;
+      Expect_Rejection ("M204 with an axial acceleration cap which is slow", Acceleration_Cap_Too_Low'Access);
+      Expect_Rejection ("M204 with a tangential acceleration cap which is slow", Tangential_Cap_Too_Low'Access);
+      Set_Move_Limits
+        (Instance,
+         Planner,
+         "Prunt",
+         A => Given (10.0),
+         J => None,
+         S => None,
+         C => None,
+         X => X_Low_Velocity,
+         Y => No_JSON,
+         Z => No_JSON,
+         E => No_JSON);
+      T.Assert
+        (Cap_Changes = 1
+         and then Planner_Caps.Tangential_Acceleration_Max = 10.0 * mm / s**2
+         and then Planner_Caps.Axial_Velocity_Maxes (X_Axis) = 100.0 * mm / s,
+         "M204 accepts caps which leave no limit slow");
+
+      --  With X capped at 100 mm/s an acceleration cap of 9.99 mm/s^2 is not slow for it.
+      Set_Move_Limits
+        (Instance,
+         Planner,
+         "Prunt",
+         A => Given (0.0),
+         J => None,
+         S => None,
+         C => None,
+         X => X_Slow_Acceleration,
+         Y => No_JSON,
+         Z => No_JSON,
+         E => No_JSON);
+      T.Assert
+        (Cap_Changes = 2 and then Planner_Caps.Axial_Acceleration_Maxes (X_Axis) = 9.99 * mm / s**2,
+         "A velocity cap lets a lower acceleration cap through");
+      Expect_Rejection
+        ("M204 removing the velocity cap which kept an acceleration cap from being slow", Velocity_Cap_Removed'Access);
+
+      --  A cap above the limit which the planner holds lowers nothing, and neither does no cap at all: the planner
+      --  takes the lower of the two, and the limits it holds are bounded.
+      Planner_Params := Bounded_Limits ((Fast_Parameters with delta Tangential_Jerk_Max => 1.0E100 * mm / s**3));
+      Planner_Caps := Motion_Planner.No_Motion_Limits;
+      Set_Move_Limits
+        (Instance,
+         Planner,
+         "Prunt",
+         A => None,
+         J => Given (1.0E50),
+         S => None,
+         C => None,
+         X => No_JSON,
+         Y => No_JSON,
+         Z => No_JSON,
+         E => No_JSON);
+      T.Assert
+        (Planner_Caps.Tangential_Jerk_Max = 1.0E50 * mm / s**3
+         and then Motion_Planner.Capped_Parameters (Planner_Params, Planner_Caps).Tangential_Jerk_Max
+                  = 1.0E24 * mm / s**3
+         and then Motion_Planner.Capped_Parameters (Planner_Params, Motion_Planner.No_Motion_Limits)
+                    .Tangential_Jerk_Max
+                  = 1.0E24 * mm / s**3,
+         "With a cap above 1E24, or with none, the limit in force is the bounded one");
+
+      --  The caps apply to the parameters which M203 and M205 set, and cancellation removes them.
+      Planner_Params := Fast_Parameters;
+      Planner_Params.Tangential_Velocity_Max := 1.0E100 * mm / s;
+      Planner_Caps := Motion_Planner.No_Motion_Limits;
+      Planner_Caps.Axial_Acceleration_Maxes (Z_Axis) := 10.0 * mm / s**2;
+      Expect_Rejection
+        ("M203 with a feedrate which a capped acceleration cannot reach", Feedrate_Too_High_For_Cap'Access);
+      Planner_Params := Fast_Parameters;
+      Planner_Caps := Motion_Planner.No_Motion_Limits;
+      Planner_Caps.Axial_Velocity_Maxes := [others => 1.0 * mm / s];
+      Planner_Caps.Tangential_Velocity_Max := 1.0 * mm / s;
+      Expect_Rejection
+        ("M205 with a limit which only the velocity caps keep from being slow", Acceleration_Too_Low'Access);
+   end Test_Limit_Commands;
+
+   procedure Test_Bounded_Limits (T : in out Trendy_Test.Operation'Class);
+
+   procedure Test_Bounded_Limits (T : in out Trendy_Test.Operation'Class) is
+      Params  : Motion_Planner.Kinematic_Parameters := Fast_Parameters;
+      Bounded : Motion_Planner.Kinematic_Parameters;
+   begin
+      T.Register;
+
+      Params.Tangential_Velocity_Max := 1.0E100 * mm / s;
+      Params.Axial_Velocity_Maxes (Y_Axis) := 1.0E100 * mm / s;
+      Params.Tangential_Acceleration_Max := 1.0E100 * mm / s**2;
+      Params.Tangential_Jerk_Max := 1.0E24 * mm / s**3;
+      Params.Tangential_Snap_Max := 1.000_000_000_000_001E24 * mm / s**4;
+      Params.Tangential_Crackle_Max := 123.456 * mm / s**5;
+      Params.Axial_Acceleration_Maxes (X_Axis) := Acceleration'Last;
+      Params.Axial_Jerk_Maxes (Y_Axis) := 9.999_999_999_999_999E23 * mm / s**3;
+      Params.Axial_Snap_Maxes (Z_Axis) := 1.0E-6 * mm / s**4;
+      Params.Axial_Crackle_Maxes (E_Axis) := 1.0E100 * mm / s**5;
+      Bounded := Bounded_Limits (Params);
+
+      T.Assert
+        (Bounded.Tangential_Acceleration_Max = 1.0E24 * mm / s**2
+         and then Bounded.Tangential_Snap_Max = 1.0E24 * mm / s**4
+         and then Bounded.Axial_Acceleration_Maxes (X_Axis) = 1.0E24 * mm / s**2
+         and then Bounded.Axial_Crackle_Maxes (E_Axis) = 1.0E24 * mm / s**5,
+         "A limit above 1E24, up to the largest number, becomes 1E24");
+      T.Assert
+        (Bounded.Tangential_Jerk_Max = Params.Tangential_Jerk_Max
+         and then Bounded.Tangential_Crackle_Max = Params.Tangential_Crackle_Max
+         and then Bounded.Axial_Jerk_Maxes = Params.Axial_Jerk_Maxes
+         and then Bounded.Axial_Snap_Maxes = Params.Axial_Snap_Maxes
+         and then (for all Axis in Axis_Name range Y_Axis .. E_Axis =>
+                     Bounded.Axial_Acceleration_Maxes (Axis) = Params.Axial_Acceleration_Maxes (Axis))
+         and then (for all Axis in Axis_Name range X_Axis .. Z_Axis =>
+                     Bounded.Axial_Crackle_Maxes (Axis) = Params.Axial_Crackle_Maxes (Axis)),
+         "A limit of 1E24 or less is left exactly as it is");
+      T.Assert
+        (Bounded.Tangential_Velocity_Max = Params.Tangential_Velocity_Max
+         and then Bounded.Axial_Velocity_Maxes = Params.Axial_Velocity_Maxes
+         and then Bounded.Ignore_E_In_XYZE = Params.Ignore_E_In_XYZE,
+         "Velocity limits are not bounded");
+   end Test_Bounded_Limits;
+
+   protected type Mock_Motor_Drivers is new Motor_Drivers_Module.Module_Instance_Interface with
+      overriding
+      procedure Provide_Motor_Configuration
+        (Motor         : Motor_Name;
+         Configuration : Motor_Drivers_Module.Motor_Configuration;
+         Handler       : Motor_Drivers_Module.Motor_Handler'Class);
+      overriding
+      function Motor_Is_Enabled_In_Config (Motor : Motor_Name) return Boolean;
+      overriding
+      function Distance_Per_Rotation (Motor : Motor_Name) return Length;
+      overriding
+      function Distance_Per_Unit (Motor : Motor_Name) return Length;
+      overriding
+      function Distance_Per_Unit (Motor : Motor_Name; Microsteps : Dimensionless) return Length;
+      overriding
+      procedure Set_Motor_Axis_Map (Map : Motor_Drivers_Module.Motor_Axis_Map);
+   end Mock_Motor_Drivers;
+   --  Motor drivers in which every motor moves a millimetre per unit, for building the planner's configuration.
+
+   protected body Mock_Motor_Drivers is
+      procedure Provide_Motor_Configuration
+        (Motor         : Motor_Name;
+         Configuration : Motor_Drivers_Module.Motor_Configuration;
+         Handler       : Motor_Drivers_Module.Motor_Handler'Class) is null;
+
+      function Motor_Is_Enabled_In_Config (Motor : Motor_Name) return Boolean
+      is (True);
+
+      function Distance_Per_Rotation (Motor : Motor_Name) return Length
+      is (1.0 * mm);
+
+      function Distance_Per_Unit (Motor : Motor_Name) return Length
+      is (1.0 * mm);
+
+      function Distance_Per_Unit (Motor : Motor_Name; Microsteps : Dimensionless) return Length
+      is (1.0 * mm);
+
+      procedure Set_Motor_Axis_Map (Map : Motor_Drivers_Module.Motor_Axis_Map) is null;
+   end Mock_Motor_Drivers;
+
+   procedure Test_Configured_Limits (T : in out Trendy_Test.Operation'Class);
+
+   procedure Test_Configured_Limits (T : in out Trendy_Test.Operation'Class) is
+      use type Config.Config_Schema_Version;
+
+      This_Module : Module;
+      Schemas     : constant Config.Config_Schema_Maps.Map := ["Kinematics" => This_Module.Config_Schema];
+      Defaults    : constant User_Config := (others => <>);
+      Drivers     : Mock_Motor_Drivers;
+
+      Stored_File_Name : constant String := Next_Test_Filename;
+      Stored           : Prunt.Mockable.Text_IO.File_Type;
+   begin
+      T.Register (Parallelize => False);
+
+      T.Assert
+        (This_Module.Config_Schema.Version = 1,
+         "The schema is still version 1, so that configuration files stay readable by other builds");
+
+      --  A configuration file which does not exist yet is created with the defaults.
+      declare
+         File    : constant Config.Config_File := Config.Create (Next_Test_Filename, Schemas);
+         Parsed  : constant User_Config := Config_Data_To_User_Config (File.Get_Data ("Kinematics"));
+         Planned : constant Motion_Planner.Kinematic_Parameters :=
+           Build_Motion_Planner_Configuration (Parsed, Drivers).Parameters;
+      begin
+         T.Assert
+           (Parsed.Kinematics.Maximum_Tangential_Acceleration = 1.0E100 * mm / s**2
+            and then Parsed.Kinematics.Maximum_Tangential_Jerk = 1.0E100 * mm / s**3
+            and then Parsed.Kinematics.Maximum_Tangential_Snap = 1.0E100 * mm / s**4
+            and then Parsed.Kinematics.Maximum_Tangential_Crackle = 1.0E100 * mm / s**5
+            and then Parsed.Kinematics.Maximum_Tangential_Velocity = Defaults.Kinematics.Maximum_Tangential_Velocity
+            and then Parsed.Kinematics.Axial_Velocity_Limits = Defaults.Kinematics.Axial_Velocity_Limits
+            and then Parsed.Kinematics.Axial_Acceleration_Limits = Defaults.Kinematics.Axial_Acceleration_Limits
+            and then Parsed.Kinematics.Axial_Jerk_Limits = Defaults.Kinematics.Axial_Jerk_Limits
+            and then Parsed.Kinematics.Axial_Snap_Limits = Defaults.Kinematics.Axial_Snap_Limits
+            and then Parsed.Kinematics.Axial_Crackle_Limits = Defaults.Kinematics.Axial_Crackle_Limits,
+            "The defaults load, with the tangential limits disabled by 1E100 as before");
+         T.Assert
+           (Planned.Tangential_Acceleration_Max = 1.0E24 * mm / s**2
+            and then Planned.Tangential_Jerk_Max = 1.0E24 * mm / s**3
+            and then Planned.Tangential_Snap_Max = 1.0E24 * mm / s**4
+            and then Planned.Tangential_Crackle_Max = 1.0E24 * mm / s**5,
+            "The planner is given 1E24 for the default tangential limits of 1E100");
+         T.Assert
+           (Planned.Tangential_Velocity_Max = Defaults.Kinematics.Maximum_Tangential_Velocity
+            and then (for all Axis in Axis_Name =>
+                        Planned.Axial_Velocity_Maxes (Axis) = Defaults.Kinematics.Axial_Velocity_Limits (Axis)
+                        and then Planned.Axial_Acceleration_Maxes (Axis)
+                                 = Defaults.Kinematics.Axial_Acceleration_Limits (Axis)
+                        and then Planned.Axial_Jerk_Maxes (Axis) = Defaults.Kinematics.Axial_Jerk_Limits (Axis)
+                        and then Planned.Axial_Snap_Maxes (Axis) = Defaults.Kinematics.Axial_Snap_Limits (Axis)
+                        and then Planned.Axial_Crackle_Maxes (Axis)
+                                 = Defaults.Kinematics.Axial_Crackle_Limits (Axis)),
+            "The planner is given every other default limit unchanged");
+         Find (Planned);
+         T.Assert (Problem_Count = 0, "The default configuration has no slow limit");
+      end;
+
+      --  A stored configuration with limits at, above and below 1E24.
+      Prunt.Mockable.Text_IO.Create (Stored, Prunt.Mockable.Text_IO.Out_File, Stored_File_Name);
+      Prunt.Mockable.Text_IO.Put_Line
+        (Stored,
+         "{""Prunt config version"": 1, ""Config"": {""Kinematics"": {""Version"": 1, ""Config"": {""Kinematics"": {"
+         & """Maximum_Tangential_Acceleration"": 2500.0, ""Maximum_Tangential_Crackle"": 1.0E25, "
+         & """Axial_Acceleration_Limits"": {""X_AXIS"": 1.0E100, ""Y_AXIS"": 4000.0, ""Z_AXIS"": 100, "
+         & """E_AXIS"": 1.0E24}, "
+         & """Axial_Crackle_Limits"": {""X_AXIS"": 1.0E30, ""Y_AXIS"": 1.0E30, ""Z_AXIS"": 1.0E30, "
+         & """E_AXIS"": 1.0E30}}}}}}");
+      Prunt.Mockable.Text_IO.Close (Stored);
+      declare
+         File    : constant Config.Config_File := Config.Create (Stored_File_Name, Schemas);
+         Parsed  : constant User_Config := Config_Data_To_User_Config (File.Get_Data ("Kinematics"));
+         Planned : constant Motion_Planner.Kinematic_Parameters :=
+           Build_Motion_Planner_Configuration (Parsed, Drivers).Parameters;
+      begin
+         T.Assert
+           (Parsed.Kinematics.Maximum_Tangential_Crackle = 1.0E25 * mm / s**5
+            and then Parsed.Kinematics.Axial_Acceleration_Limits (X_Axis) = 1.0E100 * mm / s**2
+            and then (for all Axis in Axis_Name =>
+                        Parsed.Kinematics.Axial_Crackle_Limits (Axis) = 1.0E30 * mm / s**5),
+            "A stored limit above 1E24 loads as it is");
+         T.Assert
+           (Planned.Tangential_Crackle_Max = 1.0E24 * mm / s**5
+            and then Planned.Tangential_Jerk_Max = 1.0E24 * mm / s**3
+            and then Planned.Axial_Acceleration_Maxes (X_Axis) = 1.0E24 * mm / s**2
+            and then (for all Axis in Axis_Name => Planned.Axial_Crackle_Maxes (Axis) = 1.0E24 * mm / s**5),
+            "The planner is given 1E24 for a configured limit above it");
+         T.Assert
+           (Planned.Tangential_Acceleration_Max = 2_500.0 * mm / s**2
+            and then Planned.Axial_Acceleration_Maxes (Y_Axis) = 4_000.0 * mm / s**2
+            and then Planned.Axial_Acceleration_Maxes (Z_Axis) = 100.0 * mm / s**2
+            and then Planned.Axial_Acceleration_Maxes (E_Axis) = 1.0E24 * mm / s**2
+            and then (for all Axis in Axis_Name =>
+                        Planned.Axial_Jerk_Maxes (Axis) = Defaults.Kinematics.Axial_Jerk_Limits (Axis)),
+            "The planner is given a configured limit of 1E24 or less unchanged");
+      end;
+   end Test_Configured_Limits;
+
    type Recorded_Update is record
       Present : Boolean := False;
       Updates : Runtime_Kinematics_Updates;
@@ -131,7 +1010,12 @@ package body Prunt.Default_Modules.Kinematics.Test is
 
    overriding
    function Get_Last_Kinematic_Parameters (This : Recording_Planner) return Motion_Planner.Kinematic_Parameters
-   is ((others => <>));
+   is (Fast_Parameters);
+   --  Limits which no change in these tests makes slow, even against the configured tangential velocity limit.
+
+   overriding
+   function Get_Move_Limits (This : Recording_Planner) return Motion_Planner.Motion_Limits
+   is (Motion_Planner.No_Motion_Limits);
 
    overriding
    procedure Flush_And_Change_Kinematic_Parameters
@@ -260,6 +1144,13 @@ package body Prunt.Default_Modules.Kinematics.Test is
    end Test_Runtime_Limits_With_Overrides;
 
    function All_Tests return Trendy_Test.Test_Group
-   is ([Test_Updated_Move_Limits'Unrestricted_Access, Test_Runtime_Limits_With_Overrides'Unrestricted_Access]);
+   is ([Test_Updated_Move_Limits'Unrestricted_Access,
+        Test_Find_Slow_Limits'Unrestricted_Access,
+        Test_Slow_Limit_Messages'Unrestricted_Access,
+        Test_Report_Slow_Limits'Unrestricted_Access,
+        Test_Limit_Commands'Unrestricted_Access,
+        Test_Bounded_Limits'Unrestricted_Access,
+        Test_Configured_Limits'Unrestricted_Access,
+        Test_Runtime_Limits_With_Overrides'Unrestricted_Access]);
 
 end Prunt.Default_Modules.Kinematics.Test;
