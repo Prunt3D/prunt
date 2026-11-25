@@ -5,6 +5,9 @@
 /html/dist/
 /.dir-locals.el
 /.config_codegen_stamp
+/.dimension_check_stamp*
+/.dimension_check_cache*
+/.tsc_stamp
 /tests/*.srctrace
 /benchmark_results/
 /prebuild
@@ -12,3 +15,4 @@
 /prebuild.ali
 /prebuild.o
 /.als-alire
+*.prebuild-tmp

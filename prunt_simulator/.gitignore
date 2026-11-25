@@ -5,6 +5,9 @@
 /extras/dist/
 /generated_src_extras/
 /prebuild
+/.dimension_check_stamp
+/.dimension_check_cache
+/.dimension_check_cache.tmp-*
 /b~prebuild.*
 /prebuild.ali
 /prebuild.o

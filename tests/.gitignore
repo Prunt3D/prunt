@@ -1,4 +1,6 @@
 /obj/
+/.dimension_check_cache
+/.dimension_check_cache.tmp-*
 /bin/
 /alire/
 /config/
