@@ -32,6 +32,10 @@ package Prunt_Simulator_Machine is
 
    procedure Set_Reporters (Last_Command : Last_Command_Reporter; Error : Error_Reporter);
 
+   --  An executor error, such as a homing timeout or a queue underflow, is reported through the error reporter and
+   --  stops the executor for good. After that the operations below raise Hardware_Communication_Error, except that
+   --  Wait_Until_Idle still returns for an index the executor completed before it stopped.
+
    procedure Enqueue_Command (Command : Queued_Command);
    procedure Setup_For_Loop_Move (Setup : Loop_Move_Setup);
    procedure Reset_Position (Pos : Motor_Position);

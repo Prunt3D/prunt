@@ -60,10 +60,14 @@ package body Prunt_Simulator_Controller is
    function Get_Extra_HTTP_Content
      (Name : VSS.Strings.Virtual_String) return access constant Ada.Streams.Stream_Element_Array
    is
+      use type Prunt_Simulator_Samples.Content_Access;
+
       Name_String : constant String := VSS.Strings.Conversions.To_UTF_8_String (Name);
+      Samples     : constant Prunt_Simulator_Samples.Content_Access :=
+        Prunt_Simulator_Samples.Plot_Samples_Content (Name_String);
    begin
-      if Name_String = "position_samples.json" then
-         return Prunt_Simulator_Samples.JSON_Content;
+      if Samples /= null then
+         return Samples;
       else
          return Prunt_Simulator_Extra_Resources.Get_Content (Name_String);
       end if;
@@ -83,6 +87,7 @@ package body Prunt_Simulator_Controller is
         Config_Path                             => Config_Path,
         Config_Overrides                        => Prunt_Simulator_Config_Overrides.Overrides,
         Get_Extra_HTTP_Content                  => Get_Extra_HTTP_Content,
+        Release_Extra_HTTP_Content              => Prunt_Simulator_Samples.Release_Content,
         Get_Board_Specific_Documentation        => Get_Board_Specific_Documentation,
         Executed_Command_Position_Ring_Capacity => Executed_Position_Capacity,
         Max_Planner_Block_Corners               => Max_Planner_Block_Corners);

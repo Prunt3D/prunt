@@ -57,6 +57,7 @@ generic
    with procedure Reload_Server;
    with
      function Get_Extra_HTTP_Content (Name : Virtual_String) return access constant Ada.Streams.Stream_Element_Array;
+   with procedure Release_Extra_HTTP_Content (Content : not null access constant Ada.Streams.Stream_Element_Array);
    Exception_Occurrence_Holder : in out Exception_Occurrence_Holders.Exception_Occurrence_Holder_Type;
    Config_Schema_String : Virtual_String;
    Status_Schema_String : Virtual_String;
@@ -201,6 +202,8 @@ private
       Self_Access               : Prunt_Client_Access := null;
       --  Embedded file GET requests:
       Array_Stream              : aliased Array_Stream_Type;
+      --  Content from Get_Extra_HTTP_Content that Array_Stream may still read, held until Release_Extra_Content:
+      Extra_Content             : access constant Ada.Streams.Stream_Element_Array := null;
       --  Virtual_String GET requests:
       Big_String_Content        : aliased Virtual_String_Source;
       --  POST requests:
@@ -329,9 +332,14 @@ private
    procedure Body_Received (Client : in out Prunt_Client; Stream : in out Root_Stream_Type'Class);
    --  Close any upload file after its request body has been received, recording close failures on Client.
 
+   procedure Release_Extra_Content (Client : in out Prunt_Client);
+   --  Pass any content Client still holds from Get_Extra_HTTP_Content to Release_Extra_HTTP_Content, first clearing
+   --  Client.Content.Array_Stream if it designates that content so that the stream can never read it afterwards.
+   --  Never raises; an exception from Release_Extra_HTTP_Content is logged.
+
    overriding
    procedure Body_Sent (Client : in out Prunt_Client; Stream : in out Root_Stream_Type'Class; Get : Boolean);
-   --  Close any file used to stream a completed response body.
+   --  Close any file and release any extra content used to stream a completed response body.
 
    overriding
    procedure Body_Error
@@ -364,7 +372,7 @@ private
 
    overriding
    procedure Finalize (Client : in out Prunt_Client);
-   --  Release open files, buffered content, directory searches, and inherited HTTP client state.
+   --  Release open files, buffered content, extra content, directory searches, and inherited HTTP client state.
 
    overriding
    procedure Connected (Client : in out Prunt_Client);

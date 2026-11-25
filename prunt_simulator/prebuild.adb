@@ -5,6 +5,7 @@ with Ada.Containers.Indefinite_Vectors;
 with Ada.Directories;       use Ada.Directories;
 with Ada.Strings.Unbounded; use Ada.Strings.Unbounded;
 with Ada.Text_IO;           use Ada.Text_IO;
+with GNAT.Directory_Operations;
 with GNAT.OS_Lib;           use GNAT.OS_Lib;
 
 procedure Prebuild is
@@ -21,6 +22,9 @@ procedure Prebuild is
    function Needs_Rebuild (Target : String; Sources : String_Vectors.Vector) return Boolean;
    --  True if `Target` does not exist or any source in `Sources` or the prebuild binary is newer than it.
    procedure Run (Program : String; Args : String_Vectors.Vector; Dir : String := "");
+   procedure Delete_Tree_Without_Links (Dir : String);
+   --  Delete `Dir` and everything in it, as Ada.Directories.Delete_Tree does, but without following symbolic links: a
+   --  link, also one to a directory, is deleted itself, and what it points to is left alone.
    procedure Collect_Ada_Files (Dir : String; Result : in out String_Vectors.Vector);
    --  Append the paths of all Ada sources under `Dir` to `Result`.
    procedure Copy_Source_Files;
@@ -129,12 +133,59 @@ procedure Prebuild is
       end if;
    end Run;
 
+   procedure Delete_Tree_Without_Links (Dir : String) is
+      use GNAT.Directory_Operations;
+
+      Listing : Dir_Type;
+      Buffer  : String (1 .. 4_096);
+      Last    : Natural;
+      Names   : String_Vectors.Vector;
+      Success : Boolean;
+   begin
+      if Is_Symbolic_Link (Dir) then
+         Delete_File (Dir, Success);
+         if not Success then
+            raise Ada.Directories.Use_Error with "Cannot delete the link " & Dir;
+         end if;
+         return;
+      end if;
+
+      --  Not Ada.Directories.Start_Search, which leaves out a link to nothing.
+      Open (Listing, Dir);
+      loop
+         Read (Listing, Buffer, Last);
+         exit when Last = 0;
+         if Buffer (1 .. Last) not in "." | ".." then
+            Names.Append (Dir & Directory_Separator & Buffer (1 .. Last));
+         end if;
+      end loop;
+      Close (Listing);
+
+      for Name of Names loop
+         if Is_Directory (Name) and then not Is_Symbolic_Link (Name) then
+            Delete_Tree_Without_Links (Name);
+         else
+            Delete_File (Name, Success);
+            if not Success then
+               raise Ada.Directories.Use_Error with "Cannot delete " & Name;
+            end if;
+         end if;
+      end loop;
+      Delete_Directory (Dir);
+   end Delete_Tree_Without_Links;
+
    procedure Copy_Source_Files is
       Src_Base  : constant String := Join_Path ([Working_Dir, "extras", "src"]);
       Dist_Base : constant String := Join_Path ([Working_Dir, "extras", "dist"]);
       Search    : Search_Type;
       Ent       : Directory_Entry_Type;
    begin
+      --  Everything in the dist directory is regenerated on every run and all of it is embedded, so start from an
+      --  empty directory to avoid embedding files whose sources have been removed or renamed. Symbolic links are
+      --  deleted, not followed, so a link at or in the directory cannot make this delete files elsewhere.
+      if Exists (Dist_Base) or else Is_Symbolic_Link (Dist_Base) then
+         Delete_Tree_Without_Links (Dist_Base);
+      end if;
       Create_Path (Dist_Base);
       Start_Search
         (Search => Search, Directory => Src_Base, Pattern => "", Filter => [Ordinary_File => True, others => False]);
@@ -159,25 +210,19 @@ procedure Prebuild is
    end Build_Typescript;
 
    procedure Copy_Uplot is
-      Source_JS  : constant String := Join_Path ([Working_Dir, "..", "html", "uplot", "dist", "uPlot.esm.js"]);
-      Target_JS  : constant String := Join_Path ([Working_Dir, "extras", "dist", "uPlot.esm.js"]);
-      Source_CSS : constant String := Join_Path ([Working_Dir, "..", "html", "uplot", "dist", "uPlot.min.css"]);
-      Target_CSS : constant String := Join_Path ([Working_Dir, "extras", "dist", "uPlot.min.css"]);
+      --  Only the script: the plot page uses the main web interface's stylesheet, which styles uPlot itself.
+      Source_JS : constant String := Join_Path ([Working_Dir, "..", "html", "uplot", "dist", "uPlot.esm.js"]);
+      Target_JS : constant String := Join_Path ([Working_Dir, "extras", "dist", "uPlot.esm.js"]);
    begin
-      if not Exists (Source_JS) or else not Exists (Source_CSS) then
+      if not Exists (Source_JS) then
          Run ("git", ["-C", "..", "submodule", "update", "--init", "html/uplot"]);
       end if;
       if not Exists (Source_JS) then
          raise Program_Error with "Cannot find uPlot.esm.js at " & Source_JS;
       end if;
-      if not Exists (Source_CSS) then
-         raise Program_Error with "Cannot find uPlot.min.css at " & Source_CSS;
-      end if;
 
       Put_Line ("Copying uPlot.esm.js");
       Copy_File (Source_JS, Target_JS);
-      Put_Line ("Copying uPlot.min.css");
-      Copy_File (Source_CSS, Target_CSS);
    end Copy_Uplot;
 
    procedure Prepend_To_File (Path : String; Prefix : String) is

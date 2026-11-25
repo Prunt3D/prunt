@@ -344,9 +344,31 @@ package body Prunt.Web_Server is
          Client.Content.Put_Fail_Reason := Unhandled_Exception_Kind;
    end Body_Received;
 
+   procedure Release_Extra_Content (Client : in out Prunt_Client) is
+      Content : constant access constant Stream_Element_Array := Client.Content.Extra_Content;
+   begin
+      if Content /= null then
+         Client.Content.Extra_Content := null;
+         if Client.Content.Array_Stream.Content = Content then
+            Client.Content.Array_Stream.Content := null;
+         end if;
+         Release_Extra_HTTP_Content (Content);
+      end if;
+   exception
+      when E : others =>
+         --  Finalize calls this, and must still release the rest of the client.
+         My_Logger.Log
+           (Conversions.To_Virtual_String
+              ("Unhandled exception in Release_Extra_HTTP_Content: " & Exception_Information (E)));
+   end Release_Extra_Content;
+
    overriding
    procedure Body_Sent (Client : in out Prunt_Client; Stream : in out Root_Stream_Type'Class; Get : Boolean) is
    begin
+      --  The HTTP server calls this after its final read of the response stream, or straight from Send_Body for a
+      --  HEAD request, and never reads the stream again.
+      Release_Extra_Content (Client);
+
       if Is_Open (Client.Content.File) then
          Close (Client.Content.File);
       end if;
@@ -569,8 +591,9 @@ package body Prunt.Web_Server is
                File_Name : constant String :=
                  Status.File (Status.File'First + String'("extras/")'Length .. Status.File'Last);
             begin
-               Client.Content.Array_Stream.Content := Get_Extra_HTTP_Content (+File_Name);
-               if Client.Content.Array_Stream.Content = null then
+               Release_Extra_Content (Client);
+               Client.Content.Extra_Content := Get_Extra_HTTP_Content (+File_Name);
+               if Client.Content.Extra_Content = null then
                   Reply_Text (Client, 404, "Not Found", "File not found.", Get);
                else
                   Send_Status_Line (Client, 200, "OK");
@@ -602,8 +625,11 @@ package body Prunt.Web_Server is
                      "Cache-Control: no-cache, no-store, must-revalidate" & Connection_State_Machine.HTTP_Server.CRLF);
                   Send (Client, "Pragma: no-cache" & Connection_State_Machine.HTTP_Server.CRLF);
                   Send (Client, "Expires: 0" & Connection_State_Machine.HTTP_Server.CRLF);
+                  Client.Content.Array_Stream.Content := Client.Content.Extra_Content;
                   Client.Content.Array_Stream.Position := Client.Content.Array_Stream.Content.all'First;
                   Client.Content.Array_Stream.Done := False;
+                  --  The HTTP server keeps reading Array_Stream after this returns, so the extra content is released
+                  --  by Body_Sent once the body has been sent, or by Finalize if the connection closes first.
                   Send_Body (Client, Client.Content.Array_Stream'Access, Get);
                end if;
             end;
@@ -617,6 +643,9 @@ package body Prunt.Web_Server is
       when Content_Not_Ready =>
          raise;
       when E : others =>
+         --  Send_Body only schedules the stream as its last action, which cannot raise, so an exception here means
+         --  the HTTP server will never read the extra content.
+         Release_Extra_Content (Client);
          Reply_Text (Client, 500, "Internal Server Error", Exception_Information (E), Get);
          My_Logger.Log
            (Conversions.To_Virtual_String
@@ -948,6 +977,9 @@ package body Prunt.Web_Server is
    overriding
    procedure Finalize (Client : in out Prunt_Client) is
    begin
+      --  A connection that closes mid-body never reaches Body_Sent.
+      Release_Extra_Content (Client);
+
       if Is_Open (Client.Content.File) then
          Close (Client.Content.File);
       end if;

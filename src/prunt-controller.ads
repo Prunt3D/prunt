@@ -123,7 +123,18 @@ generic
    with
      function Get_Extra_HTTP_Content (Name : Virtual_String) return access constant Ada.Streams.Stream_Element_Array;
    --  Get a file to be exposed via the built in web server under the extras/ path. This is intended to be used for
-   --  images for board-specific documentation but can also be used for other files such as firmware binaries.
+   --  images for board-specific documentation but can also be used for other files such as firmware binaries. The
+   --  web server keeps reading the returned array after this returns, until it passes it to
+   --  Release_Extra_HTTP_Content.
+
+   with
+     procedure Release_Extra_HTTP_Content (Content : not null access constant Ada.Streams.Stream_Element_Array)
+     is null;
+   --  Called exactly once for each non-null result of Get_Extra_HTTP_Content, once the web server has finished reading
+   --  it: after the response body has been sent, or when its connection closes or the request fails first. Content
+   --  generated per request may be freed here. Responses to concurrent requests may be released in any order, and not
+   --  necessarily by the task that called Get_Extra_HTTP_Content. The default suits content that lives for the whole
+   --  program.
 
    with function Get_Board_Specific_Documentation (Key : Virtual_String) return Virtual_String;
    --  Get the board specific documentation HTML to be appended to the documentation for a given configuration option.
@@ -770,6 +781,7 @@ private
         Cancel_Gcode                => Cancel_Gcode,
         Reload_Server               => Reload_Server,
         Get_Extra_HTTP_Content      => Get_Extra_HTTP_Content,
+        Release_Extra_HTTP_Content  => Release_Extra_HTTP_Content,
         Exception_Occurrence_Holder => Exception_Occurrence_Holder.all,
         Config_Schema_String        => Active_Config_File.Get_Schema_String,
         Status_Schema_String        => My_Status_Data.JSON_Schema,

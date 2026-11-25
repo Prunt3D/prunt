@@ -1,39 +1,100 @@
 <!doctype html>
 <html lang="en">
-  <head>
+<head>
     <meta charset="utf-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta http-equiv="Content-Security-Policy" content="script-src 'self'; object-src 'none'; base-uri 'self'">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+    <meta name="color-scheme" content="light dark">
     <title>Prunt Simulator</title>
-    <link rel="stylesheet" href="/extras/uPlot.min.css">
+    <link rel="icon" href="/favicon.ico" sizes="32x32">
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" media="(prefers-color-scheme: light)">
+    <link rel="icon" href="/favicon-dark.svg" type="image/svg+xml" media="(prefers-color-scheme: dark)">
+    <!-- The main interface's styles, so this page follows them. simulator.css only adds what is particular to it. -->
+    <link rel="stylesheet" href="/fonts.css">
+    <link rel="stylesheet" href="/style.css">
     <link rel="stylesheet" href="/extras/simulator.css">
-  </head>
-  <body>
+</head>
+<body>
     <header class="topbar">
-      <div>
-        <h1>Prunt Simulator</h1>
-        <p id="sample-summary">Waiting for samples</p>
-      </div>
-      <form id="command-form" class="command-form">
-        <input id="command-input" name="command" value="G1 X50 Y30 F1800" autocomplete="off">
-        <button type="submit">Run</button>
-      </form>
+        <div class="brand-controls">
+            <a class="brand sim-brand" href="/" title="Open the Prunt interface">
+                <svg class="brand-logo" viewBox="0 0 512 512" aria-hidden="true" focusable="false">
+                    <defs>
+                        <pattern id="brand-logo-hatch" width="36" height="36" patternUnits="userSpaceOnUse" patternTransform="rotate(-40)">
+                            <line class="logo-hatch" x1="0" y1="0" x2="0" y2="36"/>
+                        </pattern>
+                    </defs>
+                    <path class="logo-face" d="M42,150 L195,16 L462,94 L462,357 L308,485 L42,413 Z"/>
+                    <path d="M308,222 L462,94 L462,357 L308,485 Z" fill="url(#brand-logo-hatch)"/>
+                    <path class="logo-line" d="M42,150 L308,222 L462,94 M308,222 V485"/>
+                    <path class="logo-line" d="M42,150 L195,16 L462,94 L462,357 L308,485 L42,413 Z"/>
+                    <path class="logo-p" transform="matrix(1 0.2707 0 1 42 150)" fill-rule="evenodd"
+                        d="M52,38 H134 A58,58 0 0 1 134,154 H104 V232 H52 Z M104,78 H130 A18,18 0 0 1 130,114 H104 Z"/>
+                </svg>
+                <span>Prunt</span>
+            </a>
+            <span class="sim-badge">Simulator</span>
+        </div>
+        <div class="global-controls">
+            <a class="btn btn-secondary" href="/">Interface</a>
+            <span id="stream-status" class="status-indicator disconnected" role="status">Connecting</span>
+        </div>
     </header>
-    <main>
-      <section class="plot-section">
-        <div class="section-heading">
-          <h2>XY Position</h2>
-          <span id="xy-summary"></span>
-        </div>
-        <div id="xy-plot" class="plot xy-plot"></div>
-      </section>
-      <section class="plot-section">
-        <div class="section-heading">
-          <h2>Axial Samples</h2>
-          <span>Position and derivatives</span>
-        </div>
-        <div id="derivative-plots" class="derivative-grid"></div>
-      </section>
-    </main>
+
+    <div class="app-container">
+        <main class="content-area">
+            <section class="view active" aria-labelledby="sim-title">
+                <div class="view-header">
+                    <h2 id="sim-title">Motion</h2>
+                    <div class="header-actions-sm sim-header-actions">
+                        <span class="st-label" aria-hidden="true">Window</span>
+                        <div id="window-spans" class="segmented" role="group" aria-label="Time window"></div>
+                        <span class="st-label" aria-hidden="true">Axes</span>
+                        <div id="axis-toggles" class="segmented" role="group" aria-label="Axes shown"></div>
+                        <button type="button" id="btn-follow" class="btn btn-sm" aria-pressed="true">Follow</button>
+                        <button type="button" id="btn-clear" class="btn btn-sm">Clear</button>
+                    </div>
+                </div>
+
+                <div id="sim-sheet" class="sim-sheet">
+                    <section class="st-cell sim-command-cell" aria-labelledby="command-title">
+                        <div class="st-cell-head">
+                            <h3 id="command-title" class="st-label">G-code</h3>
+                        </div>
+                        <form id="command-form" class="command-input-group">
+                            <input type="text" id="command-input" name="command" placeholder="e.g. G1 X50 Y30 F1800"
+                                autocomplete="off" spellcheck="false" aria-label="G-code command">
+                            <button type="submit" class="btn btn-primary">Send</button>
+                        </form>
+                        <p id="command-feedback" class="st-feedback" role="status" hidden></p>
+                    </section>
+
+                    <section class="st-cell sim-readout-cell" aria-labelledby="readout-title">
+                        <div class="st-cell-head">
+                            <h3 id="readout-title" class="st-label">Latest sample</h3>
+                            <span id="readout-time" class="st-label sim-time"></span>
+                        </div>
+                        <div id="readout" class="st-dro"></div>
+                        <div class="st-rates">
+                            <span class="st-rate"><span class="st-label">Speed</span> <b id="readout-speed">—</b></span>
+                            <span class="st-rate"><span class="st-label">Kept</span> <b id="readout-kept">—</b></span>
+                        </div>
+                        <p id="readout-gaps" class="st-feedback" data-tone="caution" hidden></p>
+                    </section>
+
+                    <section class="st-cell st-wide" aria-labelledby="path-title">
+                        <div class="st-cell-head">
+                            <h3 id="path-title" class="st-label">XY path · mm</h3>
+                            <span class="sim-hint">Drag to zoom · double-click to fit</span>
+                        </div>
+                        <div id="path-plot" class="sim-plot-host sim-path-host"></div>
+                    </section>
+                    <!-- One cell per derivative order, built by simulator.ts. -->
+                </div>
+            </section>
+        </main>
+    </div>
+
     <script type="module" src="/extras/simulator.js"></script>
-  </body>
+</body>
 </html>

@@ -31,6 +31,7 @@ package body Prunt_Simulator_Machine is
    Queue_Capacity             : constant Positive := Maximum_Tail_Length + 1;
    Delay_Batch_Size           : constant Positive := 100;
    Unsafe_Queue_Stall_Timeout : constant Duration := 0.100;
+   Executor_Failed_Message    : constant String := "Simulator executor stopped after an error.";
 
    function Environment_Boolean (Name : String; Default : Boolean) return Boolean;
 
@@ -71,6 +72,9 @@ package body Prunt_Simulator_Machine is
       entry Enqueue_Reset (Pos : Motor_Position);
       entry Dequeue (Item : out Command_Queue_Item);
       procedure Clear;
+      procedure Mark_Executor_Failed;
+      --  Record that the executor has stopped for good, and release producers blocked on a full queue.
+      function Executor_Failed return Boolean;
    private
       Commands               : Command_Array (1 .. Queue_Capacity);
       Count                  : Natural := 0;
@@ -78,6 +82,7 @@ package body Prunt_Simulator_Machine is
       Tail                   : Positive := 1;
       Has_Pending_Loop_Setup : Boolean := False;
       Pending_Loop_Setup     : Loop_Move_Setup := (others => <>);
+      Has_Failed             : Boolean := False;
    end Command_Queue;
 
    protected Execution_State is
@@ -104,8 +109,18 @@ package body Prunt_Simulator_Machine is
    task Executor;
 
    protected body Command_Queue is
+      procedure Raise_If_Failed;
+
+      procedure Raise_If_Failed is
+      begin
+         if Has_Failed then
+            raise Hardware_Communication_Error with Executor_Failed_Message;
+         end if;
+      end Raise_If_Failed;
+
       procedure Setup_For_Loop_Move (Setup : Loop_Move_Setup) is
       begin
+         Raise_If_Failed;
          if Has_Pending_Loop_Setup then
             raise Program_Error with "Loop move setup was not consumed by the next command.";
          end if;
@@ -113,8 +128,9 @@ package body Prunt_Simulator_Machine is
          Pending_Loop_Setup := Setup;
       end Setup_For_Loop_Move;
 
-      entry Enqueue (Command : Queued_Command) when Count < Queue_Capacity is
+      entry Enqueue (Command : Queued_Command) when Count < Queue_Capacity or else Has_Failed is
       begin
+         Raise_If_Failed;
          Commands (Tail) :=
            (Kind         => Motion_Command,
             Command      => Command,
@@ -127,8 +143,9 @@ package body Prunt_Simulator_Machine is
          Count := Count + 1;
       end Enqueue;
 
-      entry Enqueue_Reset (Pos : Motor_Position) when Count < Queue_Capacity is
+      entry Enqueue_Reset (Pos : Motor_Position) when Count < Queue_Capacity or else Has_Failed is
       begin
+         Raise_If_Failed;
          if Has_Pending_Loop_Setup then
             raise Program_Error with "A logical position reset cannot be inserted between loop setup and its command.";
          end if;
@@ -158,6 +175,16 @@ package body Prunt_Simulator_Machine is
          Has_Pending_Loop_Setup := False;
          Pending_Loop_Setup := (others => <>);
       end Clear;
+
+      procedure Mark_Executor_Failed is
+      begin
+         Has_Failed := True;
+      end Mark_Executor_Failed;
+
+      function Executor_Failed return Boolean is
+      begin
+         return Has_Failed;
+      end Executor_Failed;
    end Command_Queue;
 
    protected body Execution_State is
@@ -457,12 +484,22 @@ package body Prunt_Simulator_Machine is
       end loop;
    exception
       when Occurrence : others =>
-         Ada.Text_IO.Put_Line
-           (Ada.Text_IO.Standard_Error,
-            "Prunt simulator executor error: " & Ada.Exceptions.Exception_Information (Occurrence));
-         if Error_Callback /= null then
-            Error_Callback.all (Occurrence, True);
-         end if;
+         --  Report before marking the failure, since callers which see Hardware_Communication_Error expect the
+         --  adapter to have reported the cause already. The mark must happen even if reporting fails, or idle waits
+         --  and producers would wait forever for this task.
+         begin
+            Ada.Text_IO.Put_Line
+              (Ada.Text_IO.Standard_Error,
+               "Prunt simulator executor error: " & Ada.Exceptions.Exception_Information (Occurrence));
+            if Error_Callback /= null then
+               Error_Callback.all (Occurrence, True);
+            end if;
+         exception
+            when others =>
+               Command_Queue.Mark_Executor_Failed;
+               raise;
+         end;
+         Command_Queue.Mark_Executor_Failed;
    end Executor;
 
    procedure Set_Reporters (Last_Command : Last_Command_Reporter; Error : Error_Reporter) is
@@ -489,8 +526,16 @@ package body Prunt_Simulator_Machine is
    end Reset_Position;
 
    procedure Wait_Until_Idle (Last_Command_Index : Command_Index) is
+      Failed : Boolean;
    begin
-      while Execution_State.Last < Last_Command_Index loop
+      loop
+         --  The executor publishes its last index before marking itself failed, so once the failure is seen the index
+         --  read after it is final.
+         Failed := Command_Queue.Executor_Failed;
+         exit when Execution_State.Last >= Last_Command_Index;
+         if Failed then
+            raise Hardware_Communication_Error with Executor_Failed_Message;
+         end if;
          delay 0.001;
       end loop;
    end Wait_Until_Idle;
@@ -498,6 +543,11 @@ package body Prunt_Simulator_Machine is
    procedure Reset_Hardware is
       Physical_Pos : Motor_Position;
    begin
+      --  The executor can not be restarted, so a reset could not leave the machine able to execute commands.
+      if Command_Queue.Executor_Failed then
+         raise Hardware_Communication_Error with Executor_Failed_Message;
+      end if;
+
       Command_Queue.Clear;
       Execution_State.Reset;
       Physical_Pos := Execution_State.Physical_Position;
