@@ -178,7 +178,7 @@ private
       --  fast decay cycle will end early if the negative current exceeds the previous positive current value. Refer to
       --  the TMC2240 datasheet for more details.
 
-      OFFSET : User_Config_Integer range -3 .. 10 := -1;
+      OFFSET : User_Config_Integer range -3 .. 12 := -1;
       --  This setting adjusts the sine wave offset. Refer to the TMC2240 datasheet for a detailed explanation. The
       --  value here is the resultant value (-3 to 12), not the raw register value.
 
@@ -429,7 +429,8 @@ private
       Report_Config_Error : access procedure (Path : Prunt.Config.Config_Path; Message : Virtual_String);
       Motor               : Motor_Name;
       Distance_Per_Step   : Length) return TMC2240_Registers;
-   --  Build and validate Motor's initial registers.
+   --  Build and validate Motor's initial registers. Distance_Per_Step is the distance of one step input, which is one
+   --  microstep at Config.MRES.
 
    type Motor_Registers_Map is array (Motor_Name) of TMC2240_Registers;
 

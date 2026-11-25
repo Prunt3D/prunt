@@ -95,8 +95,8 @@ package Prunt.TMC_Types.TMC2240 is
       Reserved_1  : Unsigned_1;
       Comp_A      : TMC_Boolean;
       Comp_B      : TMC_Boolean;
-      Comp_B1_B2  : TMC_Boolean;
       Comp_A1_A2  : TMC_Boolean;
+      Comp_B1_B2  : TMC_Boolean;
       Output      : TMC_Boolean;
       Ext_Res_Det : TMC_Boolean;
       Ext_Clk     : TMC_Boolean;

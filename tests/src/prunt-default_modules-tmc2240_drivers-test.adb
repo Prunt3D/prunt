@@ -111,6 +111,32 @@ package body Prunt.Default_Modules.TMC2240_Drivers.Test is
          "HSTRT + HEND must be less than 15");
    end Test_Excessive_Hysteresis_Reports_Config_Error;
 
+   procedure Test_Constant_Off_Time_Offset_Range (T : in out Trendy_Test.Operation'Class) is
+   begin
+      T.Register;
+
+      --  The 4-bit HEND_OFFSET field holds OFFSET + 3, so every resultant value from -3 to 12 must be accepted.
+      for Offset in User_Config_Integer range -3 .. 12 loop
+         declare
+            Registers : constant TMC2240_Registers :=
+              Generate_Default_Registers
+                (Config              =>
+                   (CHM    =>
+                      (Kind              => Constant_Off_Time,
+                       Constant_Off_Time => (OFFSET => Offset, others => <>)),
+                    others => <>),
+                 Motor_Enabled       => True,
+                 Report_Config_Error => Ignore_Config_Error'Access,
+                 Motor               => Motor_Name'First,
+                 Distance_Per_Step   => 0.01 * mm);
+         begin
+            T.Assert
+              (User_Config_Integer (Registers.CHOPCONF.HEND_OFFSET) = Offset + 3,
+               "OFFSET" & Offset'Image & " gives HEND_OFFSET" & Registers.CHOPCONF.HEND_OFFSET'Image);
+         end;
+      end loop;
+   end Test_Constant_Off_Time_Offset_Range;
+
    procedure Test_Disable_After_Manager_Termination (T : in out Trendy_Test.Operation'Class) is
       Motor        : constant Motor_Name := Motor_Name'First;
       Registers    : constant TMC2240_Registers :=
@@ -360,11 +386,50 @@ package body Prunt.Default_Modules.TMC2240_Drivers.Test is
          "restoring after homing writes the normal velocity thresholds back");
    end Test_Homing_Keeps_StallGuard_Active;
 
+   procedure Test_Velocity_Thresholds_Use_256_Microsteps (T : in out Trendy_Test.Operation'Class) is
+      --  A 40 mm/revolution motor with 200 full steps per revolution moves 0.2 mm per full step. TSTEP counts 12.5 MHz
+      --  clock cycles between 1/256 microsteps whatever MRES is, so 100 mm/s is 12.5E6 * (0.2 / 256) / 100 = 97.66
+      --  cycles at every MRES.
+
+      procedure Check (Name : String; MRES : Microstep_Resolution_Type; Distance_Per_Step : Length);
+      --  Distance_Per_Step is the distance of one step input at MRES.
+
+      procedure Check (Name : String; MRES : Microstep_Resolution_Type; Distance_Per_Step : Length) is
+         Registers : constant TMC2240_Registers :=
+           Generate_Default_Registers
+             (Config              =>
+                (IRUN         => 0.5,
+                 MRES         => MRES,
+                 THIGH        => 100.0 * mm / s,
+                 StealthChop2 => (Kind => Enabled, Parameters => (TPWMTHRS => 100.0 * mm / s, others => <>)),
+                 others       => <>),
+              Motor_Enabled       => True,
+              Report_Config_Error => Ignore_Config_Error'Access,
+              Motor               => Motor_Name'First,
+              Distance_Per_Step   => Distance_Per_Step);
+      begin
+         T.Assert
+           (Registers.TPWMTHRS.T_PWM_Thrs = 97,
+            Name & ": TPWMTHRS for 100 mm/s should be 97, got" & Registers.TPWMTHRS.T_PWM_Thrs'Image);
+         T.Assert
+           (Registers.THIGH.T_High = 97,
+            Name & ": THIGH for 100 mm/s should be 97, got" & Registers.THIGH.T_High'Image);
+      end Check;
+   begin
+      T.Register;
+
+      Check ("MS_256", MS_256, 0.2 * mm / 256.0);
+      Check ("MS_16", MS_16, 0.2 * mm / 16.0);
+      Check ("full steps", MS_Full_Steps, 0.2 * mm);
+   end Test_Velocity_Thresholds_Use_256_Microsteps;
+
    function All_Tests return Trendy_Test.Test_Group
    is (Trendy_Test.Test_Group'
          [Test_Disable_After_Manager_Termination'Unrestricted_Access,
           Test_Excessive_Hysteresis_Reports_Config_Error'Unrestricted_Access,
+          Test_Constant_Off_Time_Offset_Range'Unrestricted_Access,
           Test_Supply_Voltage_Check'Unrestricted_Access,
-          Test_Homing_Keeps_StallGuard_Active'Unrestricted_Access]);
+          Test_Homing_Keeps_StallGuard_Active'Unrestricted_Access,
+          Test_Velocity_Thresholds_Use_256_Microsteps'Unrestricted_Access]);
 
 end Prunt.Default_Modules.TMC2240_Drivers.Test;

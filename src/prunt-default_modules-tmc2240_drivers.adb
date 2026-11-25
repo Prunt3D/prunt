@@ -186,6 +186,11 @@ package body Prunt.Default_Modules.TMC2240_Drivers is
       Motor               : Motor_Name;
       Distance_Per_Step   : Length) return TMC2240_Registers
    is
+      Distance_Per_TSTEP_Microstep : constant Length :=
+        Distance_Per_Step * (MRES_To_Dimensionless (Config.MRES) / 256.0);
+      --  The driver measures TSTEP between 1/256 microsteps whatever MRES is, so the TSTEP thresholds (TPWMTHRS and
+      --  THIGH) are derived from the distance of a 1/256 microstep, not from the distance of a step input.
+
       Hysteresis_Error_Reported : Boolean := False;
       --  Report_Config_Error only records the error, so the final hysteresis check needs to know whether an error
       --  covering the register values has already been reported.
@@ -284,7 +289,7 @@ package body Prunt.Default_Modules.TMC2240_Drivers is
                          (Dimensionless'Min
                             (12_500_000.0
                              * hertz
-                             * abs (Distance_Per_Step)
+                             * abs (Distance_Per_TSTEP_Microstep)
                              / (Config.StealthChop2.Parameters.TPWMTHRS + 1.0E-100 * mm / s),
                              2.0**20 - 1.0)))
                   else TMC_Types.Unsigned_20'Last),
@@ -295,7 +300,10 @@ package body Prunt.Default_Modules.TMC2240_Drivers is
                  TMC_Types.Unsigned_20
                    (Dimensionless'Floor
                       (Dimensionless'Min
-                         (12_500_000.0 * hertz * abs (Distance_Per_Step) / (Config.THIGH + 1.0E-100 * mm / s),
+                         (12_500_000.0
+                          * hertz
+                          * abs (Distance_Per_TSTEP_Microstep)
+                          / (Config.THIGH + 1.0E-100 * mm / s),
                           2.0**20 - 1.0))),
                Reserved => 0),
             PWMCONF       =>
