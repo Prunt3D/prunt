@@ -34,6 +34,7 @@ with Prunt.Default_Modules.Blocking_Tracker.Registration.Test;
 with Prunt.Default_Modules.Dwell;
 with Prunt.Default_Modules.Dwell.Registration;
 with Prunt.Default_Modules.Dwell.Registration.Test;
+with Prunt.Default_Modules.Fans;
 with Prunt.Default_Modules.Thermistors;
 with Prunt.Default_Modules.Thermistors.Registration.Test;
 with Prunt.Default_Modules.Tachometers;
@@ -102,6 +103,7 @@ with Prunt.Status_Manager.Test;
 with Prunt.Step_Generator_Restart_Test;
 with Prunt.Step_Generator_Shaping_Test;
 with Prunt.Step_Generator_Timing_Test;
+with Prunt.Thermal_Control_Test;
 with Prunt.Thermistors.Test;
 with Prunt.Motion_Planner.Trajectory.Test;
 with Prunt.TMC2240_Test_UART;
@@ -113,6 +115,13 @@ with Prunt.Worker_Release_Test_Support;
 with Trendy_Test.Reports;
 
 procedure Tests is
+   package Test_Times is
+      use type Prunt.Dimensioned_Float;
+      Heater_Period      : constant Prunt.Time := 0.1 * Prunt.s;
+      Interpolation_Time : constant Prunt.Time := 0.000_05 * Prunt.s;
+      Fan_PWM_Frequency  : constant Prunt.Frequency := 25_000.0 * Prunt.hertz;
+   end Test_Times;
+
    type Machine_Idle_Timeout_Test_Name is (Only_Item);
    pragma Unreferenced (Only_Item);
 
@@ -161,16 +170,16 @@ procedure Tests is
 
    procedure Reconfigure_Heater
      (Heater     : Machine_Idle_Timeout_Test_Name;
-      Parameters : Prunt.Heater_Parameters;
+      Parameters : Machine_Idle_Timeout_Test_Controller_Types.Heater_Parameters;
       Thermistor : Machine_Idle_Timeout_Test_Name)
    is
       pragma Unreferenced (Heater, Thermistor);
-      use type Prunt.Heater_Kind;
+      use type Machine_Idle_Timeout_Test_Controller_Types.Heater_Kind;
    begin
       if Fail_Heater_Start then
          raise Prunt.Hardware_Communication_Error;
       end if;
-      if Parameters.Kind = Prunt.Disabled_Kind then
+      if Parameters.Kind = Machine_Idle_Timeout_Test_Controller_Types.Disabled_Kind then
          Heater_Disable_Count := @ + 1;
       end if;
    end Reconfigure_Heater;
@@ -190,16 +199,55 @@ procedure Tests is
       end if;
    end Set_Heater_Temperature;
 
+   Program_Input_Count             : Natural := 0;
+   Last_Program_Input_Value        : Prunt.Dimensionless := 0.0;
+   Last_Program_Input_Applies_From : Prunt.Command_Index := 0;
+
+   procedure Set_Heater_Program_Input
+     (Heater       : Machine_Idle_Timeout_Test_Name;
+      Channel      : Machine_Idle_Timeout_Test_Controller_Types.Thermal_Programs.Server_Channel;
+      Value        : Prunt.Dimensionless;
+      Applies_From : Prunt.Command_Index);
+
+   procedure Set_Heater_Program_Input
+     (Heater       : Machine_Idle_Timeout_Test_Name;
+      Channel      : Machine_Idle_Timeout_Test_Controller_Types.Thermal_Programs.Server_Channel;
+      Value        : Prunt.Dimensionless;
+      Applies_From : Prunt.Command_Index)
+   is
+      pragma Unreferenced (Heater, Channel);
+   begin
+      Program_Input_Count := Program_Input_Count + 1;
+      Last_Program_Input_Value := Value;
+      Last_Program_Input_Applies_From := Applies_From;
+   end Set_Heater_Program_Input;
+
+   procedure Set_Test_Fan_Duty_Cycle (Fan : Machine_Idle_Timeout_Test_Name; Duty_Cycle : Prunt.PWM_Scale) is null;
+   procedure Reconfigure_Test_Fan (Fan : Machine_Idle_Timeout_Test_Name; PWM_Frequency : Prunt.Frequency) is null;
+   package Cold_Extrusion_Fans is new
+     Machine_Idle_Timeout_Test_Default_Modules.Fans
+       (Fan_Hardware =>
+          [others =>
+             (Kind                            => Prunt.Fixed_Switching_Kind,
+              Set_Duty_Cycle                  => Set_Test_Fan_Duty_Cycle'Unrestricted_Access,
+              Gcode_Index                     => 0,
+              Reconfigure_Fixed_Switching_Fan => Reconfigure_Test_Fan'Unrestricted_Access,
+              Maximum_PWM_Frequency           => Test_Times.Fan_PWM_Frequency)]);
    package Cold_Extrusion_Heaters is new
      Machine_Idle_Timeout_Test_Default_Modules.Heaters
        (Heater_Hardware         =>
           [others =>
-             (Reconfigure     => Reconfigure_Heater'Unrestricted_Access,
-              Set_Temperature => Set_Heater_Temperature'Unrestricted_Access,
-              Autotune        => null,
-              Get_Current     => Get_Heater_Current'Unrestricted_Access)],
+             (Control_Period    => Test_Times.Heater_Period,
+              Reconfigure       => Reconfigure_Heater'Unrestricted_Access,
+              Set_Temperature   => Set_Heater_Temperature'Unrestricted_Access,
+              Get_Current       => Get_Heater_Current'Unrestricted_Access,
+              Set_Program_Input => Set_Heater_Program_Input'Unrestricted_Access,
+              others            => <>)],
         Thermistors_Module      => Cold_Extrusion_Thermistors,
-        Blocking_Tracker_Module => Cold_Extrusion_Blocking_Tracker);
+        Blocking_Tracker_Module => Cold_Extrusion_Blocking_Tracker,
+        Fans_Module             => Cold_Extrusion_Fans,
+        Config_Saving_Module    => Machine_Idle_Timeout_Test_Config_Saving,
+        Interpolation_Time      => Test_Times.Interpolation_Time);
    package Cold_Extrusion_Heaters_Registration is new Cold_Extrusion_Heaters.Registration;
    package Cold_Extrusion_Test is new
      Cold_Extrusion_Heaters_Registration.Test
@@ -209,6 +257,9 @@ procedure Tests is
         Heater_Write_Hook,
         Heater_Hardware_Target,
         On_Heater_Write,
+        Program_Input_Count,
+        Last_Program_Input_Value,
+        Last_Program_Input_Applies_From,
         Blocking_Tracker_Registration => Cold_Extrusion_Blocking_Tracker_Registration);
    package Excessive_Extrusion_Motor_Drivers is new Machine_Idle_Timeout_Test_Default_Modules.Motor_Drivers;
    package Excessive_Extrusion_Motor_Drivers_Registration is new Excessive_Extrusion_Motor_Drivers.Registration;
@@ -744,6 +795,7 @@ begin
    Trendy_Test.Register (Prunt.Print_Time_Estimates.Test.All_Tests);
    Trendy_Test.Register (Prunt.Indefinite_Ordered_Maps_With_Insertion_Order_Test.All_Tests);
    Trendy_Test.Register (Prunt.Input_Shapers.Basic_Shapers.Test.All_Tests);
+   Trendy_Test.Register (Prunt.Thermal_Control_Test.All_Tests);
    Trendy_Test.Register (Prunt.Input_Shapers.Pressure_Advance_Shapers.Test.All_Tests);
    Trendy_Test.Register (Prunt.Integration_Config_Overlays.Test.All_Tests);
    Trendy_Test.Register (Prunt.JSON.Test.All_Tests);

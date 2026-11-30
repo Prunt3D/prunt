@@ -363,6 +363,7 @@ package body Prunt_Simulator_Machine is
       procedure Publish (Physical_Pos : Motor_Position; Command : Command_Index) is
       begin
          Prunt_Simulator_Hardware.Set_Current_Motor_Position (Physical_Pos);
+         Prunt_Simulator_Hardware.Set_Last_Executed_Command (Command);
          if Last_Command_Callback /= null then
             Last_Command_Callback.all (Command);
          end if;

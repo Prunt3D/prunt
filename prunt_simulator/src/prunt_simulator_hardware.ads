@@ -44,10 +44,33 @@ package Prunt_Simulator_Hardware is
    procedure Set_Current_Motor_Position (Position : Motor_Position);
    --  Update the position used by Get_Input_Switch_State and therefore by M119 and status reporting.
 
+   procedure Set_Last_Executed_Command (Index : Command_Index);
+   --  Record the last command the executor has executed, which server values wait for, see Set_Heater_Program_Input.
+
+   type Heater_Fault_Reporter is access procedure (Message : String);
+
+   procedure Set_Heater_Fault_Reporter (Reporter : Heater_Fault_Reporter);
+   --  Report a heater program's faults through Reporter, as a board reports its heater checks.
+
+   procedure Stop_Thermal_Model;
+   --  End the task that simulates the heater, so that the simulator can exit.
+
+   --  The simulated heater is a hotend (Prunt.Thermal_Plants) running its control program with Prunt's interpreter,
+   --  once per Heater_Control_Period, as a board does. Its thermistor reads the hotend, the fan cools it, and filament
+   --  flows through it as the E motor moves (in millimetres, see PRUNT_SIM_MOTOR_E_STEPS_PER_MM).
+
+   Heater_Control_Period : constant Time := 0.1 * s;
+
    procedure Reconfigure_Heater
-     (Heater : Heater_Name; Params : Heater_Parameters; Assigned_Thermistor : Thermistor_Name);
+     (Heater : Heater_Name; Params : Generic_Types.Heater_Parameters; Assigned_Thermistor : Thermistor_Name);
    procedure Set_Heater_Temperature (Heater : Heater_Name; Target : Temperature);
-   procedure Autotune_Heater (Heater : Heater_Name; Params : Heater_Parameters; Assigned_Thermistor : Thermistor_Name);
+   procedure Set_Heater_Program_Input
+     (Heater       : Heater_Name;
+      Channel      : Generic_Types.Thermal_Programs.Server_Channel;
+      Value        : Dimensionless;
+      Applies_From : Command_Index);
+   function Get_Heater_Duty_Cycle (Heater : Heater_Name; Requires_Fresh : Boolean) return PWM_Scale;
+   function Get_Heater_Current (Heater : Heater_Name; Requires_Fresh : Boolean) return Current;
 
    procedure Reconfigure_Thermistor (Thermistor : Thermistor_Name; Params : Thermistors.Thermistor_Parameters);
    function Get_Thermistor_Temperature (Thermistor : Thermistor_Name; Requires_Fresh : Boolean) return Temperature;
@@ -75,10 +98,13 @@ package Prunt_Simulator_Hardware is
         [others => (Visible_To_User => True, Get_State => Get_Input_Switch_State'Access)],
       Heater_Hardware                  =>
         [others =>
-           (Reconfigure     => Reconfigure_Heater'Access,
-            Set_Temperature => Set_Heater_Temperature'Access,
-            Autotune        => Autotune_Heater'Access,
-            others          => <>)],
+           (Control_Period         => Heater_Control_Period,
+            Reconfigure            => Reconfigure_Heater'Access,
+            Set_Temperature        => Set_Heater_Temperature'Access,
+            Set_Program_Input      => Set_Heater_Program_Input'Access,
+            Get_Duty_Cycle         => Get_Heater_Duty_Cycle'Access,
+            Get_Current            => Get_Heater_Current'Access,
+            Reports_Supply_Voltage => True)],
       Thermistor_Hardware              =>
         [others =>
            (Reconfigure => Reconfigure_Thermistor'Access, Get_Temperature => Get_Thermistor_Temperature'Access)],

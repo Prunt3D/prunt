@@ -103,6 +103,14 @@ package body Prunt_Simulator_Controller is
       Controller.Report_External_Error (Occurrence, Is_Fatal);
    end Report_Executor_Error;
 
+   procedure Report_Heater_Fault (Message : String);
+   --  A heater program fault turns the heaters off, and the printer halts as on a board, recoverably.
+
+   procedure Report_Heater_Fault (Message : String) is
+   begin
+      Controller.Report_External_Error (Message, Is_Fatal => False);
+   end Report_Heater_Fault;
+
    procedure Run is
    begin
       Controller.Run;
@@ -111,4 +119,5 @@ package body Prunt_Simulator_Controller is
 begin
    Prunt_Simulator_Machine.Set_Reporters
      (Last_Command => Controller.Report_Last_Command_Executed'Access, Error => Report_Executor_Error'Access);
+   Prunt_Simulator_Hardware.Set_Heater_Fault_Reporter (Report_Heater_Fault'Access);
 end Prunt_Simulator_Controller;

@@ -19,8 +19,11 @@
 
 with Ada.Characters.Handling;
 with Ada.Environment_Variables;
+with Ada.Real_Time;
 with Ada.Strings;       use Ada.Strings;
 with Ada.Strings.Fixed; use Ada.Strings.Fixed;
+with Ada.Strings.Unbounded;
+with Prunt.Thermal_Plants;
 
 package body Prunt_Simulator_Hardware is
 
@@ -239,12 +242,6 @@ package body Prunt_Simulator_Hardware is
       null;
    end Disable_Motor;
 
-   procedure Set_Fan_Duty_Cycle (Fan : Fan_Name; Duty_Cycle : PWM_Scale) is
-   begin
-      pragma Unreferenced (Fan, Duty_Cycle);
-      null;
-   end Set_Fan_Duty_Cycle;
-
    procedure Reconfigure_Fan (Fan : Fan_Name; PWM_Frequency : Frequency) is
    begin
       pragma Unreferenced (Fan, PWM_Frequency);
@@ -277,30 +274,330 @@ package body Prunt_Simulator_Hardware is
       return Triggered /= Endstop_Normally_Closed (Switch);
    end Get_Input_Switch_State_At_Position;
 
+   --  The simulated heater.
+
+   package Programs renames Generic_Types.Thermal_Programs;
+
+   Supply_Voltage : constant := 24.0;
+   --  Volts, at which the simulated heater gives its rated power.
+
+   Plant_Parameters : constant Prunt.Thermal_Plants.Plant_Parameters := (others => <>);
+
+   subtype Channel is Programs.Server_Channel;
+
+   type Pending_Input is record
+      Value        : Programs.Value;
+      Applies_From : Command_Index;
+   end record;
+
+   Pending_Capacity : constant := 1_024;
+
+   type Pending_Index is mod Pending_Capacity;
+
+   type Pending_Array is array (Pending_Index) of Pending_Input;
+
+   type Pending_Queue is record
+      Items : Pending_Array;
+      First : Pending_Index := 0;
+      Count : Natural := 0;
+   end record;
+   --  The values set for one channel that wait for their command, in the order they were set.
+
+   type Pending_Queues is array (Channel) of Pending_Queue;
+
+   type Channel_Values is array (Channel) of Programs.Value;
+
+   protected Executed_State is
+      procedure Set_Index (Index : Command_Index);
+      procedure Set_E (Position : Long_Float);
+      function Index return Command_Index;
+      function E return Long_Float;
+   private
+      Last_Index : Command_Index := 0;
+      Last_E     : Long_Float := 0.0;
+   end Executed_State;
+   --  What the executor has executed, kept apart from the heater so that the executor never waits for a frame.
+
+   protected body Executed_State is
+      procedure Set_Index (Index : Command_Index) is
+      begin
+         Last_Index := Index;
+      end Set_Index;
+
+      procedure Set_E (Position : Long_Float) is
+      begin
+         Last_E := Position;
+      end Set_E;
+
+      function Index return Command_Index
+      is (Last_Index);
+
+      function E return Long_Float
+      is (Last_E);
+   end Executed_State;
+
    procedure Set_Current_Motor_Position (Position : Motor_Position) is
    begin
       Motor_Position_State.Set (Position);
+      Executed_State.Set_E (Motor_Distance_MM (Position, E_Motor));
    end Set_Current_Motor_Position;
 
-   procedure Reconfigure_Heater
-     (Heater : Heater_Name; Params : Heater_Parameters; Assigned_Thermistor : Thermistor_Name) is
+   protected Thermal is
+      procedure Reconfigure (Params : Generic_Types.Heater_Parameters; Valid : out Boolean);
+      procedure Set_Target (Target : Temperature);
+      procedure Set_Input (Number : Channel; Value : Dimensionless; Applies_From : Command_Index);
+      procedure Set_Fan (Duty : PWM_Scale);
+      procedure Frame (Executed : Command_Index; E_Position : Long_Float; Fault : out Programs.Fault_Code);
+      function Duty return PWM_Scale;
+      function Reading return Temperature;
+      function Stopped return Boolean;
+      procedure Stop;
+   private
+      Enabled       : Boolean := False;
+      Faulted       : Boolean := False;
+      Program       : Programs.Program;
+      Machine       : Programs.Machine;
+      Target_Value  : Temperature := 0.0 * celsius;
+      Applied       : Programs.Value := 0.0;
+      Fan           : PWM_Scale := 0.0;
+      Channels      : Channel_Values := [others => 0.0];
+      Pending       : Pending_Queues;
+      Last_Executed : Command_Index := 0;
+      Last_E        : Long_Float := 0.0;
+      Has_Last_E    : Boolean := False;
+      State         : Prunt.Thermal_Plants.Plant_State := Prunt.Thermal_Plants.At_Rest (Plant_Parameters);
+      Last_Reading  : Temperature := Plant_Parameters.Ambient;
+      Stop_Request  : Boolean := False;
+   end Thermal;
+
+   protected body Thermal is
+      procedure Reconfigure (Params : Generic_Types.Heater_Parameters; Valid : out Boolean) is
+      begin
+         Valid := True;
+         case Params.Kind is
+            when Generic_Types.Disabled_Kind =>
+               Enabled := False;
+
+            when Generic_Types.Program_Kind  =>
+               if Programs.Is_Valid (Params.Program) then
+                  Program := Params.Program;
+                  Programs.Load (Program, Machine);
+                  Enabled := True;
+               else
+                  Enabled := False;
+                  Valid := False;
+               end if;
+         end case;
+         Faulted := False;
+      end Reconfigure;
+
+      procedure Set_Target (Target : Temperature) is
+      begin
+         Target_Value := Target;
+      end Set_Target;
+
+      procedure Set_Input (Number : Channel; Value : Dimensionless; Applies_From : Command_Index) is
+         Queue : Pending_Queue renames Pending (Number);
+      begin
+         if Queue.Count = Pending_Capacity then
+            --  Too many waiting: the oldest takes effect now.
+            Channels (Number) := Queue.Items (Queue.First).Value;
+            Queue.First := Queue.First + 1;
+            Queue.Count := Queue.Count - 1;
+         end if;
+         Queue.Items (Queue.First + Pending_Index (Queue.Count)) :=
+           (Value => Programs.Value (Value), Applies_From => Applies_From);
+         Queue.Count := Queue.Count + 1;
+      end Set_Input;
+
+      procedure Set_Fan (Duty : PWM_Scale) is
+      begin
+         Fan := Duty;
+      end Set_Fan;
+
+      procedure Frame (Executed : Command_Index; E_Position : Long_Float; Fault : out Programs.Fault_Code) is
+         use type Programs.Fault_Code;
+
+         Restarted : constant Boolean := Executed < Last_Executed;
+         --  The command indices started over, so whatever still waits takes effect now.
+         Flow      : Velocity := 0.0 * mm / s;
+         Inputs    : Programs.Input_Values := [others => 0.0];
+         Result    : Programs.Frame_Result;
+      begin
+         Fault := Programs.No_Fault;
+         Last_Executed := Executed;
+
+         for Number in Channel loop
+            declare
+               Queue : Pending_Queue renames Pending (Number);
+            begin
+               while Queue.Count > 0 and then (Restarted or else Queue.Items (Queue.First).Applies_From <= Executed)
+               loop
+                  Channels (Number) := Queue.Items (Queue.First).Value;
+                  Queue.First := Queue.First + 1;
+                  Queue.Count := Queue.Count - 1;
+               end loop;
+            end;
+         end loop;
+
+         if Has_Last_E and then abs (E_Position - Last_E) < 100.0 then
+            Flow := Dimensionless ((E_Position - Last_E) / Long_Float (Heater_Control_Period / s)) * mm / s;
+         end if;
+         Last_E := E_Position;
+         Has_Last_E := True;
+
+         Prunt.Thermal_Plants.Read (Plant_Parameters, State, Last_Reading);
+
+         if Enabled and then not Faulted then
+            for I in 1 .. Program.Inputs loop
+               declare
+                  Source : constant Programs.Input_Source := Program.Sources (I);
+               begin
+                  Inputs (I) :=
+                    (case Source.Kind is
+                       when Programs.Measured_Temperature   => Programs.Value (Last_Reading / celsius),
+                       when Programs.Target_Temperature     => Programs.Value (Target_Value / celsius),
+                       when Programs.Applied_Duty           => Applied,
+                       when Programs.Thermistor_Temperature => Programs.Value (Last_Reading / celsius),
+                       when Programs.Fan_Duty               => Programs.Value (Fan),
+                       when Programs.Server_Value           => Channels (Source.Channel),
+                       when Programs.Supply_Voltage         => Supply_Voltage);
+               end;
+            end loop;
+
+            Programs.Run_Frame (Program, Machine, Inputs, Result);
+            if Result.Fault /= Programs.No_Fault then
+               Faulted := True;
+               Fault := Result.Fault;
+               Applied := 0.0;
+            else
+               Applied := (if Target_Value <= 0.0 * celsius then 0.0 else Result.Duty);
+            end if;
+         else
+            Applied := 0.0;
+         end if;
+
+         Prunt.Thermal_Plants.Advance
+           (Plant_Parameters, State, Dimensionless (Applied), Fan, Flow, Heater_Control_Period);
+      end Frame;
+
+      function Duty return PWM_Scale
+      is (PWM_Scale (Applied));
+
+      function Reading return Temperature
+      is (Last_Reading);
+
+      function Stopped return Boolean
+      is (Stop_Request);
+
+      procedure Stop is
+      begin
+         Stop_Request := True;
+      end Stop;
+   end Thermal;
+
+   Fault_Reporter : Heater_Fault_Reporter := null
+   with Atomic;
+
+   function Fault_Text (Code : Programs.Fault_Code) return String;
+   --  What Programs.Describe_Fault says of Code, in one String.
+
+   function Fault_Text (Code : Programs.Fault_Code) return String is
+      Text : Ada.Strings.Unbounded.Unbounded_String;
+
+      procedure Put (Piece : String);
+
+      procedure Put (Piece : String) is
+      begin
+         Ada.Strings.Unbounded.Append (Text, Piece);
+      end Put;
+
+      procedure Describe is new Programs.Describe_Fault (Put);
    begin
-      pragma Unreferenced (Heater, Params, Assigned_Thermistor);
-      null;
+      Describe (Code);
+      return Ada.Strings.Unbounded.To_String (Text);
+   end Fault_Text;
+
+   task Thermal_Task;
+
+   task body Thermal_Task is
+      use type Ada.Real_Time.Time;
+      use type Programs.Fault_Code;
+
+      Frame_Span : constant Ada.Real_Time.Time_Span :=
+        Ada.Real_Time.Microseconds (Integer (Dimensionless'Rounding (Heater_Control_Period / (0.000_001 * s))));
+      Next       : Ada.Real_Time.Time := Ada.Real_Time.Clock;
+      Fault      : Programs.Fault_Code;
+   begin
+      while not Thermal.Stopped loop
+         Next := Next + Frame_Span;
+         delay until Next;
+         Thermal.Frame (Executed_State.Index, Executed_State.E, Fault);
+         if Fault /= Programs.No_Fault and then Fault_Reporter /= null then
+            Fault_Reporter.all ("Heater fault, all heaters disabled: " & Fault_Text (Fault));
+         end if;
+      end loop;
+   end Thermal_Task;
+
+   procedure Set_Fan_Duty_Cycle (Fan : Fan_Name; Duty_Cycle : PWM_Scale) is
+      pragma Unreferenced (Fan);
+   begin
+      --  The simulator has one fan, which blows on the simulated hotend.
+      Thermal.Set_Fan (Duty_Cycle);
+   end Set_Fan_Duty_Cycle;
+
+   procedure Set_Last_Executed_Command (Index : Command_Index) is
+   begin
+      Executed_State.Set_Index (Index);
+   end Set_Last_Executed_Command;
+
+   procedure Set_Heater_Fault_Reporter (Reporter : Heater_Fault_Reporter) is
+   begin
+      Fault_Reporter := Reporter;
+   end Set_Heater_Fault_Reporter;
+
+   procedure Stop_Thermal_Model is
+   begin
+      Thermal.Stop;
+   end Stop_Thermal_Model;
+
+   procedure Reconfigure_Heater
+     (Heater : Heater_Name; Params : Generic_Types.Heater_Parameters; Assigned_Thermistor : Thermistor_Name)
+   is
+      pragma Unreferenced (Heater, Assigned_Thermistor);
+      Valid : Boolean;
+   begin
+      Thermal.Reconfigure (Params, Valid);
+      if not Valid then
+         raise Constraint_Error with "The simulated heater was sent an invalid control program.";
+      end if;
    end Reconfigure_Heater;
 
    procedure Set_Heater_Temperature (Heater : Heater_Name; Target : Temperature) is
+      pragma Unreferenced (Heater);
    begin
-      pragma Unreferenced (Heater, Target);
-      null;
+      Thermal.Set_Target (Target);
    end Set_Heater_Temperature;
 
-   procedure Autotune_Heater (Heater : Heater_Name; Params : Heater_Parameters; Assigned_Thermistor : Thermistor_Name)
+   procedure Set_Heater_Program_Input
+     (Heater : Heater_Name; Channel : Programs.Server_Channel; Value : Dimensionless; Applies_From : Command_Index)
    is
+      pragma Unreferenced (Heater);
    begin
-      pragma Unreferenced (Heater, Params, Assigned_Thermistor);
-      null;
-   end Autotune_Heater;
+      Thermal.Set_Input (Channel, Value, Applies_From);
+   end Set_Heater_Program_Input;
+
+   function Get_Heater_Duty_Cycle (Heater : Heater_Name; Requires_Fresh : Boolean) return PWM_Scale is
+      pragma Unreferenced (Heater, Requires_Fresh);
+   begin
+      return Thermal.Duty;
+   end Get_Heater_Duty_Cycle;
+
+   function Get_Heater_Current (Heater : Heater_Name; Requires_Fresh : Boolean) return Current is
+      pragma Unreferenced (Heater, Requires_Fresh);
+   begin
+      return Thermal.Duty * Plant_Parameters.Heater_Power / (Supply_Voltage * volt);
+   end Get_Heater_Current;
 
    procedure Reconfigure_Thermistor (Thermistor : Thermistor_Name; Params : Thermistors.Thermistor_Parameters) is
    begin
@@ -311,7 +608,7 @@ package body Prunt_Simulator_Hardware is
    function Get_Thermistor_Temperature (Thermistor : Thermistor_Name; Requires_Fresh : Boolean) return Temperature is
    begin
       pragma Unreferenced (Thermistor, Requires_Fresh);
-      return 25.0 * celsius;
+      return Thermal.Reading;
    end Get_Thermistor_Temperature;
 
    function Get_Board_Temperature (Probe : Board_Temperature_Probe_Name; Requires_Fresh : Boolean) return Temperature

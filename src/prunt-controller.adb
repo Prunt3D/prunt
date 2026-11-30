@@ -4124,6 +4124,7 @@ package body Prunt.Controller is
       Last_Command_Executed.Record_Queued_Position
         (Index, Pos, Corner => My_Step_Generator.Get_Last_Executed_Primary_Corner_ID);
       Enqueue_Command ((Index => Index, Pos => Motor_Pos, Safe_Stop_After => Safe_Stop_After));
+      My_Default_Modules_Children.Heaters.Observe_Queued_Position (Pos (E_Axis), Index);
    end Enqueue_Command_Internal;
 
    procedure Start_Corner (Last_Command_Index : Command_Index; Data : Module_Types.Extra_Corner_Data'Class) is
@@ -4160,6 +4161,7 @@ package body Prunt.Controller is
       --  for a report that an adapter may only make from Wait_Until_Idle.
       Last_Command_Executed.Record_Queued_Position
         (Last_Command_Index, Next_Block_Pos, Corner => My_Step_Generator.Get_Last_Executed_Primary_Corner_ID);
+      My_Default_Modules_Children.Heaters.Observe_Block_End (Next_Block_Pos (E_Axis), Last_Command_Index);
 
       if not Resetting_Data.Is_Empty then
          if Resetting_Data.Element in Gcode_Block_End_Data then

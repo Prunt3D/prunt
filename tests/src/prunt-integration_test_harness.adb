@@ -273,9 +273,8 @@ package body Prunt.Integration_Test_Harness is
    function Get_Tachometer_Frequency (Tachometer : Tachometer_Name; Requires_Fresh : Boolean) return Frequency;
    function Get_Input_Switch_State (Switch : Input_Switch_Name) return Boolean;
    procedure Reconfigure_Heater
-     (Heater : Heater_Name; Params : Heater_Parameters; Assigned_Thermistor : Thermistor_Name);
+     (Heater : Heater_Name; Params : Generic_Types.Heater_Parameters; Assigned_Thermistor : Thermistor_Name);
    procedure Set_Heater_Temperature (Heater : Heater_Name; Target : Temperature);
-   procedure Autotune_Heater (Heater : Heater_Name; Params : Heater_Parameters; Assigned_Thermistor : Thermistor_Name);
    procedure Reconfigure_Thermistor (Thermistor : Thermistor_Name; Params : Thermistors.Thermistor_Parameters);
    function Get_Thermistor_Temperature (Thermistor : Thermistor_Name; Requires_Fresh : Boolean) return Temperature;
    function Get_Board_Temperature (Probe : Board_Temperature_Probe_Name; Requires_Fresh : Boolean) return Temperature;
@@ -331,9 +330,9 @@ package body Prunt.Integration_Test_Harness is
         [others => (Visible_To_User => True, Get_State => Get_Input_Switch_State'Access)],
       Heater_Hardware                  =>
         [others =>
-           (Reconfigure     => Reconfigure_Heater'Access,
+           (Control_Period  => 0.1 * s,
+            Reconfigure     => Reconfigure_Heater'Access,
             Set_Temperature => Set_Heater_Temperature'Access,
-            Autotune        => Autotune_Heater'Access,
             others          => <>)],
       Thermistor_Hardware              =>
         [others =>
@@ -2890,7 +2889,7 @@ package body Prunt.Integration_Test_Harness is
    end Get_Input_Switch_State;
 
    procedure Reconfigure_Heater
-     (Heater : Heater_Name; Params : Heater_Parameters; Assigned_Thermistor : Thermistor_Name) is
+     (Heater : Heater_Name; Params : Generic_Types.Heater_Parameters; Assigned_Thermistor : Thermistor_Name) is
    begin
       pragma Unreferenced (Params);
       Log_Event ("heater", "reconfigure", Heater'Image, Assigned_Thermistor'Image);
@@ -2900,13 +2899,6 @@ package body Prunt.Integration_Test_Harness is
    begin
       Log_Event ("heater", "set_temperature", Heater'Image, Image (Target / celsius));
    end Set_Heater_Temperature;
-
-   procedure Autotune_Heater (Heater : Heater_Name; Params : Heater_Parameters; Assigned_Thermistor : Thermistor_Name)
-   is
-   begin
-      pragma Unreferenced (Params);
-      Log_Event ("heater", "autotune", Heater'Image, Assigned_Thermistor'Image);
-   end Autotune_Heater;
 
    procedure Reconfigure_Thermistor (Thermistor : Thermistor_Name; Params : Thermistors.Thermistor_Parameters) is
    begin

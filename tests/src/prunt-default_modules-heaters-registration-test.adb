@@ -25,6 +25,8 @@ with Prunt.Motion_Planner;
 
 package body Prunt.Default_Modules.Heaters.Registration.Test is
 
+   No_Config_Data : Config.Config_Data;
+   --  The tests never save settings.
 
    type Mock_Planner is new Planner_Interface with record
       Reject_Queue : Boolean := False;
@@ -348,9 +350,12 @@ package body Prunt.Default_Modules.Heaters.Registration.Test is
          return Result : Module_Instance do
             Result.Initialize
               (Settings,
+               No_Config_Data,
                Status.Get_Emitter ("Heaters"),
                Sensor_Ref,
-               My_Modules.Module_Instance_Shared_Pointers.Null_Ref);
+               My_Modules.Module_Instance_Shared_Pointers.Null_Ref,
+               My_Modules.Module_Instance_Shared_Pointers.Null_Ref,
+               [others => False]);
          end return;
       end Create_Heater;
 
@@ -543,9 +548,12 @@ package body Prunt.Default_Modules.Heaters.Registration.Test is
          return Result : Module_Instance do
             Result.Initialize
               (Settings,
+               No_Config_Data,
                Status.Get_Emitter ("Heaters"),
                Sensor_Ref,
-               My_Modules.Module_Instance_Shared_Pointers.Null_Ref);
+               My_Modules.Module_Instance_Shared_Pointers.Null_Ref,
+               My_Modules.Module_Instance_Shared_Pointers.Null_Ref,
+               [others => False]);
          end return;
       end Create_Heater;
 
@@ -620,9 +628,12 @@ package body Prunt.Default_Modules.Heaters.Registration.Test is
          return Result : Module_Instance do
             Result.Initialize
               (Settings,
+               No_Config_Data,
                Status.Get_Emitter ("Heaters"),
                Sensor_Ref,
-               My_Modules.Module_Instance_Shared_Pointers.Null_Ref);
+               My_Modules.Module_Instance_Shared_Pointers.Null_Ref,
+               My_Modules.Module_Instance_Shared_Pointers.Null_Ref,
+               [others => False]);
          end return;
       end Create_Heater;
 
@@ -699,9 +710,12 @@ package body Prunt.Default_Modules.Heaters.Registration.Test is
          return Instance : Module_Instance do
             Instance.Initialize
               (Settings,
+               No_Config_Data,
                Status.Get_Emitter ("Heaters"),
                Sensor_Ref,
-               My_Modules.Module_Instance_Shared_Pointers.Null_Ref);
+               My_Modules.Module_Instance_Shared_Pointers.Null_Ref,
+               My_Modules.Module_Instance_Shared_Pointers.Null_Ref,
+               [others => False]);
          end return;
       end Create_Heater;
 
@@ -803,9 +817,12 @@ package body Prunt.Default_Modules.Heaters.Registration.Test is
          return Result : Module_Instance do
             Result.Initialize
               (Settings,
+               No_Config_Data,
                Status.Get_Emitter ("Heaters"),
                Sensor_Ref,
-               My_Modules.Module_Instance_Shared_Pointers.Null_Ref);
+               My_Modules.Module_Instance_Shared_Pointers.Null_Ref,
+               My_Modules.Module_Instance_Shared_Pointers.Null_Ref,
+               [others => False]);
          end return;
       end Create_Heater;
 
@@ -863,9 +880,12 @@ package body Prunt.Default_Modules.Heaters.Registration.Test is
          return Result : Module_Instance do
             Result.Initialize
               (Settings,
+               No_Config_Data,
                Status.Get_Emitter ("Heaters"),
                Sensor_Ref,
-               My_Modules.Module_Instance_Shared_Pointers.Null_Ref);
+               My_Modules.Module_Instance_Shared_Pointers.Null_Ref,
+               My_Modules.Module_Instance_Shared_Pointers.Null_Ref,
+               [others => False]);
          end return;
       end Create_Heater;
 
@@ -960,7 +980,14 @@ package body Prunt.Default_Modules.Heaters.Registration.Test is
       function Create_Heater return My_Modules.Module_Instance_Parent'Class is
       begin
          return Result : Module_Instance do
-            Result.Initialize (Settings, Status.Get_Emitter ("Heaters"), Sensor_Ref, Tracker_Ref);
+            Result.Initialize
+              (Settings,
+               No_Config_Data,
+               Status.Get_Emitter ("Heaters"),
+               Sensor_Ref,
+               Tracker_Ref,
+               My_Modules.Module_Instance_Shared_Pointers.Null_Ref,
+               [others => False]);
          end return;
       end Create_Heater;
 
@@ -1049,6 +1076,112 @@ package body Prunt.Default_Modules.Heaters.Registration.Test is
       end;
    end Test_Wait_Follows_Live_Target;
 
+   procedure Test_Extrusion_Flow (T : in out Trendy_Test.Operation'Class) is
+      Device     : constant Module := (My_Modules.Module with null record);
+      Status     : constant Status_Manager.Status_Data_Collection :=
+        Status_Manager.Build_Collection (["Heaters" => Device.Status_Schema]);
+      Settings   : User_Config;
+      Sensor_Ref : My_Modules.Module_Instance_Shared_Pointers.Ref;
+      Heater_Ref : My_Modules.Module_Instance_Shared_Pointers.Ref;
+      Planner    : Mock_Planner;
+      H          : constant Heater_Name := Heater_Name'First;
+      E          : Length := 0.0 * mm;
+      Index      : Command_Index := 100;
+      Lead       : constant Command_Index := 2_000;
+      --  0.1 s at the tests' 50 us interpolation time.
+
+      function Create_Sensor return My_Modules.Module_Instance_Parent'Class;
+      function Create_Heater return My_Modules.Module_Instance_Parent'Class;
+      procedure Feed (Rate : Velocity; Commands : Natural);
+      --  Queue Commands commands moving E at Rate.
+
+      function Create_Sensor return My_Modules.Module_Instance_Parent'Class is
+      begin
+         return Result : Mock_Thermistors;
+      end Create_Sensor;
+
+      function Create_Heater return My_Modules.Module_Instance_Parent'Class is
+      begin
+         return Result : Module_Instance do
+            Result.Initialize
+              (Settings,
+               No_Config_Data,
+               Status.Get_Emitter ("Heaters"),
+               Sensor_Ref,
+               My_Modules.Module_Instance_Shared_Pointers.Null_Ref,
+               My_Modules.Module_Instance_Shared_Pointers.Null_Ref,
+               [others => False]);
+         end return;
+      end Create_Heater;
+
+      procedure Feed (Rate : Velocity; Commands : Natural) is
+      begin
+         for I in 1 .. Commands loop
+            Index := Index + 1;
+            E := E + Rate * (0.000_05 * s);
+            Observe_Queued_Position (E, Index);
+         end loop;
+      end Feed;
+   begin
+      --  Sequential, as the heater hardware and its hooks are shared by every heater test.
+      T.Register (Parallelize => False);
+      Sensor_Ref.Set (Create_Sensor'Access);
+      Settings.Heaters (H) := (Kind => Enabled, others => <>);
+      Settings.Heaters (H).Extrusion :=
+        (Kind              => Enabled,
+         Filament_Diameter => 1.75 * mm,
+         Lead_Time         => 0.1 * s,
+         Retraction_Credit => 2.0 * mm,
+         Target_Boost      => 0.0 * celsius * s / (mm * mm * mm));
+      Heater_Ref.Set (Create_Heater'Access);
+      Module_Instance (Heater_Ref.Get.Element.all).Start (Heater_Ref.Weak, Planner);
+      Program_Input_Count := 0;
+
+      Observe_Block_End (E, Index);
+      T.Assert (Program_Input_Count = 1 and then Last_Program_Input_Value = 0.0, "a stop sends no flow");
+
+      Feed (5.0 * mm / s, 2_000);
+      T.Assert
+        (Program_Input_Count = 2 and then abs (Last_Program_Input_Value - 5.0) < 1.0E-6,
+         "the flow is measured over a window:" & Last_Program_Input_Value'Image);
+      T.Assert
+        (Last_Program_Input_Applies_From = 101,
+         "the lead never reaches back before the run:" & Last_Program_Input_Applies_From'Image);
+
+      Feed (5.0 * mm / s, 4_000);
+      T.Assert (Program_Input_Count = 2, "an unchanged flow is not sent again");
+
+      Feed (-10.0 * mm / s, 2_000);
+      T.Assert (Program_Input_Count = 3 and then Last_Program_Input_Value = 0.0, "a retraction is no flow");
+      Feed (10.0 * mm / s, 2_000);
+      T.Assert (Program_Input_Count = 3, "pushing the retracted filament back in is free");
+
+      Feed (4.0 * mm / s, 2_000);
+      T.Assert
+        (Program_Input_Count = 4 and then abs (Last_Program_Input_Value - 4.0) < 1.0E-6,
+         "fresh filament is flow again:" & Last_Program_Input_Value'Image);
+      T.Assert (Last_Program_Input_Applies_From = Index - Lead, "the flow takes effect a lead early");
+
+      E := E + 500.0 * mm;
+      Index := Index + 1;
+      Observe_Queued_Position (E, Index);
+      Feed (4.0 * mm / s, 1_999);
+      T.Assert (Program_Input_Count = 4, "a jump of the position is not flow");
+
+      Observe_Block_End (E, Index);
+      T.Assert
+        (Program_Input_Count = 5
+         and then Last_Program_Input_Value = 0.0
+         and then Last_Program_Input_Applies_From = Index - Lead,
+         "a stop ends the flow, a lead early");
+
+      Settings.Heaters (H).Extrusion := (Kind => Disabled);
+      Heater_Ref.Set (Create_Heater'Access);
+      Module_Instance (Heater_Ref.Get.Element.all).Start (Heater_Ref.Weak, Planner);
+      Feed (5.0 * mm / s, 4_000);
+      T.Assert (Program_Input_Count = 5, "a heater without extrusion gets no flow");
+   end Test_Extrusion_Flow;
+
    function All_Tests return Trendy_Test.Test_Group
    is (Trendy_Test.Test_Group'
          [Test_Cold_Extrusion'Unrestricted_Access,
@@ -1058,6 +1191,7 @@ package body Prunt.Default_Modules.Heaters.Registration.Test is
           Test_Heater_Release'Unrestricted_Access,
           Test_Live_Target_Races_Queued_Target'Unrestricted_Access,
           Test_Running_Thermistor_Status'Unrestricted_Access,
-          Test_Wait_Follows_Live_Target'Unrestricted_Access]);
+          Test_Wait_Follows_Live_Target'Unrestricted_Access,
+          Test_Extrusion_Flow'Unrestricted_Access]);
 
 end Prunt.Default_Modules.Heaters.Registration.Test;

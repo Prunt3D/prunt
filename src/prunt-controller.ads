@@ -533,7 +533,10 @@ private
         My_Default_Modules.Heaters
           (Heater_Hardware         => Hardware.Heater_Hardware,
            Thermistors_Module      => Thermistors,
-           Blocking_Tracker_Module => Blocking_Tracker);
+           Blocking_Tracker_Module => Blocking_Tracker,
+           Fans_Module             => Fans,
+           Config_Saving_Module    => Config_Saving,
+           Interpolation_Time      => Interpolation_Time);
       package Smart_Plugs is new
         My_Default_Modules.Smart_Plugs (Request_Smart_Plug_Shutdown => Request_Smart_Plug_Shutdown);
    end My_Default_Modules_Children;

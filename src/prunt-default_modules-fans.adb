@@ -173,7 +173,40 @@ package body Prunt.Default_Modules.Fans is
       begin
          return Config.Gcode_Defaults.Default_Fan;
       end Default_Fan;
+
+      function Fan_Has_Dynamic_Duty_Cycle (Fan : Fan_Name) return Boolean is
+      begin
+         return Config.Fans (Fan).Control_Method.Kind = Dynamic_Duty_Cycle;
+      end Fan_Has_Dynamic_Duty_Cycle;
+
+      function Fan_Is_Inverted (Fan : Fan_Name) return Boolean is
+      begin
+         return Config.Fans (Fan).Invert_PWM_Output;
+      end Fan_Is_Inverted;
+
+      function Prepare_Duty_Cycle_Change (Fan : Fan_Name; Duty_Cycle : PWM_Scale) return Fan_Speed_Change is
+      begin
+         if Config.Fans (Fan).Control_Method.Kind /= Dynamic_Duty_Cycle then
+            raise Constraint_Error with "Fan " & Fan'Image & " is not configured for dynamic duty cycle operation.";
+         end if;
+
+         return
+           Fan_Speed_Change'
+             (Fan          => Fan,
+              Invert       => Config.Fans (Fan).Invert_PWM_Output,
+              Duty_Cycle   => Duty_Cycle,
+              Speed_Status => Speed_Status_Setters (Fan));
+      end Prepare_Duty_Cycle_Change;
    end Module_Instance;
+
+   procedure Set_Fan_Duty_Cycle_Now
+     (Self_Ref : My_Modules.Module_Instance_Shared_Pointers.Ref; Fan : Fan_Name; Duty_Cycle : PWM_Scale)
+   is
+      This : Module_Instance renames Module_Instance (Self_Ref.Get.Element.all);
+   begin
+      --  Applied outside the module's lock, as queued fan changes are.
+      This.Prepare_Duty_Cycle_Change (Fan, Duty_Cycle).Process (Last_Command_Index => 0);
+   end Set_Fan_Duty_Cycle_Now;
 
    procedure Set_Fan_Speed_For_Default_Fan
      (This : Module_Instance; Planner : Planner_Interface'Class; S : Dimensionless := 255.0) is

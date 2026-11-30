@@ -31,6 +31,10 @@ generic
    --  The last target set on any heater's hardware.
    On_Hardware_Write : in out Write_Hook;
    --  Called once, and then cleared, after the next target is set on the hardware.
+   Program_Input_Count : in out Natural;
+   Last_Program_Input_Value : in out Dimensionless;
+   Last_Program_Input_Applies_From : in out Command_Index;
+   --  How many server values the heater hardware has been sent, and the last.
    with package Blocking_Tracker_Registration is new Blocking_Tracker_Module.Registration (<>);
    --  The generated Module types of the other modules this test initializes.
 package Prunt.Default_Modules.Heaters.Registration.Test is

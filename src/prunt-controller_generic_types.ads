@@ -24,6 +24,7 @@ with Prunt.Indefinite_Ordered_Maps_With_Insertion_Order;
 with Prunt.TMC_Types.TMC2240;
 with Prunt.Thermistors;
 with Prunt.Modules;
+with Prunt_Thermal_Programs;
 
 generic
    --  'Image of each value of these types will be shown in the GUI. The names should correspond to names on the board.
@@ -251,26 +252,71 @@ package Prunt.Controller_Generic_Types is
 
    type Input_Switch_Hardware_Parameters_Array_Type is array (Input_Switch_Name) of Input_Switch_Hardware_Parameters;
 
+   package Thermal_Programs is new Prunt_Thermal_Programs (Thermistor_Name, Fan_Name);
+   --  The heater control programs that boards run, see docs/thermal_control.md.
+
+   type Heater_Kind is (Disabled_Kind, Program_Kind);
+
+   type Heater_Parameters (Kind : Heater_Kind := Disabled_Kind) is record
+      case Kind is
+         when Disabled_Kind =>
+            null;
+
+         when Program_Kind =>
+            Safe_Below                 : Temperature := 70.0 * celsius;
+            Check_Max_Cumulative_Error : Temperature := 120.0 * celsius;
+            Check_Gain_Time            : Time := 20.0 * s;
+            Check_Minimum_Gain         : Temperature := 2.0 * celsius;
+            Check_Hysteresis           : Temperature := 3.0 * celsius;
+            --  The board's own thermal runaway checks, which apply whatever the program does.
+            Program                    : Thermal_Programs.Program;
+            --  The heater's control program. Always valid.
+      end case;
+   end record;
+
    type Heater_Hardware_Parameters is record
-      Reconfigure     :
+      Control_Period : Time;
+      --  How often the board runs the heater's control program, once per frame. Prunt designs every program for this
+      --  period, so the board should run frames at it and treat a late frame as a fault.
+
+      Reconfigure :
         access procedure (Heater : Heater_Name; Params : Heater_Parameters; Assigned_Thermistor : Thermistor_Name);
-      --  Reconfigure a heater. May be called multiple times per heater with different parameters. May be called from
-      --  any task. Params.Kind will not be equal to PID_Autotune_Kind.
+      --  Reconfigure a heater: load Params.Program, starting it from its initial values, or disable the heater. May be
+      --  called multiple times per heater with different parameters, also while the heater is hot, so the board
+      --  should keep the history of its own safety checks. May be called from any task. See docs/thermal_control.md
+      --  for how a board runs a program.
+
       Set_Temperature : access procedure (Heater : Heater_Name; Target : Temperature);
-      --  Set the current target temperature for a heater.
+      --  Set the current target temperature for a heater, which the program reads as Target_Temperature.
       --
       --  The change should occur at approximately the point where this procedure was called in relation to movement
       --  commands.
-      Autotune        :
-        access procedure (Heater : Heater_Name; Params : Heater_Parameters; Assigned_Thermistor : Thermistor_Name);
-      --  Run autotuning for the given heater and setpoint. Should not return until the autotune is complete.
-      --  Params.Kind will always be PID_Autotune_Kind.
-      --
-      --  TODO: Save the results to the config file.
-      Get_Current     : access function (Heater : Heater_Name; Requires_Fresh : Boolean) return Current := null;
+
+      Set_Program_Input :
+        access procedure
+          (Heater       : Heater_Name;
+           Channel      : Thermal_Programs.Server_Channel;
+           Value        : Dimensionless;
+           Applies_From : Command_Index) := null;
+      --  Set the server value that the heater's program reads from Channel. It takes effect once the board has
+      --  executed the movement command with index Applies_From, or at once if it already has. Applies_From is never
+      --  later than the last command queued. A channel's values take effect in the order they were set, each channel
+      --  on its own. Values still waiting when the board's command indices start over, as after Start_Hardware, take
+      --  effect at once. Values are kept when the heater is reconfigured. Called by the step generator while moving,
+      --  so it must not wait, and from other tasks. Null if the board has no server values, which rules out extrusion
+      --  flow compensation and the tuning commands.
+
+      Get_Duty_Cycle : access function (Heater : Heater_Name; Requires_Fresh : Boolean) return PWM_Scale := null;
+      --  Optional: the duty that the board applies to the heater now. Null if the board can not report it, which
+      --  rules out the tuning commands. May be called from any task.
+
+      Get_Current : access function (Heater : Heater_Name; Requires_Fresh : Boolean) return Current := null;
       --  Optional measured load current, including when the heater is disabled. Null means this heater has no current
       --  sensor. May be called from any task. With Requires_Fresh = False, return the latest available measurement
       --  without waiting for hardware; it may represent a hardware averaging window.
+
+      Reports_Supply_Voltage : Boolean := False;
+      --  Whether the board gives programs the heater's supply voltage as the Supply_Voltage input.
    end record;
 
    type Heater_Hardware_Parameters_Array_Type is array (Heater_Name) of Heater_Hardware_Parameters;

@@ -18,6 +18,7 @@
 --------------------------------------------------
 
 with Prunt_Simulator_Controller;
+with Prunt_Simulator_Hardware;
 with Prunt_Simulator_Telemetry_Server;
 
 procedure Prunt_Simulator is
@@ -28,7 +29,9 @@ begin
    exception
       when others =>
          Prunt_Simulator_Telemetry_Server.Stop;
+         Prunt_Simulator_Hardware.Stop_Thermal_Model;
          raise;
    end;
    Prunt_Simulator_Telemetry_Server.Stop;
+   Prunt_Simulator_Hardware.Stop_Thermal_Model;
 end Prunt_Simulator;

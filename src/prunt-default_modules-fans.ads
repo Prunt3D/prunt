@@ -28,8 +28,22 @@ package Prunt.Default_Modules.Fans is
 
    use My_Controller_Generic_Types;
 
-   type Module_Instance (<>) is synchronized new My_Modules.Module_Instance with private
+   type Module_Instance_Interface is synchronized interface;
+
+   function Fan_Has_Dynamic_Duty_Cycle (This : Module_Instance_Interface; Fan : Fan_Name) return Boolean is abstract;
+   --  Return whether Fan's speed is set by G-code, rather than always on.
+
+   function Fan_Is_Inverted (This : Module_Instance_Interface; Fan : Fan_Name) return Boolean is abstract;
+   --  Return whether the duty cycle that the hardware gets for Fan is 1 minus its speed.
+
+   type Module_Instance (<>) is synchronized new My_Modules.Module_Instance and Module_Instance_Interface with private
    with Annotate => (Prunt_Config, Module_Instance);
+
+   procedure Set_Fan_Duty_Cycle_Now
+     (Self_Ref : My_Modules.Module_Instance_Shared_Pointers.Ref; Fan : Fan_Name; Duty_Cycle : PWM_Scale);
+   --  Set Fan to Duty_Cycle on the hardware at once, without the G-code queue, scaling or cut-off, and show it as the
+   --  fan's speed, for heater tuning. Fan must have a dynamic duty cycle. Self_Ref must designate a Module_Instance of
+   --  this package.
 
 private
 
@@ -293,8 +307,17 @@ private
    --
    --  Marlin differences: Selecting a fan by quoted name is specific to Prunt and is not present in Marlin.
 
-   protected type Module_Instance is new My_Modules.Module_Instance with
+   protected type Module_Instance is new My_Modules.Module_Instance and Module_Instance_Interface with
       procedure Initialize (Config_In : User_Config; Status_Emitter_In : Status_Manager.Status_Emitter);
+
+      overriding
+      function Fan_Has_Dynamic_Duty_Cycle (Fan : Fan_Name) return Boolean;
+
+      overriding
+      function Fan_Is_Inverted (Fan : Fan_Name) return Boolean;
+
+      function Prepare_Duty_Cycle_Change (Fan : Fan_Name; Duty_Cycle : PWM_Scale) return Fan_Speed_Change;
+      --  A change to exactly Duty_Cycle, for Set_Fan_Duty_Cycle_Now.
 
       overriding
       procedure Start

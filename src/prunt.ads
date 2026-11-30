@@ -182,19 +182,49 @@ package Prunt is
    with Annotate => (Dimension_Check, Dimension, "Gram", 1, "Second", -3, "Celsius", -1);
 
    subtype Thermal_Conductance is Dimensioned_Float
-   with Annotate => (Dimension_Check, Dimension, "Gram", 1, "Millimeter", 2, "Second", -3, "Celsius", -1);
+   with
+     Annotate => (Dimension_Check, Dimension, "Gram", 1, "Millimeter", 2, "Second", -3, "Celsius", -1),
+     Annotate => (Prunt_Config, Unit, "watt / celsius", "W/K");
 
    subtype Heat_Capacity is Dimensioned_Float
-   with Annotate => (Dimension_Check, Dimension, "Gram", 1, "Millimeter", 2, "Second", -2, "Celsius", -1);
+   with
+     Annotate => (Dimension_Check, Dimension, "Gram", 1, "Millimeter", 2, "Second", -2, "Celsius", -1),
+     Annotate => (Prunt_Config, Unit, "joule / celsius", "J/K");
 
    subtype Specific_Heat_Capacity is Dimensioned_Float
-   with Annotate => (Dimension_Check, Dimension, "Millimeter", 2, "Second", -2, "Celsius", -1);
+   with
+     Annotate => (Dimension_Check, Dimension, "Millimeter", 2, "Second", -2, "Celsius", -1),
+     Annotate => (Prunt_Config, Unit, "joule / (gram * celsius)", "J/(g·K)");
 
-   subtype Inverse_Temperature is Dimensioned_Float with Annotate => (Dimension_Check, Dimension, "Celsius", -1);
+   subtype Inverse_Temperature is Dimensioned_Float
+   with
+     Annotate => (Dimension_Check, Dimension, "Celsius", -1),
+     Annotate => (Prunt_Config, Unit, "1.0 / celsius", "/K");
    subtype Time_Over_Temperature is Dimensioned_Float
    with Annotate => (Dimension_Check, Dimension, "Second", 1, "Celsius", -1);
    subtype Frequency_Over_Temperature is Dimensioned_Float
    with Annotate => (Dimension_Check, Dimension, "Second", -1, "Celsius", -1);
+   subtype Temperature_Rate is Dimensioned_Float
+   with Annotate => (Dimension_Check, Dimension, "Celsius", 1, "Second", -1);
+
+   subtype Linear_Heat_Capacity is Dimensioned_Float
+   with Annotate => (Dimension_Check, Dimension, "Gram", 1, "Millimeter", 1, "Second", -2, "Celsius", -1);
+   --  Heat capacity per length of filament, such as J/(K·mm).
+
+   subtype Volumetric_Flow is Dimensioned_Float
+   with Annotate => (Dimension_Check, Dimension, "Millimeter", 3, "Second", -1);
+
+   subtype Temperature_Per_Flow is Dimensioned_Float
+   with
+     Annotate => (Dimension_Check, Dimension, "Celsius", 1, "Millimeter", -3, "Second", 1),
+     Annotate => (Prunt_Config, Unit, "celsius * s / (mm * mm * mm)", "°C per mm³/s");
+   --  A temperature change per volumetric flow, such as °C per mm³/s.
+
+   subtype Duty_Per_Flow is Dimensioned_Float
+   with
+     Annotate => (Dimension_Check, Dimension, "Millimeter", -3, "Second", 1),
+     Annotate => (Prunt_Config, Unit, "s / (mm * mm * mm)", "per mm³/s");
+   --  A duty change per volumetric flow, such as 1 per mm³/s.
 
    type Axis_Name is (X_Axis, Y_Axis, Z_Axis, E_Axis) with Annotate => (Prunt_Config, User_Config);
    pragma Ordered (Axis_Name);  --  X_Axis .. Z_Axis selects the spatial axes.
@@ -312,43 +342,6 @@ package Prunt is
    end record;
 
    type File_Line_Count is range 0 .. 2**63 - 1;
-
-   type PID_Autotune_Cycle_Count is range 2 .. 1_000;
-
-   type Heater_Kind is (Disabled_Kind, PID_Kind, Bang_Bang_Kind, PID_Autotune_Kind);
-
-   type Heater_Parameters (Kind : Heater_Kind := Disabled_Kind) is record
-      case Kind is
-         when Disabled_Kind =>
-            null;
-
-         when others =>
-            Safe_Below                 : Temperature := 70.0 * celsius;
-            Check_Max_Cumulative_Error : Temperature := 120.0 * celsius;
-            Check_Gain_Time            : Time := 20.0 * s;
-            Check_Minimum_Gain         : Temperature := 2.0 * celsius;
-            Check_Hysteresis           : Temperature := 3.0 * celsius;
-
-            case Kind is
-               when Disabled_Kind =>
-                  null;
-
-               when PID_Kind =>
-                  Proportional_Scale : Dimensionless := 0.0;
-                  Integral_Scale     : Dimensionless := 0.0;
-                  Derivative_Scale   : Dimensionless := 0.0;
-
-               when Bang_Bang_Kind =>
-                  Bang_Bang_Hysteresis : Temperature := 0.0 * celsius;
-
-               when PID_Autotune_Kind =>
-                  Max_Cycles                 : PID_Autotune_Cycle_Count := 5;
-                  Proportional_Tuning_Factor : Dimensionless := 0.6;
-                  Derivative_Tuning_Factor   : Frequency := 0.125 * hertz;
-                  PID_Tuning_Temperature     : Temperature := 0.0 * celsius;
-            end case;
-      end case;
-   end record;
 
    type Fan_Hardware_Kind is (Fixed_Switching_Kind, Low_Or_High_Side_Switching_Kind);
 
