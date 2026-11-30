@@ -1162,18 +1162,23 @@ package body Prunt.Default_Modules.Motion is
 
       procedure Queue_Stored_Position_Update (Planner : Planner_Interface'Class; Update : Stored_Position_Update_Event)
       is
-         Event : Stored_Position_Update_Event := Update;
+         Event       : Stored_Position_Update_Event := Update;
+         Executed_ID : Planner_Corner_ID;
       begin
          if not Stored_Position_Update_Changes (Planned_Stored_Positions, Event) then
             return;
          end if;
 
-         Catch_Up_Planner_State (Planner.Get_Last_Executed_Corner_ID);
+         --  The step generator publishes executed corners while this runs, so the catch-up and the immediate commit
+         --  use one read. A later read could reach the anchor while updates that the catch-up left are still queued,
+         --  and a later catch-up would then apply them again over the committed positions.
+         Executed_ID := Planner.Get_Last_Executed_Corner_ID;
+         Catch_Up_Planner_State (Executed_ID);
 
          Event.Anchor_ID := Planner.Get_State_Anchor_Corner_ID;
 
          pragma Annotate (Xcov, Exempt_On, "Queued stored-position update timing path.");
-         if Event.Anchor_ID = Planner.Get_Last_Executed_Corner_ID then
+         if Event.Anchor_ID = Executed_ID then
             pragma Assert (Pending_Stored_Position_Updates.Is_Empty);
             Apply_Stored_Position_Update (Planned_Stored_Positions, Event);
             Committed_Stored_Positions := Planned_Stored_Positions;

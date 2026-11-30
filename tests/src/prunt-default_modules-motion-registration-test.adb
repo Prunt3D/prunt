@@ -50,6 +50,7 @@ package body Prunt.Default_Modules.Motion.Registration.Test is
    procedure Test_Saved_Position_Restores_Logical_E (T : in out Trendy_Test.Operation'Class);
    procedure Test_Saved_Position_Z_Hop (T : in out Trendy_Test.Operation'Class);
    procedure Test_Scaled_Extrusion_Queues_No_State (T : in out Trendy_Test.Operation'Class);
+   procedure Test_Stored_Position_Update_Reads_Executed_Once (T : in out Trendy_Test.Operation'Class);
    procedure Test_Unhomed_Moves_Keep_State (T : in out Trendy_Test.Operation'Class);
    procedure Test_Volumetric_Arcs_And_Guards (T : in out Trendy_Test.Operation'Class);
    procedure Test_Volumetric_Inch_Units_And_Retract (T : in out Trendy_Test.Operation'Class);
@@ -84,6 +85,9 @@ package body Prunt.Default_Modules.Motion.Registration.Test is
       --  The park return extrusion waits flushed.
       Corners_At_Wait  : Planner_Corner_ID := 0;
       --  The number of corners queued when the last of them was flushed.
+      Execute_After    : Natural := 0;
+      --  If nonzero, the number of executed-corner reads after which every queued corner executes, as the step
+      --  generator can publish a corner between two reads.
    end record;
 
    type Mock_Planner is new Planner_Interface with record
@@ -103,8 +107,7 @@ package body Prunt.Default_Modules.Motion.Registration.Test is
    function Get_State_Anchor_Corner_ID (This : Mock_Planner) return Planner_Corner_ID
    is (This.Data.Count);
    overriding
-   function Get_Last_Executed_Corner_ID (This : Mock_Planner) return Planner_Corner_ID
-   is (Planner_Corner_ID'Min (This.Data.Count, This.Data.Executed));
+   function Get_Last_Executed_Corner_ID (This : Mock_Planner) return Planner_Corner_ID;
    overriding
    procedure Mark_Axis_Homed (This : Mock_Planner; Axis : Axis_Name) is null;
    overriding
@@ -161,6 +164,19 @@ package body Prunt.Default_Modules.Motion.Registration.Test is
       New_Position  : Position;
       Extra_Data    : Extra_Block_Resetting_Data'Class := Extra_Block_Resetting_Data'(null record);
       Ignore_Bounds : Boolean := False);
+
+   overriding
+   function Get_Last_Executed_Corner_ID (This : Mock_Planner) return Planner_Corner_ID is
+      Result : constant Planner_Corner_ID := Planner_Corner_ID'Min (This.Data.Count, This.Data.Executed);
+   begin
+      if This.Data.Execute_After > 0 then
+         This.Data.Execute_After := @ - 1;
+         if This.Data.Execute_After = 0 then
+            This.Data.Executed := This.Data.Count;
+         end if;
+      end if;
+      return Result;
+   end Get_Last_Executed_Corner_ID;
 
    overriding
    procedure Flush_And_Reset_Position
@@ -1905,6 +1921,38 @@ package body Prunt.Default_Modules.Motion.Registration.Test is
          "a cancellation restores the logical E and flow of the corner the machine stopped at");
    end Test_Scaled_Extrusion_Queues_No_State;
 
+   procedure Test_Stored_Position_Update_Reads_Executed_Once (T : in out Trendy_Test.Operation'Class) is
+      Device   : constant Module := (My_Modules.Module with null record);
+      Status   : constant Status_Manager.Status_Data_Collection :=
+        Status_Manager.Build_Collection (["Motion" => Device.Status_Schema]);
+      Settings : User_Config;
+      Data     : aliased Mock_Planner_Data;
+      Planner  : constant Mock_Planner := (Data => Data'Unchecked_Access);
+      Instance : constant My_Modules.Module_Instance_Shared_Pointers.Ref :=
+        Create_Instance (Settings, Status.Get_Emitter ("Motion"));
+      Restored : Boolean;
+   begin
+      T.Register;
+      Data.Executed := 0;
+      Dispatch_Command (Instance, Planner, "G1 X10 F600");
+      Dispatch_Command (Instance, Planner, "G60 S1");
+      --  The corner that the save is anchored to executes just after the deletion first reads the executed corner, so
+      --  a second read would find the deletion's anchor executed while the save is still queued.
+      Data.Execute_After := 1;
+      Dispatch_Command (Instance, Planner, "G60 D1");
+      T.Assert (Data.Execute_After = 0 and then Data.Executed = Data.Count, "the corner executes during the deletion");
+
+      Module_Instance (Instance.Get.Element.all).Handle_Cancel (Data.Count, Data.Count, Data.Pos);
+      begin
+         Dispatch_Command (Instance, Planner, "G61 S1");
+         Restored := True;
+      exception
+         when Gcode_Bad_Inputs_Error =>
+            Restored := False;
+      end;
+      T.Assert (not Restored, "the save is not applied again after the deletion that followed it");
+   end Test_Stored_Position_Update_Reads_Executed_Once;
+
    procedure Test_Unhomed_Moves_Keep_State (T : in out Trendy_Test.Operation'Class) is
       Device   : constant Module := (My_Modules.Module with null record);
       Status   : constant Status_Manager.Status_Data_Collection :=
@@ -2426,6 +2474,7 @@ package body Prunt.Default_Modules.Motion.Registration.Test is
           Test_Saved_Position_Restores_Logical_E'Unrestricted_Access,
           Test_Saved_Position_Z_Hop'Unrestricted_Access,
           Test_Scaled_Extrusion_Queues_No_State'Unrestricted_Access,
+          Test_Stored_Position_Update_Reads_Executed_Once'Unrestricted_Access,
           Test_Unhomed_Moves_Keep_State'Unrestricted_Access,
           Test_Volumetric_Arcs_And_Guards'Unrestricted_Access,
           Test_Volumetric_Inch_Units_And_Retract'Unrestricted_Access,
