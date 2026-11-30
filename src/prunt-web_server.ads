@@ -671,18 +671,31 @@ private
    procedure Do_Head (Client : in out Prunt_Client);
    --  Dispatch a HEAD request using GET routing while suppressing the response body.
 
+   procedure Forget_Request_Body (Client : in out Prunt_Client);
+   --  Clear what Do_Body, Body_Error and Body_Received recorded about the body of the request that Client has just
+   --  replied to. The HTTP server goes on to parse a request pipelined behind it on the same connection, even after a
+   --  Connection: close reply, and only calls Do_Body for a request with a body, so without this the next request
+   --  would see this one's body before its own, or be refused with this one's failure.
+
+   procedure Reply_To_Post (Client : in out Prunt_Client);
+   --  Dispatch controller actions and configuration or G-code submissions carried by a POST request, or raise
+   --  Content_Not_Ready so that the HTTP server calls Do_Post again while the reply waits for Canceller.
+
    overriding
    procedure Do_Post (Client : in out Prunt_Client);
-   --  Dispatch controller actions and configuration or G-code submissions carried by a POST request.
+   --  Reply to a POST request with Reply_To_Post, then forget its body.
 
    function Check_Upload_Request (Client : Prunt_Client) return Put_Fail_Reason_Kind;
    --  Return why the current PUT request of Client can not replace an upload, or No_Failure_Kind if it can.
 
+   procedure Reply_To_Put (Client : in out Prunt_Client);
+   --  Reply to an upload PUT according to the validation or transfer result recorded while receiving its body, or to
+   --  Check_Upload_Request for a PUT without a body, or raise Content_Not_Ready so that the HTTP server calls Do_Put
+   --  again while Upload_Finisher is still finishing it.
+
    overriding
    procedure Do_Put (Client : in out Prunt_Client);
-   --  Reply to an upload PUT according to the validation or transfer result recorded while receiving its body, or to
-   --  Check_Upload_Request for a PUT without a body, or raise Content_Not_Ready so that the HTTP server calls this
-   --  again while Upload_Finisher is still finishing it.
+   --  Reply to an upload PUT with Reply_To_Put, then forget its body.
 
    overriding
    procedure Do_Body (Client : in out Prunt_Client);

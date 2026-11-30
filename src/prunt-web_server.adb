@@ -135,13 +135,14 @@ package body Prunt.Web_Server is
    procedure Read
      (Stream : in out Array_Stream_Type; Item : out Stream_Element_Array; Last : out Stream_Element_Offset) is
    begin
+      --  Nothing read, also when Item is empty.
+      Last := Item'First - 1;
+
       if Stream.Position > Stream.Content'Last then
          Stream.Done := True;
       end if;
 
-      if Stream.Done then
-         Last := Item'First - 1;
-      else
+      if not Stream.Done then
          for I in Item'Range loop
             Last := I;
             Item (I) := Stream.Content (Stream.Position);
@@ -356,8 +357,8 @@ package body Prunt.Web_Server is
      (Client : in out Prunt_Client; Content : in out Content_Destination'Class; Error : Exception_Occurrence) is
    begin
       Save_Occurrence (Client, Error);
-      --  It doesn't matter if we set both fields here as Do_Put or Do_Post will be called later and will use the
-      --  correct field.
+      --  It doesn't matter if we set both fields here as Do_Put or Do_Post will be called later, will use the correct
+      --  field, and clears both once it has replied.
       Client.Content.Post_Content.Failed := True;
       Client.Content.Put_Fail_Reason := Unhandled_Exception_Kind;
    end Body_Error;
@@ -1223,8 +1224,14 @@ package body Prunt.Web_Server is
       Do_Get_Head (Client, False);
    end Do_Head;
 
-   overriding
-   procedure Do_Post (Client : in out Prunt_Client) is
+   procedure Forget_Request_Body (Client : in out Prunt_Client) is
+   begin
+      Client.Content.Post_Content.Content := Post_Bodies.Null_Bounded_String;
+      Client.Content.Post_Content.Failed := False;
+      Client.Content.Put_Fail_Reason := No_Failure_Kind;
+   end Forget_Request_Body;
+
+   procedure Reply_To_Post (Client : in out Prunt_Client) is
       Status : constant Status_Line := Get_Status_Line (Client);
 
       procedure Reply_Wizard (Code : Positive; Response : String);
@@ -1253,7 +1260,6 @@ package body Prunt.Web_Server is
          declare
             Error : Exception_Occurrence;
          begin
-            Client.Content.Post_Content.Failed := False;
             Get_Occurrence (Client, Error);
             Reply_Text (Client, 413, "Content Too Large", Exception_Information (Error), True);
          end;
@@ -1625,8 +1631,16 @@ package body Prunt.Web_Server is
          Reply_Text (Client, 500, "Internal Server Error", Exception_Information (E), True);
          My_Logger.Log
            (Exception_Occurrence_Holders.UTF_8_Text
-              ("Unhandled exception in Web_Server.Do_Post: " & Exception_Information (E)));
+              ("Unhandled exception in Web_Server.Reply_To_Post: " & Exception_Information (E)));
          Save_Occurrence (Client, E);
+   end Reply_To_Post;
+
+   overriding
+   procedure Do_Post (Client : in out Prunt_Client) is
+   begin
+      --  Content_Not_Ready leaves the body in place for the next call.
+      Reply_To_Post (Client);
+      Forget_Request_Body (Client);
    end Do_Post;
 
    function Check_Upload_Request (Client : Prunt_Client) return Put_Fail_Reason_Kind is
@@ -1663,8 +1677,7 @@ package body Prunt.Web_Server is
          return File_Name_Malformed_Kind;
    end Check_Upload_Request;
 
-   overriding
-   procedure Do_Put (Client : in out Prunt_Client) is
+   procedure Reply_To_Put (Client : in out Prunt_Client) is
    begin
       if Client.Content.Put_Fail_Reason = No_Failure_Kind and then Client.Content.Upload_Finish = No_Upload_Finish then
          --  The HTTP server only calls Do_Body for a request with a body, so a PUT without one has not been checked.
@@ -1761,8 +1774,16 @@ package body Prunt.Web_Server is
          Reply_Text (Client, 500, "Internal Server Error", Exception_Information (E), True);
          My_Logger.Log
            (Exception_Occurrence_Holders.UTF_8_Text
-              ("Unhandled exception in Web_Server.Do_Put: " & Exception_Information (E)));
+              ("Unhandled exception in Web_Server.Reply_To_Put: " & Exception_Information (E)));
          Save_Occurrence (Client, E);
+   end Reply_To_Put;
+
+   overriding
+   procedure Do_Put (Client : in out Prunt_Client) is
+   begin
+      --  Content_Not_Ready leaves the failure reason in place for the next call.
+      Reply_To_Put (Client);
+      Forget_Request_Body (Client);
    end Do_Put;
 
    overriding
@@ -1894,7 +1915,7 @@ package body Prunt.Web_Server is
       Cancellations.Stop_Waiting (Client.Content.Self_Access);
 
       Client.Content.Big_String_Content.Content := "";
-      Client.Content.Post_Content.Content := Post_Bodies.Null_Bounded_String;
+      Forget_Request_Body (Client);
       End_Search (Client.Content.Uploads_Directory_Content.Search);
 
       Finalize (HTTP_Client (Client));
