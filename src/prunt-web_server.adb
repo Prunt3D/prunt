@@ -1545,9 +1545,10 @@ package body Prunt.Web_Server is
             end;
          elsif Starts_With (Status.File, "control/") then
             --  Machine control from the status page: control/jog, control/home, control/motors-off, control/motors-on,
-            --  control/heater-target, control/feedrate-scale and control/flow-scale, each with a JSON body described
-            --  in html/src/api.ts. A queued request replies with its command ID, as run-command does, and reports how
-            --  it ends through the same command updates. A live request replies once it has taken effect.
+            --  control/heater-target, control/feedrate-scale, control/flow-scale and control/continue, each with a
+            --  JSON body described in html/src/api.ts. A queued request replies with its command ID, as run-command
+            --  does, and reports how it ends through the same command updates. A live request replies once it has
+            --  taken effect.
             declare
                use all type Machine_Control.Parse_Outcome;
                use all type Machine_Control.Submission_Result;

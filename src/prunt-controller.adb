@@ -2409,7 +2409,8 @@ package body Prunt.Controller is
               (Module_Instance_Vectors.Vector'
                  [for Instance of
                       Active_Module_Instances
-                      when Instance.Get.Element'Tag = My_Default_Modules_Children.Heaters.Module_Instance'Tag =>
+                      when Instance.Get.Element'Tag = My_Default_Modules_Children.Heaters.Module_Instance'Tag
+                      or else Instance.Get.Element'Tag = My_Default_Modules_Children.Dwell.Module_Instance'Tag =>
                     Instance]);
 
             --  The live scales are the user's choice for this run of the controller.
@@ -3433,6 +3434,7 @@ package body Prunt.Controller is
          use type Ada.Tags.Tag;
 
          package Heaters renames My_Default_Modules_Children.Heaters;
+         package Dwell renames My_Default_Modules_Children.Dwell;
       begin
          case Request.Kind is
             when Heater_Target_Request  =>
@@ -3478,6 +3480,24 @@ package body Prunt.Controller is
                   My_Step_Generator.Set_Live_Flow_Scale (Request.Scale);
                   Result := Machine_Control.Applied;
                end if;
+
+            when Continue_Request       =>
+               declare
+                  Instances : Module_Instance_Vectors.Vector;
+               begin
+                  Live_Control_Instances.Snapshot (Instances);
+                  for Instance of Instances loop
+                     if Instance.Get.Element'Tag = Dwell.Module_Instance'Tag then
+                        Dwell.Continue_User_Wait (Self_Ref => Instance, Wait => Request.Wait);
+                        Result := Machine_Control.Applied;
+                        return;
+                     end if;
+                  end loop;
+                  --  The controller is not running, so nothing can be waiting.
+               exception
+                  when E : Gcode_Bad_Inputs_Error =>
+                     Reject (Ada.Exceptions.Exception_Message (E));
+               end;
 
             when Machine_Control.Idle_Request_Kind =>
                raise Program_Error with "Only live requests are applied directly.";

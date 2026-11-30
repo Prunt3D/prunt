@@ -1,0 +1,27 @@
+{
+  "description": "M0 stops once the moves before it have run and holds the move after it until a continue request names its wait. Continue requests while nothing waits, or naming another wait, are rejected and leave the machine waiting. The harness's empty-queue wait of advance_by_s gives the M0 about 10 s of real time to show that it holds.",
+  "config": {},
+  "actions": [
+    { "kind": "submit_gcode", "command": "G28" },
+    { "kind": "submit_control", "action": "continue", "body": { "Wait": 1 }, "expect_result": "rejected" },
+    { "kind": "submit_gcode", "command": "G1 X5 F600" },
+    { "kind": "submit_gcode", "command": "M0" },
+    { "kind": "submit_gcode", "command": "G1 X10 F600" },
+    { "kind": "advance_by_s", "duration_s": 2.0 },
+    { "kind": "check_position", "position": { "X": 5.0, "Y": 0.0, "Z": 0.0, "E": 0.0 }, "tolerance": 0.05 },
+    { "kind": "submit_control", "action": "continue", "body": { "Wait": 2 }, "expect_result": "rejected" },
+    { "kind": "check_position", "position": { "X": 5.0, "Y": 0.0, "Z": 0.0, "E": 0.0 }, "tolerance": 0.05 },
+    { "kind": "submit_control", "action": "continue", "body": { "Wait": 1 }, "expect_result": "applied" },
+    { "kind": "wait_idle", "timeout_s": 10.0 },
+    { "kind": "submit_control", "action": "continue", "body": { "Wait": 1 }, "expect_result": "rejected" }
+  ],
+  "expect": {
+    "final_position": { "X": 10.0, "Y": 0.0, "Z": 0.0, "E": 0.0 },
+    "position_tolerance": 0.05,
+    "event_order": [
+      { "kind": "gcode", "label": "submit_gcode", "value": "M0" },
+      { "kind": "control", "label": "submit_control", "target": "continue", "value": "{\"Wait\":2}" },
+      { "kind": "control", "label": "submit_control", "target": "continue", "value": "{\"Wait\":1}" }
+    ]
+  }
+}

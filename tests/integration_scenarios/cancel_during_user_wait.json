@@ -1,0 +1,36 @@
+{
+  "description": "Cancel a G-code file while M0 waits for the user. Cancellation must end the wait instead of blocking forever, the move after the M0 must not run, a continue request afterwards finds nothing waiting, and the controller must accept new G-code.",
+  "config": {},
+  "actions": [
+    {
+      "kind": "submit_gcode_file",
+      "commands": [
+        "G28",
+        "G1 X5 F600",
+        "M0",
+        "G1 X10 F600"
+      ]
+    },
+    { "kind": "advance_by_s", "duration_s": 2.0 },
+    { "kind": "check_position", "position": { "X": 5.0, "Y": 0.0, "Z": 0.0, "E": 0.0 }, "tolerance": 0.05 },
+    { "kind": "cancel_at_s", "time_s": 0.0 },
+    { "kind": "submit_control", "action": "continue", "body": { "Wait": 1 }, "expect_result": "rejected" },
+    { "kind": "submit_gcode", "command": "G1 Y5 F600" },
+    { "kind": "wait_idle", "timeout_s": 5.0 }
+  ],
+  "expect": {
+    "final_position": { "X": 5.0, "Y": 5.0, "Z": 0.0, "E": 0.0 },
+    "position_tolerance": 0.05,
+    "max_sample_position": { "X": 5.01 },
+    "events": [
+      { "kind": "cancel", "label": "cancel_requested" },
+      { "kind": "cancel", "label": "cancel_completed" }
+    ],
+    "event_order": [
+      { "kind": "cancel", "label": "cancel_requested" },
+      { "kind": "cancel", "label": "cancel_completed" },
+      { "kind": "control", "label": "submit_control", "target": "continue", "value": "{\"Wait\":1}" },
+      { "kind": "gcode", "label": "submit_gcode", "value": "G1 Y5 F600" }
+    ]
+  }
+}

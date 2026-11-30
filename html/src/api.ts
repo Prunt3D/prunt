@@ -137,8 +137,8 @@ export async function runCommand(command: string): Promise<GcodeCommandSubmissio
 // does: the reply carries its command ID, and the 'gcodeCommand' updates for that ID say how it ends (see
 // waitForCommandEnd in ws.ts).
 //
-// A heater target and the live feedrate and flow scales take effect at once, at any time, without being queued, and
-// the reply says so. The live scales act on motion as the machine executes it, on top of M220 and M221, and move to a
+// A heater target, the live feedrate and flow scales and continuing an M0 or M1 wait take effect at once, at any time,
+// without being queued, and the reply says so. The live scales act on motion as the machine executes it, on top of M220 and M221, and move to a
 // new value as fast as the Kinematics module's limits and Maximum pause overshoot allow, as a pause slows down. A
 // change sent while one moves is taken up at once, or once a change of its rate has ended, and only the latest value
 // sent counts. The live feedrate scale is at most 1 (100 %), as speeding up executed motion would exceed its planned
@@ -198,6 +198,13 @@ export function setFeedrateScale(scale: number): Promise<string | null> {
 /** Set the live flow scale, at most the configured Maximum live flow scale. */
 export function setFlowScale(scale: number): Promise<string | null> {
     return postControl("flow-scale", { Scale: scale });
+}
+
+/** End the M0 or M1 wait numbered wait, the Dwell module's User wait / Number while User wait / Waiting is true. The
+ *  server refuses a wait that is no longer running, so a click meant for one that has just ended, at its time limit,
+ *  can not continue the next one. */
+export function continueUserWait(wait: number): Promise<string | null> {
+    return postControl("continue", { Wait: wait });
 }
 
 export async function restartServer() {

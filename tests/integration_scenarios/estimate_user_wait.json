@@ -1,0 +1,27 @@
+{
+  "description": "Estimate a file with an M0 that continues by itself. The estimate can not know when the user continues, even with a time limit, so it counts one wait of unknown length while still timing the moves.",
+  "config": {},
+  "actions": [
+    { "kind": "submit_gcode", "command": "G28" },
+    { "kind": "wait_idle", "timeout_s": 5.0 },
+    {
+      "kind": "submit_gcode_file",
+      "commands": [
+        "G1 X10 F3000",
+        "M0 S0.1",
+        "G1 X60 Y10",
+        "G1 X60 Y60"
+      ]
+    },
+    { "kind": "wait_idle", "timeout_s": 30.0 }
+  ],
+  "expect": {
+    "final_position": { "X": 60.0, "Y": 60.0, "Z": 0.0, "E": 0.0 },
+    "position_tolerance": 0.05,
+    "estimate": {
+      "time_matches_samples_within": 0.005,
+      "unknown_waits": 1,
+      "problem_line": 0
+    }
+  }
+}

@@ -31,6 +31,9 @@ with Prunt.Default_Modules.Basic_Motor_Drivers.Registration;
 with Prunt.Default_Modules.Basic_Motor_Drivers.Test;
 with Prunt.Default_Modules.Blocking_Tracker;
 with Prunt.Default_Modules.Blocking_Tracker.Registration.Test;
+with Prunt.Default_Modules.Dwell;
+with Prunt.Default_Modules.Dwell.Registration;
+with Prunt.Default_Modules.Dwell.Registration.Test;
 with Prunt.Default_Modules.Thermistors;
 with Prunt.Default_Modules.Thermistors.Registration.Test;
 with Prunt.Default_Modules.Tachometers;
@@ -139,6 +142,9 @@ procedure Tests is
    package Cold_Extrusion_Blocking_Tracker is new Machine_Idle_Timeout_Test_Default_Modules.Blocking_Tracker;
    package Cold_Extrusion_Blocking_Tracker_Registration is new Cold_Extrusion_Blocking_Tracker.Registration;
    package Blocking_Tracker_Test is new Cold_Extrusion_Blocking_Tracker_Registration.Test;
+   package Dwell_Module is new Machine_Idle_Timeout_Test_Default_Modules.Dwell;
+   package Dwell_Module_Registration is new Dwell_Module.Registration;
+   package Dwell_Test is new Dwell_Module_Registration.Test;
    Heater_Disable_Count : Natural := 0;
    Fail_Heater_Start    : Boolean := False;
    Heater_Current_Reads : Prunt.Worker_Release_Test_Support.Read_Fault;
@@ -706,6 +712,7 @@ begin
    Trendy_Test.Register (Motor_Drivers_Test.All_Tests);
    Trendy_Test.Register (Basic_Motor_Drivers_Test.All_Tests);
    Trendy_Test.Register (Blocking_Tracker_Test.All_Tests);
+   Trendy_Test.Register (Dwell_Test.All_Tests);
    Trendy_Test.Register (Kinematics_Test.All_Tests);
    Trendy_Test.Register (Prunt.Smart_Plugs.Test.All_Tests);
    Trendy_Test.Register (Generic_Lock_Test.All_Tests);

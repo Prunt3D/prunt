@@ -1,5 +1,5 @@
 import { ServerException, StartupState, wsClient } from './ws.js';
-import { allowFirmwareUpdate, cancelMachine, emergencyStop, pauseMachine, resumeMachine } from './api.js';
+import { allowFirmwareUpdate, cancelMachine, continueUserWait, emergencyStop, pauseMachine, resumeMachine } from './api.js';
 import { initConfigView } from './config_view.js';
 import { initStatusView } from './status_view.js';
 import { initControlView } from './control_view.js';
@@ -8,7 +8,7 @@ import { initGcodeExplorerView } from './gcode_explorer_view.js';
 import { initSmartPlug } from './smart_plugs.js';
 import { initLogView } from './log_view.js';
 import { initSetupView } from './setup_view.js';
-import { initLocalization, onLocaleChange, setTranslatedText, t } from './localization.js';
+import { getActiveLocale, initLocalization, onLocaleChange, setTranslatedText, t } from './localization.js';
 import { initNotices, notify } from './notices.js';
 import { activateView, setNavigationOpen } from './navigation.js';
 
@@ -45,6 +45,7 @@ export async function initUI() {
         updateServerExceptionBanner(serverException);
     });
     setupPauseWaitBanner();
+    setupUserWaitBanner();
 
     wsClient.connect();
 }
@@ -139,6 +140,69 @@ function setupPauseWaitBanner() {
     wsClient.on('disconnected', () => {
         banner.hidden = true;
     });
+}
+
+// M0 and M1 stop the machine until the user continues from this banner, which shows on every view, or until the wait's
+// time limit passes. The request names the wait's number, so a click meant for a wait that has just timed out is
+// refused rather than continuing the next one. A pause requested meanwhile takes effect once the wait ends.
+function setupUserWaitBanner() {
+    const banner = document.getElementById('user-wait-banner');
+    const title = document.getElementById('user-wait-banner-title');
+    const button = document.getElementById('btn-user-wait-continue') as HTMLButtonElement | null;
+    if (!banner || !title || !button) return;
+
+    let waiting = false;
+    let wait = 0;
+    let limit = 0;
+    let sentFor = 0;
+    // The wait that a continue was last sent for, so that the button stays disabled until that wait has ended.
+
+    const formatSeconds = (seconds: number) => {
+        try {
+            return seconds.toLocaleString(getActiveLocale(), { maximumFractionDigits: 3 });
+        } catch {
+            return seconds.toLocaleString(undefined, { maximumFractionDigits: 3 });
+        }
+    };
+
+    const render = () => {
+        banner.hidden = !waiting;
+        if (!waiting) return;
+        title.textContent = limit > 0
+            ? t('ui.userWait.timedMessage', 'The G-code is waiting for you to continue. It continues by itself {limit} s after it started.', { limit: formatSeconds(limit) })
+            : t('ui.userWait.message', 'The G-code is waiting for you to continue.');
+        button.disabled = sentFor === wait;
+    };
+
+    button.addEventListener('click', async () => {
+        if (!waiting || sentFor === wait) return;
+        const target = wait;
+        sentFor = target;
+        render();
+        try {
+            await continueUserWait(target);
+        } catch (e) {
+            console.error(e);
+            if (sentFor === target) sentFor = 0;
+            render();
+            const reason = e instanceof Error ? e.message : String(e);
+            notify(t('ui.userWait.continueFailed', 'Could not continue: {reason}', { reason }), 'error');
+        }
+    });
+
+    wsClient.on('tick', (msg: any) => {
+        if (!msg.Status_Values) return;
+        const group = msg.Status_Values['Dwell']?.['User wait'];
+        waiting = group?.['Waiting'] === true && typeof group?.['Number'] === 'number';
+        wait = waiting ? group['Number'] : 0;
+        limit = waiting && typeof group['Time limit'] === 'number' ? group['Time limit'] : 0;
+        render();
+    });
+    wsClient.on('disconnected', () => {
+        waiting = false;
+        render();
+    });
+    onLocaleChange(render);
 }
 
 function updateServerExceptionBanner(serverException: ServerException | null) {

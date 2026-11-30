@@ -184,6 +184,26 @@ package body Prunt.Machine_Control.Test is
       Assert_Invalid (T, "flow-scale", "{""Scale"":null}", "Scale must be a number.");
    end Test_Scales;
 
+   procedure Test_Continue (T : in out Trendy_Test.Operation'Class) is
+   begin
+      T.Register;
+
+      declare
+         R : constant Request := Request_Of (T, Parse ("continue", "{""Wait"":3}"));
+      begin
+         T.Assert (R.Kind = Continue_Request, "Wrong kind");
+         T.Assert (R.Kind in Live_Request_Kind, "A continue takes effect at once, without the G-code queue");
+         T.Assert (R.Wait = 3, "Wrong wait");
+      end;
+
+      Assert_Invalid (T, "continue", "{}", "Request body is missing Wait.");
+      Assert_Invalid (T, "continue", "", "Request body is missing Wait.");
+      Assert_Invalid (T, "continue", "{""Wait"":0}", "Wait must be greater than zero.");
+      Assert_Invalid (T, "continue", "{""Wait"":-2}", "Wait must be greater than zero.");
+      Assert_Invalid (T, "continue", "{""Wait"":1.5}", "Wait must be an integer.");
+      Assert_Invalid (T, "continue", "{""Wait"":""1""}", "Wait must be an integer.");
+   end Test_Continue;
+
    function All_Tests return Trendy_Test.Test_Group is
    begin
       return
@@ -192,6 +212,7 @@ package body Prunt.Machine_Control.Test is
          Test_Motors_Off'Unrestricted_Access,
          Test_Heater_Target'Unrestricted_Access,
          Test_Scales'Unrestricted_Access,
+         Test_Continue'Unrestricted_Access,
          Test_Bad_Requests'Unrestricted_Access];
    end All_Tests;
 

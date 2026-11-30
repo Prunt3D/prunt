@@ -903,7 +903,7 @@ input:focus-visible + .slider { outline: 2px solid var(--focus); outline-offset:
   background: var(--caution-soft); color: var(--ink);
 }
 .wizard-banner[hidden] { display: none; }
-#wizard-banner-title { flex: 1 1 auto; font-weight: 600; }
+#wizard-banner-title, #user-wait-banner-title { flex: 1 1 auto; font-weight: 600; }
 .setup-content { display: grid; gap: var(--space-6); max-width: 960px; }
 .setup-run, .setup-card { padding: var(--space-4); border: var(--stroke-frame) solid var(--ink); background: var(--sheet); }
 .setup-run { border-width: var(--stroke-thick); }

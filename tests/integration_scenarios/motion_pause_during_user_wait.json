@@ -1,0 +1,29 @@
+{
+  "description": "Pause while M0 waits for the user. The step generator can only pause once the wait returns, so the machine keeps waiting where it stopped, the pause takes effect once the wait is continued, and resuming then runs the move after the M0.",
+  "config": {},
+  "actions": [
+    { "kind": "submit_gcode", "command": "G28" },
+    { "kind": "submit_gcode", "command": "G1 X5 F600" },
+    { "kind": "submit_gcode", "command": "M0" },
+    { "kind": "submit_gcode", "command": "G1 X10 F600" },
+    { "kind": "advance_by_s", "duration_s": 2.0 },
+    { "kind": "pause", "wait_until_paused": false },
+    { "kind": "real_time_delay", "duration_s": 0.3 },
+    { "kind": "check_position", "position": { "X": 5.0, "Y": 0.0, "Z": 0.0, "E": 0.0 }, "tolerance": 0.05 },
+    { "kind": "submit_control", "action": "continue", "body": { "Wait": 1 }, "expect_result": "applied" },
+    { "kind": "pause", "timeout_s": 10.0 },
+    { "kind": "check_position", "position": { "X": 5.0, "Y": 0.0, "Z": 0.0, "E": 0.0 }, "tolerance": 0.05 },
+    { "kind": "resume", "timeout_s": 10.0 },
+    { "kind": "wait_idle", "timeout_s": 10.0 }
+  ],
+  "expect": {
+    "final_position": { "X": 10.0, "Y": 0.0, "Z": 0.0, "E": 0.0 },
+    "position_tolerance": 0.05,
+    "event_order": [
+      { "kind": "pause", "label": "pause_requested" },
+      { "kind": "control", "label": "submit_control", "target": "continue", "value": "{\"Wait\":1}" },
+      { "kind": "pause", "label": "paused" },
+      { "kind": "pause", "label": "resumed" }
+    ]
+  }
+}

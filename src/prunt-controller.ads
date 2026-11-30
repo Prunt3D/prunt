@@ -1276,7 +1276,8 @@ private
    Motion_Preparer_Instances       : Handler_Instances;
    Wizard_Provider_Instances       : Handler_Instances;
    Live_Control_Instances          : Handler_Instances;
-   --  The Heaters module instance, which Submit_Machine_Control sets heater targets on directly.
+   --  The Heaters and Dwell module instances, which Submit_Machine_Control sets heater targets on and continues user
+   --  waits on directly.
    --  We use these wrappers because the instances need to be accessed from multiple threads.
 
    Wizard_Run_State : Wizards.Run_State;

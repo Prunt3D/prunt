@@ -99,6 +99,7 @@ const PLOT_FONT = '11px "B612 Mono", ui-monospace, monospace';
 const REPORTER = 'Internal Status Reporter';
 const ESTIMATE = 'Print estimate';
 const BLOCKING = 'Blocking Tracker';
+const DWELL = 'Dwell';
 const MACHINE_NAME = 'Machine Name';
 const MOTION = 'Motion';
 const LIVE_OVERRIDES = 'Live overrides';
@@ -628,6 +629,7 @@ function renderHiddenCells(hidden: CellDef[]) {
 function machineState(): { label: string; tone: string } {
     if (!connected) return { label: t('ui.status.state.disconnected', 'Disconnected'), tone: 'fault' };
     if (valueAt(REPORTER, 'Print status', 'Paused') === true) return { label: t('ui.status.state.paused', 'Paused'), tone: 'caution' };
+    if (valueAt(DWELL, 'User wait', 'Waiting') === true) return { label: t('ui.status.state.waitingForUser', 'Waiting for you'), tone: 'caution' };
     if (stringAt(REPORTER, 'Print status', 'File name')) return { label: t('ui.status.state.printing', 'Printing'), tone: 'rev' };
     return { label: t('ui.status.state.idle', 'Idle'), tone: 'idle' };
 }

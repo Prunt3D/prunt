@@ -45,6 +45,9 @@ package body Prunt.Machine_Control is
       function Positive_Number_Field (Value : JSON.JSON_Value; Name : String) return Dimensionless;
       --  Return field Name of Value, which must be a finite number above zero, or raise Invalid_Body.
 
+      function Positive_Integer_Field (Value : JSON.JSON_Value; Name : String) return Long_Long_Integer;
+      --  Return field Name of Value, which must be an integer above zero, or raise Invalid_Body.
+
       function Scale_Field (Value : JSON.JSON_Value; Maximum : Dimensionless) return Dimensionless;
       --  Return field Scale of Value, which must be above zero and at most Maximum, or raise Invalid_Body.
 
@@ -117,6 +120,24 @@ package body Prunt.Machine_Control is
          return Number;
       end Positive_Number_Field;
 
+      function Positive_Integer_Field (Value : JSON.JSON_Value; Name : String) return Long_Long_Integer is
+         Item : constant JSON.JSON_Value := Field (Value, Name);
+      begin
+         if Item.Kind /= JSON.JSON_Int_Type then
+            raise Invalid_Body with Name & " must be an integer.";
+         end if;
+
+         declare
+            Number : constant Long_Long_Integer := Item.Get;
+         begin
+            if Number <= 0 then
+               raise Invalid_Body with Name & " must be greater than zero.";
+            end if;
+
+            return Number;
+         end;
+      end Positive_Integer_Field;
+
       function Scale_Field (Value : JSON.JSON_Value; Maximum : Dimensionless) return Dimensionless is
          Scale : constant Dimensionless := Positive_Number_Field (Value, "Scale");
       begin
@@ -156,7 +177,14 @@ package body Prunt.Machine_Control is
       is ((Outcome => Invalid_Request, Message => Exception_Occurrence_Holders.UTF_8_Text (Message)));
    begin
       if Action
-        not in "jog" | "home" | "motors-off" | "motors-on" | "heater-target" | "feedrate-scale" | "flow-scale"
+         not in "jog"
+              | "home"
+              | "motors-off"
+              | "motors-on"
+              | "heater-target"
+              | "feedrate-scale"
+              | "flow-scale"
+              | "continue"
       then
          return (Outcome => Unknown_Action, Message => +"No such machine control.");
       end if;
@@ -232,11 +260,16 @@ package body Prunt.Machine_Control is
                Parsed_Request =>
                  (Kind => Feedrate_Scale_Request, Scale => Scale_Field (Value, Maximum_Live_Feedrate_Scale)));
 
-         else
+         elsif Action = "flow-scale" then
             return
               (Outcome        => Parsed,
                Parsed_Request =>
                  (Kind => Flow_Scale_Request, Scale => Scale_Field (Value, Maximum_Live_Flow_Scale_Bound)));
+
+         else
+            return
+              (Outcome        => Parsed,
+               Parsed_Request => (Kind => Continue_Request, Wait => Positive_Integer_Field (Value, "Wait")));
          end if;
       end;
    exception

@@ -31,7 +31,8 @@ package Prunt.Machine_Control is
       Motors_On_Request,
       Heater_Target_Request,
       Feedrate_Scale_Request,
-      Flow_Scale_Request);
+      Flow_Scale_Request,
+      Continue_Request);
 
    subtype Idle_Request_Kind is Request_Kind range Jog_Request .. Motors_On_Request;
    --  Requests that move the machine or switch its motors. One is only accepted while the machine is fully idle: no
@@ -43,13 +44,14 @@ package Prunt.Machine_Control is
    --  idle, it can never wait behind earlier G-code, such as a heater wait, and run long after it was asked for. One
    --  that a file is queued in front of before it starts fails without running.
 
-   subtype Live_Request_Kind is Request_Kind range Heater_Target_Request .. Flow_Scale_Request;
+   subtype Live_Request_Kind is Request_Kind range Heater_Target_Request .. Continue_Request;
    --  Requests that take effect at once, at any time, without the G-code queue or the motion planner, and so get no
    --  command ID. A heater target is set on the hardware as soon as it has been checked. The feedrate and flow scales
    --  are live overrides that the step generator applies to motion as it executes it, on top of the M220 and M221
    --  scales that motion was planned with, moving smoothly to a new value within the limits that the motion was
    --  planned with and the Kinematics module's Maximum_Pause_Overshoot, as a pause moves the speed. Neither applies to
-   --  homing or to the motion of an Idle_Request_Kind, which is planned with flushes that turn them off.
+   --  homing or to the motion of an Idle_Request_Kind, which is planned with flushes that turn them off. A continue
+   --  ends the M0 or M1 wait for the user that the Dwell module reports as running.
 
    Maximum_Live_Feedrate_Scale : constant := 1.0;
    --  The live feedrate scale only slows motion down. Speeding up executed motion would multiply its acceleration and
@@ -88,6 +90,11 @@ package Prunt.Machine_Control is
             Scale : Dimensionless := 1.0;
             --  The new live scale, where 1.0 is 100 %. It is above zero and at most Maximum_Live_Feedrate_Scale or
             --  Maximum_Live_Flow_Scale_Bound.
+
+         when Continue_Request =>
+            Wait : Long_Long_Integer := 1;
+            --  The number of the wait to end, as the Dwell module's status reports it, which is at least 1. A request
+            --  for a wait that has already ended is refused rather than ending a later one.
       end case;
    end record;
 
@@ -108,18 +115,19 @@ package Prunt.Machine_Control is
       type Heater_Name is (<>);
    function Parse_Request (Action : String; Request_Body : String) return Parse_Result;
    --  Parse the request named Action, the part of its path after "control/", from its body. Action is one of "jog",
-   --  "home", "motors-off", "motors-on", "heater-target", "feedrate-scale" and "flow-scale". The body is a UTF-8 JSON
-   --  object in the units of the status values (mm, mm/s, °C, and scales where 1 is 100 %), naming axes and heaters by
-   --  their status keys, which are their 'Image. An empty body is an empty object. Only the checks that need no
-   --  machine state are made here: names, that numbers are finite, that a feedrate is positive, and that a scale is
-   --  in its range. The modules check the rest, such as homing, bounds and temperature limits.
+   --  "home", "motors-off", "motors-on", "heater-target", "feedrate-scale", "flow-scale" and "continue". The body is a
+   --  UTF-8 JSON object in the units of the status values (mm, mm/s, °C, and scales where 1 is 100 %), naming axes and
+   --  heaters by their status keys, which are their 'Image. An empty body is an empty object. Only the checks that
+   --  need no machine state are made here: names, that numbers are finite, that a feedrate is positive, that a scale
+   --  is in its range, and that a wait number is a positive integer. The modules check the rest, such as homing,
+   --  bounds, temperature limits and whether the wait is running.
 
    type Submission_Result is
      (Accepted, Applied, Rejected, Control_Busy, Gcode_Busy, Machine_Busy, Queue_Claimed, Unavailable);
    --  Accepted: the Idle_Request_Kind request is queued, and is reported through its command ID.
    --  Applied: the Live_Request_Kind request has taken effect.
    --  Rejected: the Live_Request_Kind request was refused, for the reason given with it, such as a heater target out
-   --  of the heater's range.
+   --  of the heater's range or a continue for a wait that is not running.
    --  Control_Busy: another machine control request, or an interactive command, is queued and has not started.
    --  Gcode_Busy: the request is an Idle_Request_Kind, and a file is queued or its moves have not all run.
    --  Machine_Busy: the request is an Idle_Request_Kind, and the machine is not otherwise idle: an interactive command

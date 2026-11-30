@@ -1,0 +1,22 @@
+{
+  "description": "M0 and M1 with a time limit in seconds or milliseconds, fractions included, continue by themselves without a continue request. Combining S and P, a negative time and a message after the command are rejected without stopping the machine.",
+  "config": {},
+  "actions": [
+    { "kind": "submit_gcode", "command": "G28" },
+    { "kind": "submit_gcode", "command": "M0 S1 P1" },
+    { "kind": "submit_gcode", "command": "M1 S-1" },
+    { "kind": "submit_gcode", "command": "M0 P-0.5" },
+    { "kind": "submit_gcode", "command": "M0 Click to continue" },
+    { "kind": "submit_gcode", "command": "G1 X5 F600" },
+    { "kind": "submit_gcode", "command": "M0 S0.1" },
+    { "kind": "submit_gcode", "command": "G1 X10 F600" },
+    { "kind": "submit_gcode", "command": "M1 P50.5" },
+    { "kind": "submit_gcode", "command": "G1 X15 F600" },
+    { "kind": "wait_idle", "timeout_s": 10.0 }
+  ],
+  "expect": {
+    "final_position": { "X": 15.0, "Y": 0.0, "Z": 0.0, "E": 0.0 },
+    "position_tolerance": 0.05,
+    "event_counts": { "gcode": 10 }
+  }
+}
