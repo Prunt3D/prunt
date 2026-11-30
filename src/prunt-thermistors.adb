@@ -102,11 +102,11 @@ package body Prunt.Thermistors is
         and then Covering_Steinhart_Hart_Branch (Params).Exists;
    end Steinhart_Hart_Model_Is_Valid;
 
-   function Callendar_Van_Dusen_Value (Params : Thermistor_Parameters; Temp : Temperature) return Resistance is
+   function Callendar_Van_Dusen_Factor (Params : Thermistor_Parameters; Temp : Temperature) return Dimensionless is
       Temp_C : constant Dimensionless := Temp / celsius;
    begin
-      return Params.CVD_R0 * (1.0 + Temp_C * (Params.CVD_A + Params.CVD_B * Temp_C));
-   end Callendar_Van_Dusen_Value;
+      return 1.0 + Temp_C * (Params.CVD_A + Params.CVD_B * Temp_C);
+   end Callendar_Van_Dusen_Factor;
 
    function Callendar_Van_Dusen_Model_Is_Valid (Params : Thermistor_Parameters) return Boolean is
    begin
@@ -122,27 +122,47 @@ package body Prunt.Thermistors is
       end if;
 
       declare
-         Minimum_Temp_C        : constant Dimensionless := Params.Minimum_Temperature / celsius;
-         Maximum_Temp_C        : constant Dimensionless := Params.Maximum_Temperature / celsius;
-         Minimum_Derivative    : constant Dimensionless := Params.CVD_A + 2.0 * Params.CVD_B * Minimum_Temp_C;
-         Maximum_Derivative    : constant Dimensionless := Params.CVD_A + 2.0 * Params.CVD_B * Maximum_Temp_C;
-         Resistance_At_Minimum : constant Resistance := Callendar_Van_Dusen_Value (Params, Params.Minimum_Temperature);
-         Resistance_At_Maximum : constant Resistance := Callendar_Van_Dusen_Value (Params, Params.Maximum_Temperature);
-         Increasing            : constant Boolean :=
+         Minimum_Temp_C     : constant Dimensionless := Params.Minimum_Temperature / celsius;
+         Maximum_Temp_C     : constant Dimensionless := Params.Maximum_Temperature / celsius;
+         Minimum_Derivative : constant Dimensionless := Params.CVD_A + 2.0 * Params.CVD_B * Minimum_Temp_C;
+         Maximum_Derivative : constant Dimensionless := Params.CVD_A + 2.0 * Params.CVD_B * Maximum_Temp_C;
+         Increasing         : constant Boolean :=
            Minimum_Derivative >= 0.0
            and then Maximum_Derivative >= 0.0
            and then (Minimum_Derivative > 0.0 or else Maximum_Derivative > 0.0);
-         Decreasing            : constant Boolean :=
+         Decreasing         : constant Boolean :=
            Minimum_Derivative <= 0.0
            and then Maximum_Derivative <= 0.0
            and then (Minimum_Derivative < 0.0 or else Maximum_Derivative < 0.0);
+
+         function Resistance_Is_Supported (Temp : Temperature) return Boolean;
+         --  Return whether the model produces a supported resistance at Temp, which is one of the configured
+         --  temperatures.
+
+         function Resistance_Is_Supported (Temp : Temperature) return Boolean is
+            --  The checks above bound the factor by about 1.0E300, but multiplying it by CVD_R0 can still overflow.
+            --  CVD_R0 is positive, so a factor that is not positive or that exceeds twice the one reaching
+            --  Maximum_Supported_Resistance gives an unsupported resistance however the operations round. Rejecting
+            --  those first bounds the product by about twice Maximum_Supported_Resistance.
+            Factor : constant Dimensionless := Callendar_Van_Dusen_Factor (Params, Temp);
+         begin
+            if Factor <= 0.0 or else Factor > 2.0 * (Maximum_Supported_Resistance / Params.CVD_R0) then
+               return False;
+            end if;
+
+            declare
+               Resistance_At_Temp : constant Resistance := Params.CVD_R0 * Factor;
+            begin
+               return
+                 Resistance_At_Temp >= Minimum_Supported_Resistance
+                 and then Resistance_At_Temp <= Maximum_Supported_Resistance;
+            end;
+         end Resistance_Is_Supported;
       begin
          return
            (Increasing or else Decreasing)
-           and then Resistance_At_Minimum >= Minimum_Supported_Resistance
-           and then Resistance_At_Minimum <= Maximum_Supported_Resistance
-           and then Resistance_At_Maximum >= Minimum_Supported_Resistance
-           and then Resistance_At_Maximum <= Maximum_Supported_Resistance;
+           and then Resistance_Is_Supported (Params.Minimum_Temperature)
+           and then Resistance_Is_Supported (Params.Maximum_Temperature);
       end;
    end Callendar_Van_Dusen_Model_Is_Valid;
 
@@ -189,7 +209,9 @@ package body Prunt.Thermistors is
             end;
 
          when Callendar_Van_Dusen_Kind =>
-            return Callendar_Van_Dusen_Value (Params, Temp);
+            --  Validation guarantees that the model is monotonic over the configured interval and gives supported
+            --  resistances at its ends, so the resistance at Temp lies between those and the product cannot overflow.
+            return Params.CVD_R0 * Callendar_Van_Dusen_Factor (Params, Temp);
       end case;
    end Temperature_To_Resistance;
 

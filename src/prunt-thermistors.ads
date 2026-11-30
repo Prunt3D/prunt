@@ -112,7 +112,9 @@ private
    --  Return the interval described for Steinhart_Hart_Model_Is_Valid, with Exists set, or a result with Exists clear
    --  if there is none.
 
-   function Callendar_Van_Dusen_Value (Params : Thermistor_Parameters; Temp : Temperature) return Resistance
+   function Callendar_Van_Dusen_Factor (Params : Thermistor_Parameters; Temp : Temperature) return Dimensionless
    with Pre => Params.Kind = Callendar_Van_Dusen_Kind;
+   --  Return the model's resistance at Temp divided by CVD_R0. This is finite whenever CVD_A, CVD_B and Temp / celsius
+   --  are at most 1.0E100 in magnitude, but multiplying it by CVD_R0 may still overflow.
 
 end Prunt.Thermistors;

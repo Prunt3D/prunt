@@ -262,6 +262,40 @@ package body Prunt.Thermistors.Test is
          CVD_B               => 0.0,
          Minimum_Temperature => Absolute_Zero,
          Maximum_Temperature => 0.0 * celsius);
+
+      --  Every input is within its own bounds, but R0 * (1 + A * T + B * T ** 2) overflows at the maximum temperature.
+      Overflowing : constant Thermistor_Parameters :=
+        (Kind                => Callendar_Van_Dusen_Kind,
+         CVD_R0              => 1_000.0 * ohm,
+         CVD_A               => 0.0,
+         CVD_B               => 1.0E100,
+         Minimum_Temperature => 0.0 * celsius,
+         Maximum_Temperature => 1.0E100 * celsius);
+
+      Overflowing_Largest_R0 : constant Thermistor_Parameters :=
+        (Kind                => Callendar_Van_Dusen_Kind,
+         CVD_R0              => Maximum_Supported_Resistance,
+         CVD_A               => 0.0,
+         CVD_B               => 1.0E100,
+         Minimum_Temperature => 0.0 * celsius,
+         Maximum_Temperature => 1.0E100 * celsius);
+
+      Overflowing_Negative : constant Thermistor_Parameters :=
+        (Kind                => Callendar_Van_Dusen_Kind,
+         CVD_R0              => 1_000.0 * ohm,
+         CVD_A               => 0.0,
+         CVD_B               => -1.0E100,
+         Minimum_Temperature => 0.0 * celsius,
+         Maximum_Temperature => 1.0E100 * celsius);
+
+      --  Spans the whole supported resistance range: 1.0E-100 ohm at 0 °C and 1.0E98 ohm at 1.0E99 °C.
+      Widest : constant Thermistor_Parameters :=
+        (Kind                => Callendar_Van_Dusen_Kind,
+         CVD_R0              => Minimum_Supported_Resistance,
+         CVD_A               => 0.0,
+         CVD_B               => 1.0,
+         Minimum_Temperature => 0.0 * celsius,
+         Maximum_Temperature => 1.0E99 * celsius);
    begin
       T.Register;
 
@@ -278,6 +312,16 @@ package body Prunt.Thermistors.Test is
       T.Assert (not Callendar_Van_Dusen_Model_Is_Valid (Out_Of_Range));
       T.Assert (not Callendar_Van_Dusen_Model_Is_Valid (Negative_Resistance));
       T.Assert (not Callendar_Van_Dusen_Model_Is_Valid (At_Absolute_Zero));
+      T.Assert (not Callendar_Van_Dusen_Model_Is_Valid (Overflowing));
+      T.Assert (not Callendar_Van_Dusen_Model_Is_Valid (Overflowing_Largest_R0));
+      T.Assert (not Callendar_Van_Dusen_Model_Is_Valid (Overflowing_Negative));
+      T.Assert (Callendar_Van_Dusen_Model_Is_Valid (Widest));
+      declare
+         Expected : constant Resistance := 1.0E98 * ohm;
+      begin
+         T.Assert
+           (abs (Temperature_To_Resistance (Widest, Widest.Maximum_Temperature) - Expected) < Expected * 1.0E-12);
+      end;
    end Test_Callendar_Van_Dusen_Custom_Validation;
 
    procedure Test_Steinhart_Hart_Custom_Validation (T : in out Trendy_Test.Operation'Class) is
