@@ -30,8 +30,19 @@ package Prunt.TMC2240_Test_UART is
    --  keeps the bus until it is released.
 
    procedure Reset;
-   --  Forget all register contents, pending readback and capture faults, capture stops and reported errors, and let
-   --  Reads succeed.
+   --  Forget all register contents, the GSTAT flags, pending readback and capture faults, capture stops and reported
+   --  errors, and let Reads succeed.
+
+   procedure Forget (Register : TMC_Types.TMC2240.UART_Register_Address);
+   --  Give Register no reply until it is next written.
+
+   procedure Latch_Power_On_Flags;
+   --  Set Reset, UV_CP, Register_Reset and VM_UVLO in GSTAT, as a TMC2240 does as it powers up. As on the driver, a
+   --  GSTAT flag stays set until a 1 is written to it, and GSTAT replies with the flags that are still set rather than
+   --  with the last write.
+
+   function GSTAT_Flags return TMC_Types.TMC2240.GSTAT;
+   --  Return the flags that GSTAT holds.
 
    procedure Drop_Next_Readback (Register : TMC_Types.TMC2240.UART_Register_Address);
    --  Report the next read of Register as missing. Writes still update the register.

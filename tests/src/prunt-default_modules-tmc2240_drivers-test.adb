@@ -33,8 +33,13 @@ package body Prunt.Default_Modules.TMC2240_Drivers.Test is
       use Ada.Strings.Unbounded;
 
       Realistic_Motor : constant User_Config_SpreadCycle_Derived :=
-        (Input_Voltage => 24.0 * volt, Phase_Inductance => 1.2 * millihenry, Phase_Resistance => 1.2 * ohm);
-      --  Optimize_Spreadcycle gives this motor a hysteresis sum of 20 at 1.5 A and IRUN 1.0.
+        (Input_Voltage => 24.0 * volt, Phase_Inductance => 1.25 * millihenry, Phase_Resistance => 1.2 * ohm);
+      --  Optimize_Spreadcycle gives this motor a hysteresis sum of 20 at 1.5 A and IRUN 1.0, and 19 at IRUN 0.97.
+
+      Full_Scale_Only_Motor : constant User_Config_SpreadCycle_Derived :=
+        (Input_Voltage => 24.0 * volt, Phase_Inductance => 1.88 * millihenry, Phase_Resistance => 2.0 * ohm);
+      --  With Blank_24 at 1 A this motor's hysteresis sum is 15 at IRUN 1.0, which is one above the full-scale limit,
+      --  and 14 at IRUN 0.97.
 
       procedure Check (Name : String; Config : User_Config_TMC2240; Expected_Error : String);
       --  Expected_Error is a fragment of the hysteresis error, or empty if no error may be reported.
@@ -105,6 +110,24 @@ package body Prunt.Default_Modules.TMC2240_Drivers.Test is
           others             => <>),
          "");
       Check
+        ("Derived motor just above the full-scale limit",
+         (Run_Current => 1.0 * amp,
+          IRUN        => 1.0,
+          TBL         => Blank_24,
+          CHM         => (Kind => SpreadCycle, SpreadCycle => (Kind => Derived, Derived => Full_Scale_Only_Motor)),
+          others      => <>),
+         "A very small reduction of IRUN and IRUN During Homing to 0.97");
+      Check
+        ("Derived motor just above the full-scale limit, below full scale",
+         (Run_Current        => 1.0 * amp,
+          IRUN               => 0.97,
+          IRUN_During_Homing => 0.97,
+          TBL                => Blank_24,
+          CHM                =>
+            (Kind => SpreadCycle, SpreadCycle => (Kind => Derived, Derived => Full_Scale_Only_Motor)),
+          others             => <>),
+         "");
+      Check
         ("Manual HSTRT + HEND above 14",
          (IRUN   => 1.0,
           CHM    =>
@@ -138,6 +161,106 @@ package body Prunt.Default_Modules.TMC2240_Drivers.Test is
          end;
       end loop;
    end Test_Constant_Off_Time_Offset_Range;
+
+   procedure Test_Derived_Hysteresis_Decodes_IRUN (T : in out Trendy_Test.Operation'Class) is
+      procedure Check
+        (Name                : String;
+         TBL                 : TBL_Type;
+         TOFF                : TOFF_Type;
+         Motor_Inductance    : Inductance;
+         Motor_Resistance    : Resistance;
+         Motor_Peak_Current  : Current;
+         IRUN                : TMC_Types.Unsigned_5;
+         Expected_HSTRT      : TMC_Types.Unsigned_3;
+         Expected_HEND       : TMC_Types.Unsigned_4;
+         Expected_Full_Scale : Boolean);
+      --  Expected_HSTRT and Expected_HEND are register values, so HSTRT - 1 and HEND + 3.
+
+      procedure Check
+        (Name                : String;
+         TBL                 : TBL_Type;
+         TOFF                : TOFF_Type;
+         Motor_Inductance    : Inductance;
+         Motor_Resistance    : Resistance;
+         Motor_Peak_Current  : Current;
+         IRUN                : TMC_Types.Unsigned_5;
+         Expected_HSTRT      : TMC_Types.Unsigned_3;
+         Expected_HEND       : TMC_Types.Unsigned_4;
+         Expected_Full_Scale : Boolean)
+      is
+         HSTRT                       : TMC_Types.Unsigned_3;
+         HEND                        : TMC_Types.Unsigned_4;
+         Sum_Too_High                : Boolean;
+         Sum_Too_High_For_Full_Scale : Boolean;
+         Excessive_Heating           : Boolean;
+         Driver_Voltage_Too_Low      : Boolean;
+         pragma Unreferenced (Excessive_Heating, Driver_Voltage_Too_Low);
+         --  These only depend on Driver_Voltage, Motor_Resistance and Motor_Peak_Current, not on IRUN.
+      begin
+         Optimize_Spreadcycle
+           (Driver_Voltage              => 24.0 * volt,
+            TBL                         => TBL,
+            Motor_Inductance            => Motor_Inductance,
+            Motor_Resistance            => Motor_Resistance,
+            Motor_Peak_Current          => Motor_Peak_Current,
+            TOFF                        => TOFF,
+            IRUN                        => IRUN,
+            HSTRT                       => HSTRT,
+            HEND                        => HEND,
+            Sum_Too_High                => Sum_Too_High,
+            Sum_Too_High_For_Full_Scale => Sum_Too_High_For_Full_Scale,
+            Excessive_Heating           => Excessive_Heating,
+            Driver_Voltage_Too_Low      => Driver_Voltage_Too_Low);
+
+         T.Assert
+           (HSTRT = Expected_HSTRT and then HEND = Expected_HEND,
+            Name & ": expected HSTRT" & Expected_HSTRT'Image & " and HEND" & Expected_HEND'Image & ", got HSTRT"
+            & HSTRT'Image & " and HEND" & HEND'Image);
+         T.Assert
+           (Sum_Too_High_For_Full_Scale = Expected_Full_Scale,
+            Name & ": Sum_Too_High_For_Full_Scale should be " & Expected_Full_Scale'Image);
+         T.Assert (not Sum_Too_High, Name & ": Sum_Too_High should be False");
+      end Check;
+   begin
+      T.Register;
+
+      --  IRUN register 31 is full-scale current. Scaling by 31/32 instead gives sums of 14 and 10 here.
+      Check
+        ("sum of 15 at register 31",
+         TBL                 => Blank_24,
+         TOFF                => Off_120,
+         Motor_Inductance    => 1.88 * millihenry,
+         Motor_Resistance    => 2.0 * ohm,
+         Motor_Peak_Current  => 1.0 * amp,
+         IRUN                => 31,
+         Expected_HSTRT      => 7,
+         Expected_HEND       => 10,
+         Expected_Full_Scale => True);
+      Check
+        ("sum of 11 at register 31",
+         TBL                 => Blank_36,
+         TOFF                => Off_120,
+         Motor_Inductance    => 1.5 * millihenry,
+         Motor_Resistance    => 1.1 * ohm,
+         Motor_Peak_Current  => 2.0 * amp,
+         IRUN                => 31,
+         Expected_HSTRT      => 7,
+         Expected_HEND       => 6,
+         Expected_Full_Scale => False);
+      --  IRUN register 0 is 1/32 of full-scale current, not zero, which would always give the minimum sum of -2. This
+      --  motor is not realistic: it only makes the drop large enough to be visible at 1/32.
+      Check
+        ("sum of 12 at register 0",
+         TBL                 => Blank_54,
+         TOFF                => Off_248,
+         Motor_Inductance    => 0.2 * millihenry,
+         Motor_Resistance    => 1.0 * ohm,
+         Motor_Peak_Current  => 0.5 * amp,
+         IRUN                => 0,
+         Expected_HSTRT      => 7,
+         Expected_HEND       => 7,
+         Expected_Full_Scale => False);
+   end Test_Derived_Hysteresis_Decodes_IRUN;
 
    procedure Test_Disable_After_Manager_Termination (T : in out Trendy_Test.Operation'Class) is
       Motor              : constant Motor_Name := Motor_Name'First;
@@ -348,6 +471,41 @@ package body Prunt.Default_Modules.TMC2240_Drivers.Test is
         (TMC2240_Test_UART.CHOPCONF.TOFF = Disable_Driver, "cleanup sends the disable even when replies are lost");
    end Test_Disable_Without_Readback;
 
+   procedure Test_Setup_Clears_Power_On_Flags (T : in out Trendy_Test.Operation'Class) is
+      Motor     : constant Motor_Name := Motor_Name'First;
+      Registers : constant TMC2240_Registers :=
+        Generate_Default_Registers
+          (Config              => (IRUN => 0.5, others => <>),
+           Motor_Enabled       => True,
+           Report_Config_Error => Ignore_Config_Error'Access,
+           Motor               => Motor,
+           Distance_Per_Step   => 0.01 * mm);
+      Emitter   : Status_Manager.Status_Emitter;
+      Flags     : TMC_Types.TMC2240.GSTAT;
+   begin
+      T.Register (Parallelize => False);
+      TMC2240_Test_UART.Reset;
+      TMC2240_Test_UART.Latch_Power_On_Flags;
+
+      declare
+         Manager : TMC_Motor_Manager;
+      begin
+         Manager.Kind := TMC2240_UART_Kind;
+         Manager.Motor := Motor;
+         Manager.UART.Set (Create_UART_Manager'Access);
+         Manager.CHOPCONF := Registers.CHOPCONF;
+         Manager.Started := True;
+         Manager.UART.Get.Setup (Registers, Motor, Emitter);
+         Flags := TMC2240_Test_UART.GSTAT_Flags;
+      end;
+
+      T.Assert (TMC2240_Test_UART.Reported_Error_Count = 0, "setup reports no UART failure");
+      T.Assert (Flags.Reset = TMC_Types.False, "setup clears the power-on reset flag");
+      T.Assert (Flags.Register_Reset = TMC_Types.False, "setup clears the power-on register reset flag");
+      T.Assert (Flags.UV_CP = TMC_Types.False, "setup clears the power-on charge pump undervoltage flag");
+      T.Assert (Flags.VM_UVLO = TMC_Types.False, "setup clears the power-on VM undervoltage flag");
+   end Test_Setup_Clears_Power_On_Flags;
+
    procedure Test_Stalled_Manager_Release (T : in out Trendy_Test.Operation'Class) is
       Motor          : constant Motor_Name := Motor_Name'First;
       Registers      : constant TMC2240_Registers :=
@@ -376,6 +534,8 @@ package body Prunt.Default_Modules.TMC2240_Drivers.Test is
             Manager.CHOPCONF := Registers.CHOPCONF;
             Manager.Started := True;
             Manager.UART.Get.Setup (Registers, Motor, Emitter);
+            --  Emitter is in no status collection, so no poll may get a reply. Setup gave GSTAT one by writing it.
+            TMC2240_Test_UART.Forget (GSTAT_Address);
 
             --  The first status poll gets stuck in its UART read.
             TMC2240_Test_UART.Reads.Reset (Worker_Release_Test_Support.Stall);
@@ -412,6 +572,116 @@ package body Prunt.Default_Modules.TMC2240_Drivers.Test is
       T.Assert (not Disabled, "release does not wait on the stuck UART to disable the driver");
       T.Assert (Orphan.Get.Element.all'Terminated, "the abandoned manager stops once its read returns");
    end Test_Stalled_Manager_Release;
+
+   protected Status_Read_Log is
+      procedure Clear;
+      --  Forget the messages kept so far.
+
+      procedure Add (Message : String);
+      --  Keep Message if it is about the status reads of a motor driver.
+
+      function Count return Natural;
+      --  Return the number of messages kept since the last Clear.
+
+      function Last return String;
+      --  Return the last message kept, or "" if none has been.
+   private
+      Kept         : Natural := 0;
+      Last_Message : Ada.Strings.Unbounded.Unbounded_String;
+   end Status_Read_Log;
+
+   protected body Status_Read_Log is
+      procedure Clear is
+      begin
+         Kept := 0;
+         Last_Message := Ada.Strings.Unbounded.Null_Unbounded_String;
+      end Clear;
+
+      procedure Add (Message : String) is
+      begin
+         if Ada.Strings.Fixed.Index (Message, "status of motor driver") /= 0 then
+            Kept := Kept + 1;
+            Last_Message := Ada.Strings.Unbounded.To_Unbounded_String (Message);
+         end if;
+      end Add;
+
+      function Count return Natural
+      is (Kept);
+
+      function Last return String
+      is (Ada.Strings.Unbounded.To_String (Last_Message));
+   end Status_Read_Log;
+
+   procedure Record_Log_Message (Message : Virtual_String);
+   --  Pass a log message to Status_Read_Log.
+
+   procedure Record_Log_Message (Message : Virtual_String) is
+   begin
+      Status_Read_Log.Add (VSS.Strings.Conversions.To_UTF_8_String (Message));
+   end Record_Log_Message;
+
+   procedure Test_Failed_Status_Reads_Are_Logged_Once (T : in out Trendy_Test.Operation'Class) is
+      use type Ada.Real_Time.Time;
+
+      Motor        : constant Motor_Name := Motor_Name'First;
+      Registers    : constant TMC2240_Registers :=
+        Generate_Default_Registers
+          (Config              => (IRUN => 0.5, others => <>),
+           Motor_Enabled       => True,
+           Report_Config_Error => Ignore_Config_Error'Access,
+           Motor               => Motor,
+           Distance_Per_Step   => 0.01 * mm);
+      Emitter      : Status_Manager.Status_Emitter;
+      Log_Handle   : My_Logger.Handle;
+      Logged       : Boolean := False;
+      Polled_Again : Boolean := False;
+      Count        : Natural;
+   begin
+      T.Register (Parallelize => False);
+      TMC2240_Test_UART.Reset;
+      Status_Read_Log.Clear;
+      Log_Handle.Set_Receiver (Record_Log_Message'Unrestricted_Access);
+
+      declare
+         Manager : TMC_Motor_Manager;
+      begin
+         Manager.Kind := TMC2240_UART_Kind;
+         Manager.Motor := Motor;
+         Manager.UART.Set (Create_UART_Manager'Access);
+         Manager.CHOPCONF := Registers.CHOPCONF;
+         Manager.Started := True;
+         Manager.UART.Get.Setup (Registers, Motor, Emitter);
+         --  Emitter is in no status collection, so no poll may get a reply. Setup gave GSTAT one by writing it.
+         TMC2240_Test_UART.Forget (GSTAT_Address);
+
+         --  Nothing else writes the status registers, so the simulated driver answers none of their reads.
+         Manager.UART.Get.Start_Polling;
+         declare
+            Deadline : constant Ada.Real_Time.Time := Ada.Real_Time.Clock + Ada.Real_Time.Seconds (30);
+         begin
+            while Status_Read_Log.Count = 0 and then Ada.Real_Time.Clock < Deadline loop
+               delay 0.001;
+            end loop;
+         end;
+         Logged := Status_Read_Log.Count > 0;
+
+         --  The message comes after the poll's last read, so a read counted from now on is from a later poll, which
+         --  fails as well. Give that poll time to end and its message, if any, to arrive.
+         TMC2240_Test_UART.Reads.Reset (Worker_Release_Test_Support.Succeed);
+         Polled_Again := Worker_Release_Test_Support.Read_Seen (TMC2240_Test_UART.Reads, Timeout => 30.0);
+         delay 1.0;
+      end;
+      Count := Status_Read_Log.Count;
+
+      T.Assert (Logged, "a failed status read is logged");
+      T.Assert (Polled_Again, "the manager keeps polling after a failed status read");
+      T.Assert (Count = 1, "failing status reads are logged once, got" & Count'Image & " messages");
+      T.Assert
+        (Ada.Strings.Fixed.Index (Status_Read_Log.Last, "No response from motor driver") /= 0,
+         "the message keeps the UART error: " & Status_Read_Log.Last);
+      T.Assert
+        (TMC2240_Test_UART.Reported_Error_Count = 0, "a failed status read is not reported as a hardware failure");
+   end Test_Failed_Status_Reads_Are_Logged_Once;
 
    procedure Test_Release_With_Shared_UART_Stalled (T : in out Trendy_Test.Operation'Class) is
       use type Ada.Real_Time.Time;
@@ -458,6 +728,8 @@ package body Prunt.Default_Modules.TMC2240_Drivers.Test is
          begin
             Start_Manager (Stalled);
             Start_Manager (Idle);
+            --  Emitter is in no status collection, so no poll may get a reply. Setup gave GSTAT one by writing it.
+            TMC2240_Test_UART.Forget (GSTAT_Address);
 
             --  Stalled's first status poll gets stuck holding the bus. Idle does not poll, as a manager between polls
             --  does not, so it accepts Stop at once.
@@ -1016,6 +1288,128 @@ package body Prunt.Default_Modules.TMC2240_Drivers.Test is
          "filtered StallGuard2 gives one result per four full steps");
    end Test_StallGuard_Capture_Steps_Per_Read;
 
+   procedure Test_Unimplemented_Commands_Reject_The_Line (T : in out Trendy_Test.Operation'Class) is
+      --  The controller rejects a line whose command raises Gcode_Bad_Inputs_Error, but stops the machine for any
+      --  other exception, and print files for other firmware send these commands.
+      Planner : Worker_Release_Test_Support.Unused_Planner;
+      No_Int  : constant Gcode_Optional_Integer := (Present => False);
+      No_Flag : constant Gcode_Optional_No_Value := (Present => False);
+      No_Real : constant Gcode_Optional_Float := (Present => False);
+      Index   : constant Gcode_Arguments.Argument_Integer := 0;
+      Name    : constant Virtual_String := "X";
+
+      procedure Check (Command : String; Run : not null access procedure);
+      --  Assert that Run raises Gcode_Bad_Inputs_Error.
+
+      procedure Check (Command : String; Run : not null access procedure) is
+         Rejected : Boolean := False;
+         Raised   : Ada.Strings.Unbounded.Unbounded_String := Ada.Strings.Unbounded.To_Unbounded_String ("nothing");
+      begin
+         begin
+            Run.all;
+         exception
+            when Gcode_Bad_Inputs_Error =>
+               Rejected := True;
+            when E : others =>
+               Raised := Ada.Strings.Unbounded.To_Unbounded_String (Ada.Exceptions.Exception_Name (E));
+         end;
+         T.Assert
+           (Rejected, Command & " should reject the line, but raised " & Ada.Strings.Unbounded.To_String (Raised));
+      end Check;
+
+      procedure M569 is
+      begin
+         Set_TMC_Stepping_Mode (Planner, No_Int, No_Flag, No_Flag, No_Flag, No_Flag, No_Int, No_Int);
+      end M569;
+
+      procedure M569_By_Index is
+      begin
+         Set_TMC_Stepping_Mode (Planner, No_Int, Index);
+      end M569_By_Index;
+
+      procedure M569_By_Name is
+      begin
+         Set_TMC_Stepping_Mode (Planner, No_Int, Name);
+      end M569_By_Name;
+
+      procedure M906 is
+      begin
+         Set_TMC_Current (Planner, No_Int, No_Int, No_Int, No_Int, No_Int, No_Int);
+      end M906;
+
+      procedure M912 is
+      begin
+         Clear_TMC_OT_Prewarn (Planner, No_Int, No_Flag, No_Flag, No_Flag, No_Flag);
+      end M912;
+
+      procedure M912_By_Index is
+      begin
+         Clear_TMC_OT_Prewarn (Planner, No_Int, Index);
+      end M912_By_Index;
+
+      procedure M912_By_Name is
+      begin
+         Clear_TMC_OT_Prewarn (Planner, No_Int, Name);
+      end M912_By_Name;
+
+      procedure M913 is
+      begin
+         Set_Hybrid_Threshold
+           (Planner, No_Int, No_Int, No_Int, No_Int, No_Int, No_Int, No_Int, No_Int, No_Int, No_Int, No_Int, No_Int);
+      end M913;
+
+      procedure M919 is
+      begin
+         Set_TMC_Chopper_Timing
+           (Planner,
+            No_Int,
+            No_Real,
+            No_Int,
+            No_Int,
+            No_Int,
+            No_Flag,
+            No_Flag,
+            No_Flag,
+            No_Flag,
+            No_Flag,
+            No_Flag,
+            No_Flag,
+            No_Flag,
+            No_Flag);
+      end M919;
+
+      procedure M919_By_Index is
+      begin
+         Set_TMC_Chopper_Timing (Planner, No_Int, No_Real, No_Int, Index);
+      end M919_By_Index;
+
+      procedure M919_By_Name is
+      begin
+         Set_TMC_Chopper_Timing (Planner, No_Int, No_Real, No_Int, Name);
+      end M919_By_Name;
+
+      procedure M920 is
+      begin
+         Set_TMC_Homing_Current
+           (Planner, No_Int, No_Int, No_Int, No_Int, No_Int, No_Int, No_Int, No_Int, No_Int, No_Int);
+      end M920;
+   begin
+      T.Register;
+
+      Check ("M569", M569'Access);
+      Check ("M569 by index", M569_By_Index'Access);
+      Check ("M569 by name", M569_By_Name'Access);
+      Check ("M906", M906'Access);
+      Check ("M912", M912'Access);
+      Check ("M912 by index", M912_By_Index'Access);
+      Check ("M912 by name", M912_By_Name'Access);
+      Check ("M913", M913'Access);
+      Check ("M919", M919'Access);
+      Check ("M919 by index", M919_By_Index'Access);
+      Check ("M919 by name", M919_By_Name'Access);
+      Check ("M920", M920'Access);
+   end Test_Unimplemented_Commands_Reject_The_Line;
+
    procedure Test_Velocity_Thresholds_Use_256_Microsteps (T : in out Trendy_Test.Operation'Class) is
       --  A 40 mm/revolution motor with 200 full steps per revolution moves 0.2 mm per full step. TSTEP counts 12.5 MHz
       --  clock cycles between 1/256 microsteps whatever MRES is, so 100 mm/s is 12.5E6 * (0.2 / 256) / 100 = 97.66
@@ -1058,15 +1452,19 @@ package body Prunt.Default_Modules.TMC2240_Drivers.Test is
          [Test_Disable_After_Manager_Termination'Unrestricted_Access,
           Test_UART_Failures_Are_Recoverable'Unrestricted_Access,
           Test_Disable_Without_Readback'Unrestricted_Access,
+          Test_Setup_Clears_Power_On_Flags'Unrestricted_Access,
           Test_Stalled_Manager_Release'Unrestricted_Access,
+          Test_Failed_Status_Reads_Are_Logged_Once'Unrestricted_Access,
           Test_Release_With_Shared_UART_Stalled'Unrestricted_Access,
           Test_Malformed_Replies_Are_UART_Errors'Unrestricted_Access,
           Test_Excessive_Hysteresis_Reports_Config_Error'Unrestricted_Access,
+          Test_Derived_Hysteresis_Decodes_IRUN'Unrestricted_Access,
           Test_Constant_Off_Time_Offset_Range'Unrestricted_Access,
           Test_Supply_Voltage_Check'Unrestricted_Access,
           Test_Homing_Keeps_StallGuard_Active'Unrestricted_Access,
           Test_Homing_UART_Failures_Are_Recoverable'Unrestricted_Access,
           Test_Velocity_Thresholds_Use_256_Microsteps'Unrestricted_Access,
+          Test_Unimplemented_Commands_Reject_The_Line'Unrestricted_Access,
           Test_StallGuard_Capture_Query'Unrestricted_Access,
           Test_StallGuard_Capture_Steps_Per_Read'Unrestricted_Access,
           Test_Release_Stops_StallGuard_Capture'Unrestricted_Access,

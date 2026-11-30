@@ -729,6 +729,11 @@ package body Prunt.Default_Modules.TMC2240_Drivers is
       Cleanup_CHOPCONF  : TMC_Types.TMC2240.CHOPCONF;
       --  The driver that Stop_And_Disable asked to disable, and its configured CHOPCONF.
       Disable_Confirmed : Boolean := False;
+      Poll_Failed       : Boolean := False;
+      Poll_Failure      : Ada.Strings.Unbounded.Unbounded_String;
+      --  Whether a status read of the current poll failed, and why the first one did.
+      Polls_Failing     : Boolean := False;
+      --  Whether the log last said that status reads fail.
 
       procedure Check_Connection;
 
@@ -738,6 +743,17 @@ package body Prunt.Default_Modules.TMC2240_Drivers is
             raise Hardware_Communication_Error with "Motor-driver connection is unavailable.";
          end if;
       end Check_Connection;
+
+      procedure Note_Poll_Failure (Occurrence : Ada.Exceptions.Exception_Occurrence);
+      --  Record that a status read of the current poll failed. The status values it reads keep their last readings.
+
+      procedure Note_Poll_Failure (Occurrence : Ada.Exceptions.Exception_Occurrence) is
+      begin
+         if not Poll_Failed then
+            Poll_Failed := True;
+            Poll_Failure := Ada.Strings.Unbounded.To_Unbounded_String (Ada.Exceptions.Exception_Message (Occurrence));
+         end if;
+      end Note_Poll_Failure;
    begin
       begin
          select
@@ -800,6 +816,23 @@ package body Prunt.Default_Modules.TMC2240_Drivers is
                   Write_And_Validate
                     ((Bytes_Mode => False,
                       Content    => (Register => CHOPCONF_Address, CHOPCONF_Data => Regs.CHOPCONF, others => <>)),
+                     Motor);
+                  --  The driver sets Reset, Register_Reset, UV_CP and VM_UVLO in GSTAT as it powers up, and keeps each
+                  --  flag until a 1 is written to it. Clear them all now that the driver is configured, so the polled
+                  --  flags show only what happens after setup. The readback holds the cleared flags rather than this
+                  --  write, so Write_And_Validate does not compare it.
+                  Write_And_Validate
+                    ((Bytes_Mode => False,
+                      Content    =>
+                        (Register   => GSTAT_Address,
+                         GSTAT_Data =>
+                           (Reset          => TMC_Types.True,
+                            Drv_Err        => TMC_Types.True,
+                            UV_CP          => TMC_Types.True,
+                            Register_Reset => TMC_Types.True,
+                            VM_UVLO        => TMC_Types.True,
+                            Reserved       => 0),
+                         others     => <>)),
                      Motor);
                exception
                   when E : TMC_UART_Error =>
@@ -873,6 +906,7 @@ package body Prunt.Default_Modules.TMC2240_Drivers is
             or
                when Polling_Started and not Hardware_Failed =>
                   delay until Next_Poll_Time;
+                  Poll_Failed := False;
 
                   declare
                      GSTAT_Reply : TMC_Types.TMC2240.UART_Data_Message;
@@ -886,8 +920,8 @@ package body Prunt.Default_Modules.TMC2240_Drivers is
                      Status_Ref.Set_Value
                        (My_Status_Keys.VM_Undervoltage (My_Motor), Boolean (GSTAT_Reply.Content.GSTAT_Data.VM_UVLO));
                   exception
-                     when TMC_UART_Error =>
-                        null;
+                     when E : TMC_UART_Error =>
+                        Note_Poll_Failure (E);
                   end;
 
                   declare
@@ -898,8 +932,8 @@ package body Prunt.Default_Modules.TMC2240_Drivers is
                        (My_Status_Keys.Supply_Voltage (My_Motor),
                         Dimensionless (ADC_VSUPPLY_AIN_Reply.Content.ADC_VSUPPLY_AIN_Data.ADC_V_Supply));
                   exception
-                     when TMC_UART_Error =>
-                        null;
+                     when E : TMC_UART_Error =>
+                        Note_Poll_Failure (E);
                   end;
 
                   declare
@@ -910,8 +944,8 @@ package body Prunt.Default_Modules.TMC2240_Drivers is
                        (My_Status_Keys.Temperature (My_Motor),
                         Dimensionless (ADC_TEMP_Reply.Content.ADC_TEMP_Data.ADC_Temp) - 2038.0 * (10.0 / 77.0));
                   exception
-                     when TMC_UART_Error =>
-                        null;
+                     when E : TMC_UART_Error =>
+                        Note_Poll_Failure (E);
                   end;
 
                   declare
@@ -958,9 +992,23 @@ package body Prunt.Default_Modules.TMC2240_Drivers is
                        (My_Status_Keys.Motor_Standstill (My_Motor),
                         Boolean (DRV_STATUS_Reply.Content.DRV_STATUS_Data.STST));
                   exception
-                     when TMC_UART_Error =>
-                        null;
+                     when E : TMC_UART_Error =>
+                        Note_Poll_Failure (E);
                   end;
+
+                  --  The status is only shown, so a failed read does not end the run, but the Status page would show
+                  --  the last readings as current. Log when reads start failing and when they work again.
+                  if Poll_Failed and not Polls_Failing then
+                     My_Logger.Log
+                       (+("Could not read the status of motor driver "
+                          & My_Motor'Image
+                          & ", so the Status page shows its last readings: "
+                          & Ada.Strings.Unbounded.To_String (Poll_Failure)));
+                  elsif Polls_Failing and not Poll_Failed then
+                     My_Logger.Log (+("The status of motor driver " & My_Motor'Image & " can be read again."));
+                  end if;
+                  Polls_Failing := Poll_Failed;
+
                   --  Schedule from completion: a busy shared bus must not cause endless catch-up polling.
                   Next_Poll_Time := Ada.Real_Time.Clock + Ada.Real_Time.Milliseconds (500);
             end select;
@@ -1299,21 +1347,21 @@ package body Prunt.Default_Modules.TMC2240_Drivers is
       T       : Gcode_Optional_Integer) is
    begin
       pragma Unreferenced (Planner, S, X, Y, Z, E, I, T);
-      raise Constraint_Error with "M569 is not implemented yet.";
+      raise Gcode_Bad_Inputs_Error with "M569 is not implemented yet.";
    end Set_TMC_Stepping_Mode;
 
    procedure Set_TMC_Stepping_Mode
      (Planner : Planner_Interface'Class; S : Gcode_Optional_Integer; N : Gcode_Arguments.Argument_Integer) is
    begin
       pragma Unreferenced (Planner, S, N);
-      raise Constraint_Error with "M569 by index is not implemented yet.";
+      raise Gcode_Bad_Inputs_Error with "M569 by index is not implemented yet.";
    end Set_TMC_Stepping_Mode;
 
    procedure Set_TMC_Stepping_Mode (Planner : Planner_Interface'Class; S : Gcode_Optional_Integer; N : Virtual_String)
    is
    begin
       pragma Unreferenced (Planner, S, N);
-      raise Constraint_Error with "M569 by name is not implemented yet.";
+      raise Gcode_Bad_Inputs_Error with "M569 by name is not implemented yet.";
    end Set_TMC_Stepping_Mode;
 
    procedure Set_TMC_Current
@@ -1326,7 +1374,7 @@ package body Prunt.Default_Modules.TMC2240_Drivers is
       Z       : Gcode_Optional_Integer) is
    begin
       pragma Unreferenced (Planner, E, I, T, X, Y, Z);
-      raise Constraint_Error with "M906 is not implemented yet.";
+      raise Gcode_Bad_Inputs_Error with "M906 is not implemented yet.";
    end Set_TMC_Current;
 
    procedure Report_TMC_OT_Prewarn (Planner : Planner_Interface'Class) is
@@ -1343,21 +1391,21 @@ package body Prunt.Default_Modules.TMC2240_Drivers is
       E       : Gcode_Optional_No_Value) is
    begin
       pragma Unreferenced (Planner, I, X, Y, Z, E);
-      raise Constraint_Error with "M912 is not implemented yet.";
+      raise Gcode_Bad_Inputs_Error with "M912 is not implemented yet.";
    end Clear_TMC_OT_Prewarn;
 
    procedure Clear_TMC_OT_Prewarn
      (Planner : Planner_Interface'Class; I : Gcode_Optional_Integer; N : Gcode_Arguments.Argument_Integer) is
    begin
       pragma Unreferenced (Planner, I, N);
-      raise Constraint_Error with "M912 by index is not implemented yet.";
+      raise Gcode_Bad_Inputs_Error with "M912 by index is not implemented yet.";
    end Clear_TMC_OT_Prewarn;
 
    procedure Clear_TMC_OT_Prewarn (Planner : Planner_Interface'Class; I : Gcode_Optional_Integer; N : Virtual_String)
    is
    begin
       pragma Unreferenced (Planner, I, N);
-      raise Constraint_Error with "M912 by name is not implemented yet.";
+      raise Gcode_Bad_Inputs_Error with "M912 by name is not implemented yet.";
    end Clear_TMC_OT_Prewarn;
 
    procedure Set_Hybrid_Threshold
@@ -1376,7 +1424,7 @@ package body Prunt.Default_Modules.TMC2240_Drivers is
       E       : Gcode_Optional_Integer) is
    begin
       pragma Unreferenced (Planner, I, T, X, Y, Z, A, B, C, U, V, W, E);
-      raise Constraint_Error with "M913 is not implemented yet.";
+      raise Gcode_Bad_Inputs_Error with "M913 is not implemented yet.";
    end Set_Hybrid_Threshold;
 
    procedure Set_TMC_Chopper_Timing
@@ -1397,7 +1445,7 @@ package body Prunt.Default_Modules.TMC2240_Drivers is
       W       : Gcode_Optional_No_Value) is
    begin
       pragma Unreferenced (Planner, O, P, S, I, T, X, Y, Z, A, B, C, U, V, W);
-      raise Constraint_Error with "M919 is not implemented yet.";
+      raise Gcode_Bad_Inputs_Error with "M919 is not implemented yet.";
    end Set_TMC_Chopper_Timing;
 
    procedure Set_TMC_Chopper_Timing
@@ -1408,7 +1456,7 @@ package body Prunt.Default_Modules.TMC2240_Drivers is
       N       : Gcode_Arguments.Argument_Integer) is
    begin
       pragma Unreferenced (Planner, O, P, S, N);
-      raise Constraint_Error with "M919 by index is not implemented yet.";
+      raise Gcode_Bad_Inputs_Error with "M919 by index is not implemented yet.";
    end Set_TMC_Chopper_Timing;
 
    procedure Set_TMC_Chopper_Timing
@@ -1419,7 +1467,7 @@ package body Prunt.Default_Modules.TMC2240_Drivers is
       N       : Virtual_String) is
    begin
       pragma Unreferenced (Planner, O, P, S, N);
-      raise Constraint_Error with "M919 by name is not implemented yet.";
+      raise Gcode_Bad_Inputs_Error with "M919 by name is not implemented yet.";
    end Set_TMC_Chopper_Timing;
 
    procedure Set_TMC_Homing_Current
@@ -1436,6 +1484,6 @@ package body Prunt.Default_Modules.TMC2240_Drivers is
       W       : Gcode_Optional_Integer) is
    begin
       pragma Unreferenced (Planner, I, X, Y, Z, A, B, C, U, V, W);
-      raise Constraint_Error with "M920 is not implemented yet.";
+      raise Gcode_Bad_Inputs_Error with "M920 is not implemented yet.";
    end Set_TMC_Homing_Current;
 end Prunt.Default_Modules.TMC2240_Drivers;

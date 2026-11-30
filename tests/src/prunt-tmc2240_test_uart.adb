@@ -30,6 +30,10 @@ package body Prunt.TMC2240_Test_UART is
    Corrupted         : Register_Flags := [others => False];
    Corrupt_CRC_Valid : Register_Flags := [others => False];
 
+   No_Flags : constant TMC_Types.TMC2240.GSTAT :=
+     (Reset | Drv_Err | UV_CP | Register_Reset | VM_UVLO => TMC_Types.False, Reserved => 0);
+   Flags    : TMC_Types.TMC2240.GSTAT := No_Flags;
+
    Capturing     : Boolean := False;
    Capture_Query : UART_Query_Byte_Array := [others => 0];
    Fail_Start    : Boolean := False;
@@ -99,6 +103,7 @@ package body Prunt.TMC2240_Test_UART is
    procedure Reset is
    begin
       Written := [others => False];
+      Flags := No_Flags;
       Dropped := [others => False];
       Corrupted := [others => False];
       Fail_Start := False;
@@ -118,6 +123,25 @@ package body Prunt.TMC2240_Test_UART is
 
    function Last_Reported_Error_Message return String
    is (Ada.Exceptions.Exception_Message (Last_Reported));
+
+   procedure Forget (Register : UART_Register_Address) is
+   begin
+      Written (Register) := False;
+   end Forget;
+
+   procedure Latch_Power_On_Flags is
+   begin
+      Flags :=
+        (Reset          => TMC_Types.True,
+         Drv_Err        => TMC_Types.False,
+         UV_CP          => TMC_Types.True,
+         Register_Reset => TMC_Types.True,
+         VM_UVLO        => TMC_Types.True,
+         Reserved       => 0);
+   end Latch_Power_On_Flags;
+
+   function GSTAT_Flags return TMC_Types.TMC2240.GSTAT
+   is (Flags);
 
    procedure Drop_Next_Readback (Register : UART_Register_Address) is
    begin
@@ -167,6 +191,20 @@ package body Prunt.TMC2240_Test_UART is
       Frame.Bytes := Message;
       Stored (Frame.Content.Register) := Message;
       Written (Frame.Content.Register) := True;
+      if Frame.Content.Register = GSTAT_Address then
+         --  Writing 1 to a flag clears it.
+         declare
+            use type TMC_Types.TMC_Boolean;
+
+            Cleared : constant TMC_Types.TMC2240.GSTAT := Frame.Content.GSTAT_Data;
+         begin
+            Flags.Reset := @ and not Cleared.Reset;
+            Flags.Drv_Err := @ and not Cleared.Drv_Err;
+            Flags.UV_CP := @ and not Cleared.UV_CP;
+            Flags.Register_Reset := @ and not Cleared.Register_Reset;
+            Flags.VM_UVLO := @ and not Cleared.VM_UVLO;
+         end;
+      end if;
       Bus.Release;
    end Write;
 
@@ -205,6 +243,9 @@ package body Prunt.TMC2240_Test_UART is
          end if;
 
          Frame.Bytes := Stored (Register);
+         if Register = GSTAT_Address then
+            Frame.Content.GSTAT_Data := Flags;
+         end if;
          Frame.Content.Node := 255;
          Frame.Content.Is_Write := TMC_Types.False;
          Frame.Content.CRC := Compute_CRC (Frame);

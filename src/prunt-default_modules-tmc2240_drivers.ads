@@ -609,6 +609,8 @@ private
 
    task type UART_Motor_Manager is
       entry Setup (Regs : TMC2240_Registers; Motor : Motor_Name; Status_Emitter : Status_Manager.Status_Emitter);
+      --  Write Regs to Motor's driver, then clear the flags that its GSTAT latched before setup, such as the
+      --  undervoltage flags that every driver sets as it powers up.
       entry Start_Polling;
       entry Enable;
       entry Disable;
@@ -730,8 +732,8 @@ private
       --  Planned: extruder index.
       )
    with Annotate => (Prunt_Config, Gcode_Command, "M569");
-   --  Not yet implemented (raises an error if executed). Configure StealthChop2 and SpreadCycle under Configuration >
-   --  Motors & drivers instead.
+   --  Not yet implemented (rejects the line with an error). Configure StealthChop2 and SpreadCycle under
+   --  Configuration > Motors & drivers instead.
 
    procedure Set_TMC_Stepping_Mode
      (Planner : Planner_Interface'Class;
@@ -741,8 +743,8 @@ private
       --  Numeric motor index selector.
       )
    with Annotate => (Prunt_Config, Gcode_Command, "M569");
-   --  Not yet implemented (raises an error if executed). Configure StealthChop2 and SpreadCycle under Configuration >
-   --  Motors & drivers instead.
+   --  Not yet implemented (rejects the line with an error). Configure StealthChop2 and SpreadCycle under
+   --  Configuration > Motors & drivers instead.
 
    procedure Set_TMC_Stepping_Mode
      (Planner : Planner_Interface'Class;
@@ -752,8 +754,8 @@ private
       --  Quoted motor name selector.
       )
    with Annotate => (Prunt_Config, Gcode_Command, "M569");
-   --  Not yet implemented (raises an error if executed). Configure StealthChop2 and SpreadCycle under Configuration >
-   --  Motors & drivers instead.
+   --  Not yet implemented (rejects the line with an error). Configure StealthChop2 and SpreadCycle under
+   --  Configuration > Motors & drivers instead.
 
    procedure Set_TMC_Current
      (Planner : Planner_Interface'Class;
@@ -771,7 +773,7 @@ private
       --  Planned: Z-axis motor current.
       )
    with Annotate => (Prunt_Config, Gcode_Command, "M906");
-   --  Not yet implemented (raises an error if executed). Set motor currents under Configuration > Motors & drivers
+   --  Not yet implemented (rejects the line with an error). Set motor currents under Configuration > Motors & drivers
    --  instead.
 
    procedure Report_TMC_OT_Prewarn (Planner : Planner_Interface'Class)
@@ -793,7 +795,7 @@ private
       --  Planned: clear E-axis motors.
       )
    with Annotate => (Prunt_Config, Gcode_Command, "M912");
-   --  Not yet implemented (raises an error if executed).
+   --  Not yet implemented (rejects the line with an error).
 
    procedure Clear_TMC_OT_Prewarn
      (Planner : Planner_Interface'Class;
@@ -803,7 +805,7 @@ private
       --  Numeric motor index selector.
       )
    with Annotate => (Prunt_Config, Gcode_Command, "M912");
-   --  Not yet implemented (raises an error if executed).
+   --  Not yet implemented (rejects the line with an error).
 
    procedure Clear_TMC_OT_Prewarn
      (Planner : Planner_Interface'Class;
@@ -813,7 +815,7 @@ private
       --  Quoted motor name selector.
       )
    with Annotate => (Prunt_Config, Gcode_Command, "M912");
-   --  Not yet implemented (raises an error if executed).
+   --  Not yet implemented (rejects the line with an error).
 
    procedure Set_Hybrid_Threshold
      (Planner : Planner_Interface'Class;
@@ -843,7 +845,7 @@ private
       --  Planned: E-axis hybrid threshold speed.
       )
    with Annotate => (Prunt_Config, Gcode_Command, "M913");
-   --  Not yet implemented (raises an error if executed). Set `TPWMTHRS` under Configuration > Motors & drivers
+   --  Not yet implemented (rejects the line with an error). Set `TPWMTHRS` under Configuration > Motors & drivers
    --  instead.
 
    procedure Set_TMC_Chopper_Timing
@@ -878,7 +880,7 @@ private
       --  Planned: W-axis flag (reserved for Marlin compatibility).
       )
    with Annotate => (Prunt_Config, Gcode_Command, "M919");
-   --  Not yet implemented (raises an error if executed). Configure chopper timings under Configuration > Motors &
+   --  Not yet implemented (rejects the line with an error). Configure chopper timings under Configuration > Motors &
    --  drivers instead.
 
    procedure Set_TMC_Chopper_Timing
@@ -893,7 +895,7 @@ private
       --  Numeric motor index selector.
       )
    with Annotate => (Prunt_Config, Gcode_Command, "M919");
-   --  Not yet implemented (raises an error if executed). Configure chopper timings under Configuration > Motors &
+   --  Not yet implemented (rejects the line with an error). Configure chopper timings under Configuration > Motors &
    --  drivers instead.
 
    procedure Set_TMC_Chopper_Timing
@@ -908,7 +910,7 @@ private
       --  Quoted motor name selector.
       )
    with Annotate => (Prunt_Config, Gcode_Command, "M919");
-   --  Not yet implemented (raises an error if executed). Configure chopper timings under Configuration > Motors &
+   --  Not yet implemented (rejects the line with an error). Configure chopper timings under Configuration > Motors &
    --  drivers instead.
 
    procedure Set_TMC_Homing_Current
@@ -935,7 +937,7 @@ private
       --  Planned: W-axis parameter (reserved for Marlin compatibility).
       )
    with Annotate => (Prunt_Config, Gcode_Command, "M920");
-   --  Not yet implemented (raises an error if executed). Set `IRUN During Homing` under Configuration > Motors &
+   --  Not yet implemented (rejects the line with an error). Set `IRUN During Homing` under Configuration > Motors &
    --  drivers instead.
 
    type Homing_Registers is record

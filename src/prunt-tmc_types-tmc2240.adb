@@ -79,7 +79,8 @@ package body Prunt.TMC_Types.TMC2240 is
       Slow_Decay_Drop   : constant Current :=
         Motor_Resistance * Motor_Peak_Current * 2.0 * Slow_Decay_Time / Motor_Inductance;
       Total_Drop        : constant Current := (Blank_Drop + Slow_Decay_Drop) * 2.0;
-      Current_Scaler    : constant Dimensionless := Dimensionless (IRUN) / 32.0;
+      Current_Scaler    : constant Dimensionless := (Dimensionless (IRUN) + 1.0) / 32.0;
+      --  IRUN is the raw register value, where 0 .. 31 select 1/32 .. 32/32 of full-scale current.
       Hysteresis_Sum    : constant Dimensionless :=
         Dimensionless'Max
           (Dimensionless'Ceiling (Total_Drop * 248.0 * Current_Scaler / Motor_Peak_Current - 8.0), -2.0);

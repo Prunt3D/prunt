@@ -824,7 +824,8 @@ package Prunt.TMC_Types.TMC2240 is
       Sum_Too_High_For_Full_Scale : out Boolean;
       Excessive_Heating           : out Boolean;
       Driver_Voltage_Too_Low      : out Boolean);
-   --  Derive SpreadCycle hysteresis settings and report electrical-limit warnings.
+   --  Derive SpreadCycle hysteresis settings and report electrical-limit warnings. IRUN is the IHOLD_IRUN register's
+   --  I_Run field, so 0 .. 31 mean 1/32 .. 32/32 of Motor_Peak_Current.
 
 private
 
