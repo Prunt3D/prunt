@@ -59,6 +59,30 @@ package body Prunt.Gcode_Arguments is
          Is_Negative     : Boolean := False;
          Has_Digit       : Boolean := False;
          Start_Marker    : Character_Marker;
+
+         function To_Dimensionless (Number : String) return Dimensionless;
+         --  Return the value of Number, which holds digits with an optional leading '-' and an optional '.'. Raises
+         --  Parse_Error if the magnitude is too large for Dimensionless, which a number of any length passing the scan
+         --  above may have.
+
+         function To_Dimensionless (Number : String) return Dimensionless is
+            Value : Dimensionless;
+         begin
+            begin
+               Value := Dimensionless'Value (Number);
+            exception
+               when Constraint_Error =>
+                  raise Parse_Error with "Number outside the representable range.";
+            end;
+
+            --  Ada has the conversion raise Constraint_Error for a value beyond the range of the type, but GNAT's
+            --  returns an infinity there instead, in checked builds as well as release ones.
+            if not Value'Valid then
+               raise Parse_Error with "Number outside the representable range.";
+            end if;
+
+            return Value;
+         end To_Dimensionless;
       begin
          Start_Marker := Iter.Marker;
 
@@ -101,8 +125,7 @@ package body Prunt.Gcode_Arguments is
             Num_String : constant String := To_UTF_8_String (Line.Slice (Start_Marker, Iter.Marker));
          begin
             if In_Decimal_Part or else Is_Negative then
-               Args (Index) :=
-                 (Kind => Float_Kind, Float_Value => Dimensionless'Value (Num_String), Consumed => False);
+               Args (Index) := (Kind => Float_Kind, Float_Value => To_Dimensionless (Num_String), Consumed => False);
             else
                begin
                   declare
@@ -117,8 +140,9 @@ package body Prunt.Gcode_Arguments is
                   end;
                exception
                   when Constraint_Error =>
+                     --  Too large for Integer. To_Dimensionless has its own handler, so its Parse_Error leaves here.
                      Args (Index) :=
-                       (Kind => Float_Kind, Float_Value => Dimensionless'Value (Num_String), Consumed => False);
+                       (Kind => Float_Kind, Float_Value => To_Dimensionless (Num_String), Consumed => False);
                end;
             end if;
          end;

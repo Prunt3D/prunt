@@ -984,6 +984,33 @@ package body Prunt.Gcode_Arguments.Test is
          null;
    end Test_Parse_Number_Error_No_Preceding_Letter;
 
+   procedure Test_Parse_Number_Error_Not_Finite (T : in out Trendy_Test.Operation'Class) is
+      Nines : constant String (1 .. 400) := [others => '9'];
+      Zeros : constant String (1 .. 309) := [others => '0'];
+
+      procedure Check (Line : String; Name : String) is
+      begin
+         Args : Arguments := Parse_Arguments (VSS.Strings.Conversions.To_Virtual_String (Line))
+         with Unreferenced;
+
+         T.Fail (Name & " should raise Parse_Error");
+      exception
+         when Parse_Error =>
+            null;
+      end Check;
+   begin
+      T.Register;
+
+      --  A number beyond the largest Dimensionless must be rejected as a malformed line, whether it is first read as
+      --  an integer or has a sign or a decimal point. The conversion returns an infinity for these rather than
+      --  raising, which would otherwise be stored as the argument's value.
+      Check ("G1 X" & Nines, "400 nines");
+      Check ("G4 S1" & Zeros, "10 ** 309");
+      Check ("G1 X-" & Nines, "Negative 400 nines");
+      Check ("G1 X" & Nines & ".5", "400 nines with a decimal part");
+      Check ("G4 S1" & Zeros & ".", "10 ** 309 with a decimal point");
+   end Test_Parse_Number_Error_Not_Finite;
+
    procedure Test_Parse_Number_Float_Ends_With_Decimal (T : in out Trendy_Test.Operation'Class) is
    begin
       T.Register;
@@ -1023,6 +1050,25 @@ package body Prunt.Gcode_Arguments.Test is
       T.Assert (Kind (Args, 'A') = Float_Kind);
       T.Assert (Consume_Float (Args, 'A') = 1000.0);
    end Test_Parse_Number_Large_Integer;
+
+   procedure Test_Parse_Number_Long_Finite (T : in out Trendy_Test.Operation'Class) is
+      Zeros : constant String (1 .. 400) := [others => '0'];
+   begin
+      T.Register;
+
+      --  Numbers with many digits whose values Dimensionless can hold are still accepted.
+      Largest : Arguments := Parse_Arguments (VSS.Strings.Conversions.To_Virtual_String ("A1" & Zeros (1 .. 308)));
+      T.Assert (Kind (Largest, 'A') = Float_Kind);
+      T.Assert (Consume_Float (Largest, 'A') = 1.0E308);
+
+      Small : Arguments := Parse_Arguments (VSS.Strings.Conversions.To_Virtual_String ("A-0." & Zeros & "1"));
+      T.Assert (Kind (Small, 'A') = Float_Kind);
+      T.Assert (abs Consume_Float (Small, 'A') = 0.0);
+
+      Padded : Arguments := Parse_Arguments (VSS.Strings.Conversions.To_Virtual_String ("A" & Zeros & "12"));
+      T.Assert (Kind (Padded, 'A') = Integer_Kind);
+      T.Assert (Consume_Integer (Padded, 'A') = 12);
+   end Test_Parse_Number_Long_Finite;
 
    procedure Test_Parse_Number_Negative_Float (T : in out Trendy_Test.Operation'Class) is
    begin
@@ -1161,10 +1207,12 @@ package body Prunt.Gcode_Arguments.Test is
          Test_Parse_Number_Error_Minus_Not_At_Beginning'Access,
          Test_Parse_Number_Error_Multiple_Decimal_Points'Access,
          Test_Parse_Number_Error_No_Preceding_Letter'Access,
+         Test_Parse_Number_Error_Not_Finite'Access,
          Test_Parse_Number_Float_Ends_With_Decimal'Access,
          Test_Parse_Number_Float_Starts_With_Decimal'Access,
          Test_Parse_Number_Huge_Integer_Overflow'Access,
          Test_Parse_Number_Large_Integer'Access,
+         Test_Parse_Number_Long_Finite'Access,
          Test_Parse_Number_Negative_Float'Access,
          Test_Parse_Number_Negative_Integer'Access,
          Test_Parse_String_Empty'Access,
