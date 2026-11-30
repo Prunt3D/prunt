@@ -2814,6 +2814,146 @@ package body Prunt.Motion_Planner.Test is
                "in-bounds helix finishing on its centre should be checked as a line");
          end loop;
       end;
+
+      --  Cos (Pi / 2), Cos (-Pi / 2) and Sin (Pi) round to about 1.0E-16 rather than zero, so evaluating the complete
+      --  point at a cardinal phase places it just beyond a centre that is on Upper_X or Upper_Y. Only the coordinate
+      --  along the cardinal direction is extreme there.
+      Params.Bounds :=
+        (Kind    => Rectangular_Workspace,
+         Lower_Z => -100.0 * mm,
+         Upper_Z => 100.0 * mm,
+         Lower_E => -100.0 * mm,
+         Upper_E => 100.0 * mm,
+         Lower_X => -200.0 * mm,
+         Upper_X => 0.0 * mm,
+         Lower_Y => -200.0 * mm,
+         Upper_Y => 200.0 * mm);
+      declare
+         Center : constant Position := [others => 0.0 * mm];
+         Top    : constant Position := [Y_Axis => 50.0 * mm, others => 0.0 * mm];
+         Bottom : constant Position := [Y_Axis => -50.0 * mm, others => 0.0 * mm];
+         Left   : constant Position := [X_Axis => -50.0 * mm, others => 0.0 * mm];
+         Right  : constant Position := [X_Axis => 50.0 * mm, others => 0.0 * mm];
+      begin
+         T.Assert
+           (Helix_Is_In_Bounds (Top, Bottom, Center, Clockwise => False, Params => Params),
+            "left half-circle from its top with its centre on Upper_X should be in bounds");
+         T.Assert
+           (Helix_Is_In_Bounds (Bottom, Top, Center, Clockwise => True, Params => Params),
+            "left half-circle from its bottom with its centre on Upper_X should be in bounds");
+         T.Assert
+           (not Helix_Is_In_Bounds (Top, Bottom, Center, Clockwise => True, Params => Params),
+            "right half-circle with its centre on Upper_X should be out of bounds");
+
+         Params.Bounds.Upper_X := 200.0 * mm;
+         Params.Bounds.Upper_Y := 0.0 * mm;
+         T.Assert
+           (Helix_Is_In_Bounds (Left, Right, Center, Clockwise => False, Params => Params),
+            "lower half-circle with its centre on Upper_Y should be in bounds");
+         T.Assert
+           (not Helix_Is_In_Bounds (Left, Right, Center, Clockwise => True, Params => Params),
+            "upper half-circle with its centre on Upper_Y should be out of bounds");
+      end;
+
+      --  On a nonzero bound, the error survives rounding once the radius is large enough relative to the bound.
+      Params.Bounds :=
+        (Kind    => Rectangular_Workspace,
+         Lower_Z => -100.0 * mm,
+         Upper_Z => 100.0 * mm,
+         Lower_E => -100.0 * mm,
+         Upper_E => 100.0 * mm,
+         Lower_X => -100.0 * mm,
+         Upper_X => 235.0 * mm,
+         Lower_Y => -100.0 * mm,
+         Upper_Y => 300.0 * mm);
+      declare
+         Center : constant Position := [X_Axis => 235.0 * mm, others => 0.0 * mm];
+         Start  : constant Position := [X_Axis => 235.0 * mm, Y_Axis => 300.0 * mm, others => 0.0 * mm];
+         Finish : constant Position := [X_Axis => -65.0 * mm, others => 0.0 * mm];
+      begin
+         T.Assert
+           (Helix_Is_In_Bounds (Start, Finish, Center, Clockwise => False, Params => Params),
+            "large arc starting on Upper_X above its centre should be in bounds");
+      end;
+
+      --  Points computed from the centre and the radius round differently from the commanded endpoints, so where an
+      --  arc only touches a bound they can land just beyond it. Here Center + Radius rounds above Upper_X at phase 0.
+      Params.Bounds :=
+        (Kind    => Rectangular_Workspace,
+         Lower_Z => -100.0 * mm,
+         Upper_Z => 100.0 * mm,
+         Lower_E => -100.0 * mm,
+         Upper_E => 100.0 * mm,
+         Lower_X => -1000.0 * mm,
+         Upper_X => 123.374 * mm,
+         Lower_Y => -1000.0 * mm,
+         Upper_Y => 1000.0 * mm);
+      declare
+         Center : constant Position := [X_Axis => -374.529 * mm, others => 0.0 * mm];
+         On_X   : constant Position := [X_Axis => 123.374 * mm, others => 0.0 * mm];
+         Above  : constant Position := [X_Axis => -374.529 * mm, Y_Axis => 497.903 * mm, others => 0.0 * mm];
+      begin
+         T.Assert
+           (Helix_Is_In_Bounds (On_X, Above, Center, Clockwise => False, Params => Params),
+            "arc starting on Upper_X at its largest X should be in bounds");
+         T.Assert
+           (Helix_Is_In_Bounds (Above, On_X, Center, Clockwise => True, Params => Params),
+            "arc finishing on Upper_X at its largest X should be in bounds");
+      end;
+
+      --  The centre that G3 X200 Y-0.107 R99.249 gives from (6.479, 1.917). The two radii agree only to rounding, so
+      --  projecting the finish onto the start radius moves it just beyond Upper_X.
+      Params.Bounds :=
+        (Kind    => Rectangular_Workspace,
+         Lower_Z => -100.0 * mm,
+         Upper_Z => 100.0 * mm,
+         Lower_E => -100.0 * mm,
+         Upper_E => 100.0 * mm,
+         Lower_X => 0.0 * mm,
+         Upper_X => 200.0 * mm,
+         Lower_Y => -100.0 * mm,
+         Upper_Y => 100.0 * mm);
+      T.Assert
+        (Helix_Is_In_Bounds
+           ([X_Axis => 6.479 * mm, Y_Axis => 1.917 * mm, others => 0.0 * mm],
+            [X_Axis => 200.0 * mm, Y_Axis => -0.107 * mm, others => 0.0 * mm],
+            [X_Axis => 103.4702329549391 * mm, Y_Axis => 22.96610285215825 * mm, others => 0.0 * mm],
+            Clockwise => False,
+            Params    => Params),
+         "radius-form arc finishing on Upper_X should be in bounds");
+
+      --  A real excursion is still rejected, however small it is next to the radius.
+      Params.Bounds.Upper_X := 50.0 * mm - 1.0E-9 * mm;
+      T.Assert
+        (not Helix_Is_In_Bounds
+               ([Y_Axis => 50.0 * mm, others => 0.0 * mm],
+                [Y_Axis => -50.0 * mm, others => 0.0 * mm],
+                [others => 0.0 * mm],
+                Clockwise => True,
+                Params    => Params),
+         "arc reaching 1.0E-9 mm beyond Upper_X should be out of bounds");
+
+      --  This arc touches the workspace circle at (-30, 40), where the point computed from its phase rounds outside.
+      Params.Bounds :=
+        (Kind    => Circular_Workspace,
+         Lower_Z => -100.0 * mm,
+         Upper_Z => 100.0 * mm,
+         Lower_E => -100.0 * mm,
+         Upper_E => 100.0 * mm,
+         Radius  => 50.0 * mm);
+      declare
+         Center : constant Position := [X_Axis => -9.0 * mm, Y_Axis => 12.0 * mm, others => 0.0 * mm];
+         Start  : constant Position := [X_Axis => 26.0 * mm, Y_Axis => 12.0 * mm, others => 0.0 * mm];
+         Finish : constant Position := [X_Axis => -9.0 * mm, Y_Axis => -23.0 * mm, others => 0.0 * mm];
+      begin
+         T.Assert
+           (Helix_Is_In_Bounds (Start, Finish, Center, Clockwise => False, Params => Params),
+            "arc touching the workspace circle from inside should be in bounds");
+         Params.Bounds.Radius := 50.0 * mm - 1.0E-9 * mm;
+         T.Assert
+           (not Helix_Is_In_Bounds (Start, Finish, Center, Clockwise => False, Params => Params),
+            "arc reaching 1.0E-9 mm beyond the workspace circle should be out of bounds");
+      end;
    end Test_Workspace_Bounds;
 
    procedure Test_Helix_Radius_Range (T : in out Trendy_Test.Operation'Class) is

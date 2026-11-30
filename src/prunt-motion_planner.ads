@@ -288,7 +288,10 @@ package Prunt.Motion_Planner is
    function Helix_Is_In_Bounds
      (Start_Pos, Finish_Pos, Center : Position; Clockwise : Boolean; Params : Kinematic_Parameters) return Boolean;
    --  Return whether the complete executed helix is inside the configured position limits. If the supplied geometry
-   --  would be converted to a line by the planner, check that line instead.
+   --  would be converted to a line by the planner, check that line instead. The endpoints must be inside exactly. The
+   --  other points that bound the helix are computed from Center and the radius, and may exceed the limits by their
+   --  rounding error: at most 32 * Dimensionless'Model_Epsilon times the larger magnitude of Center's X and Y plus the
+   --  radius.
 
    type Unit_Speed_Axial_Velocity_Bounds is array (Axis_Name) of Dimensionless;
    type Unit_Speed_Axial_Acceleration_Bounds is array (Axis_Name) of Curvature;

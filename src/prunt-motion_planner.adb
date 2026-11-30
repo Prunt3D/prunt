@@ -117,15 +117,19 @@ package body Prunt.Motion_Planner is
       end return;
    end Lower_Limits;
 
-   function XY_Position_Is_In_Bounds (Pos : Position; Params : Kinematic_Parameters) return Boolean is
+   function XY_Position_Is_Within (Pos : Position; Params : Kinematic_Parameters; Margin : Length) return Boolean;
+   --  Return whether the X/Y components of Pos are within the workspace widened by Margin on every side. A zero
+   --  Margin leaves every bound unchanged.
+
+   function XY_Position_Is_Within (Pos : Position; Params : Kinematic_Parameters; Margin : Length) return Boolean is
    begin
       case Params.Bounds.Kind is
          when Rectangular_Workspace =>
             return
-              Pos (X_Axis) >= Params.Bounds.Lower_X
-              and then Pos (X_Axis) <= Params.Bounds.Upper_X
-              and then Pos (Y_Axis) >= Params.Bounds.Lower_Y
-              and then Pos (Y_Axis) <= Params.Bounds.Upper_Y;
+              Pos (X_Axis) >= Params.Bounds.Lower_X - Margin
+              and then Pos (X_Axis) <= Params.Bounds.Upper_X + Margin
+              and then Pos (Y_Axis) >= Params.Bounds.Lower_Y - Margin
+              and then Pos (Y_Axis) <= Params.Bounds.Upper_Y + Margin;
 
          when Circular_Workspace    =>
             if Params.Bounds.Radius < 0.0 * mm then
@@ -133,8 +137,14 @@ package body Prunt.Motion_Planner is
             end if;
 
             return
-              Dimensionless_Math.Sqrt ((Pos (X_Axis) / mm)**2 + (Pos (Y_Axis) / mm)**2) <= Params.Bounds.Radius / mm;
+              Dimensionless_Math.Sqrt ((Pos (X_Axis) / mm)**2 + (Pos (Y_Axis) / mm)**2)
+              <= (Params.Bounds.Radius + Margin) / mm;
       end case;
+   end XY_Position_Is_Within;
+
+   function XY_Position_Is_In_Bounds (Pos : Position; Params : Kinematic_Parameters) return Boolean is
+   begin
+      return XY_Position_Is_Within (Pos, Params, 0.0 * mm);
    end XY_Position_Is_In_Bounds;
 
    function Position_Is_In_Bounds (Pos : Position; Params : Kinematic_Parameters) return Boolean is
@@ -235,6 +245,13 @@ package body Prunt.Motion_Planner is
    is
       Two_Pi : constant Dimensionless := 2.0 * Ada.Numerics.Pi;
 
+      Rounding_Margin_Ratio : constant Dimensionless := 32.0 * Dimensionless'Model_Epsilon;
+      --  Apart from the endpoints, the points checked below are computed from the centre and the radius, which round
+      --  differently from the commanded endpoints, so a point where the arc only touches a bound can land just beyond
+      --  it. For an arc that touches a bound, the overshoot is up to about 6 * Model_Epsilon times the larger centre
+      --  coordinate magnitude plus the radius. Those points may exceed the workspace by this ratio of that sum, about
+      --  1.0E-11 mm on a 1 m workspace.
+
       function Phase_Is_On_Arc (Phase, Theta_Start, Theta_Delta : Dimensionless) return Boolean;
 
       function Phase_Is_On_Arc (Phase, Theta_Start, Theta_Delta : Dimensionless) return Boolean is
@@ -260,20 +277,34 @@ package body Prunt.Motion_Planner is
          --  below for a move that the planner executes as an arc far outside the endpoints' bounding box.
          Arc : constant Helix_Arc := Executed_Helix_Arc (Start_Pos, Finish_Pos, Center, Clockwise);
 
+         --  Scaling each term before the sum keeps it from overflowing for any finite centre and radius.
+         Margin : constant Length :=
+           (if Arc.Is_Arc
+            then
+              Rounding_Margin_Ratio * Length'Max (abs Center (X_Axis), abs Center (Y_Axis))
+              + Rounding_Margin_Ratio * Arc.Radius
+            else 0.0 * mm);
+
          function Point_Is_In_Bounds (Phase : Dimensionless) return Boolean;
+
+         function On_Arc (Phase : Dimensionless) return Boolean;
 
          function Candidate_Passes (Phase : Dimensionless) return Boolean;
 
          function Point_Is_In_Bounds (Phase : Dimensionless) return Boolean is
             Pos : Position := Start_Pos;
          begin
+            --  Z and E are the start's, which are already checked.
             Pos (X_Axis) := Center (X_Axis) + Dimensionless_Math.Cos (Phase) * Arc.Radius;
             Pos (Y_Axis) := Center (Y_Axis) + Dimensionless_Math.Sin (Phase) * Arc.Radius;
-            return Position_Is_In_Bounds (Pos, Params);
+            return XY_Position_Is_Within (Pos, Params, Margin);
          end Point_Is_In_Bounds;
 
+         function On_Arc (Phase : Dimensionless) return Boolean
+         is (Phase_Is_On_Arc (Phase, Arc.Theta_Start, Arc.Theta_Delta));
+
          function Candidate_Passes (Phase : Dimensionless) return Boolean
-         is (not Phase_Is_On_Arc (Phase, Arc.Theta_Start, Arc.Theta_Delta) or else Point_Is_In_Bounds (Phase));
+         is (not On_Arc (Phase) or else Point_Is_In_Bounds (Phase));
       begin
          --  Primitives without an arc are executed as lines. Both supported XY workspaces are convex, and Z/E are
          --  affine, so the endpoint checks enclose the complete fallback path.
@@ -283,10 +314,22 @@ package body Prunt.Motion_Planner is
 
          case Params.Bounds.Kind is
             when Rectangular_Workspace =>
-               if not Candidate_Passes (0.0)
-                 or else not Candidate_Passes (0.5 * Ada.Numerics.Pi)
-                 or else not Candidate_Passes (Ada.Numerics.Pi)
-                 or else not Candidate_Passes (-0.5 * Ada.Numerics.Pi)
+               --  At a cardinal phase, only the coordinate along that direction is extreme. The other coordinate is
+               --  the centre's, which lies between the arc's extremes in that axis, so the endpoints and the other
+               --  cardinal phases already bound it, as the endpoints bound Z and E. Checking only the extreme
+               --  coordinate also keeps out Cos (Pi / 2), Cos (-Pi / 2) and Sin (Pi), which round to about 1.0E-16
+               --  rather than zero. The comparisons are negated so that a NaN fails them, as it fails
+               --  Position_Is_In_Bounds.
+               if (On_Arc (0.0) and then not (Center (X_Axis) + Arc.Radius <= Params.Bounds.Upper_X + Margin))
+                 or else
+                   (On_Arc (0.5 * Ada.Numerics.Pi)
+                    and then not (Center (Y_Axis) + Arc.Radius <= Params.Bounds.Upper_Y + Margin))
+                 or else
+                   (On_Arc (Ada.Numerics.Pi)
+                    and then not (Center (X_Axis) - Arc.Radius >= Params.Bounds.Lower_X - Margin))
+                 or else
+                   (On_Arc (-0.5 * Ada.Numerics.Pi)
+                    and then not (Center (Y_Axis) - Arc.Radius >= Params.Bounds.Lower_Y - Margin))
                then
                   return False;
                end if;
@@ -303,14 +346,15 @@ package body Prunt.Motion_Planner is
 
          --  Within Helix_Radius_Tolerance, the executed primitive uses the start radius rather than the requested
          --  finish radius. Check that projected endpoint explicitly. Executed_Helix_Arc returns an arc only when this
-         --  radius is positive.
+         --  radius is positive. When the radii agree, the projection only rounds, so an arc that ends on a bound is
+         --  checked within the margin. Z and E are the finish's, which are already checked.
          declare
             Finish_Radius : constant Length := Helix_Radius (Finish_Pos, Center);
             Pos           : Position := Finish_Pos;
          begin
             Pos (X_Axis) := Center (X_Axis) + Arc.Radius / Finish_Radius * (Finish_Pos (X_Axis) - Center (X_Axis));
             Pos (Y_Axis) := Center (Y_Axis) + Arc.Radius / Finish_Radius * (Finish_Pos (Y_Axis) - Center (Y_Axis));
-            return Position_Is_In_Bounds (Pos, Params);
+            return XY_Position_Is_Within (Pos, Params, Margin);
          end;
       end;
    exception
