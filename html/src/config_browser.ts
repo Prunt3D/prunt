@@ -34,8 +34,9 @@ export function configCategoriesFromSchema(schema: ConfigSchema): ConfigCategory
         left.order - right.order || left.id.localeCompare(right.id));
 }
 
+// The labels and paths are English, so lowercase without the browser's locale (in tr and az it maps I to dotless ı).
 function normalizeSearch(text: string): string {
-    return text.normalize('NFKD').replace(/\p{Diacritic}/gu, '').replace(/_/g, ' ').toLocaleLowerCase();
+    return text.normalize('NFKD').replace(/\p{Diacritic}/gu, '').replace(/_/g, ' ').toLowerCase();
 }
 
 export function matchesConfigSearch(text: string, query: string): boolean {
