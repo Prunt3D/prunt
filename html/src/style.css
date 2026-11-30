@@ -464,7 +464,11 @@ input:focus-visible + .slider { outline: 2px solid var(--focus); outline-offset:
 
 /* ---------- G-code entry ---------- */
 
-.gcode-entry-layout { display: flex; justify-content: center; min-height: max(420px, calc(100vh - 240px)); }
+/* The view takes the content area's height, so a long history scrolls inside itself and the input stays in sight. The
+   floor covers the header, the history's minimum height, a few lines of status and the input: on shorter screens the
+   page scrolls instead of the panel spilling out of the view. */
+#gcode-entry-view.active { display: flex; flex-direction: column; height: 100%; min-height: 460px; }
+.gcode-entry-layout { display: flex; justify-content: center; flex: 1; min-height: 0; }
 .gcode-entry-panel { display: flex; flex-direction: column; width: min(100%, 920px); min-width: 0; gap: var(--space-3); flex: 1; }
 .gcode-entry-history { flex: 1; min-height: 240px; overflow-y: auto; border: var(--stroke-frame) solid var(--ink); background-color: var(--sheet); }
 .gcode-entry-history-empty { padding: var(--space-4); color: var(--ink-muted); }
@@ -856,8 +860,11 @@ input:focus-visible + .slider { outline: 2px solid var(--focus); outline-offset:
   .server-exception-banner { grid-template-columns: minmax(0, 1fr); }
   .server-exception-banner strong { border-right: 0; border-bottom: var(--stroke-frame) solid currentColor; padding: var(--space-2) var(--space-4); }
   .log-output { height: max(160px, calc(100dvh - 260px)); }
-  .gcode-entry-layout { min-height: 0; }
+  #gcode-entry-view.active { min-height: 420px; }
   .gcode-entry-input-group { flex-direction: column; }
+  /* The popup sits above the input here, so it takes its space from the history and scrolls once the history is at
+     its minimum, instead of pushing the input out of the panel. */
+  .gcode-entry-input-shell { display: flex; flex-direction: column; min-height: 0; }
   .gcode-entry-popup { position: static; margin-bottom: var(--space-3); max-height: none; }
 }
 

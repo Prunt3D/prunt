@@ -59,8 +59,20 @@ type HistoryEntry = {
     updatesMissed: boolean;
 };
 
+// The parts of a command's card that change after it is made. A card's elements are made once and then updated in
+// place, so a selection the user is making in a command's text survives updates to that command and to others.
+type CommandCardView = {
+    card: HTMLElement;
+    state: HTMLElement;
+    output: HTMLElement | null;
+    shownOutputs: number;
+    note: HTMLElement | null;
+    failure: HTMLElement | null;
+};
+
 const MAX_COMMAND_CANDIDATES = 8;
 const MAX_UNMATCHED_COMMAND_IDS = 512;
+const HISTORY_FOLLOW_THRESHOLD_PX = 48;
 
 // A command identifier at the start of the input and the text after it. A letter with a number, such as the G1 in
 // G1X10, is an identifier even when arguments follow it without a space, and a letter on its own is the start of one.
@@ -73,7 +85,12 @@ let schemaLoadFailed = false;
 let popupShouldBeVisible = false;
 let commandHistory: HistoryEntry[] = [];
 let nextLocalCommandId = 1;
+// Whether the reader left the history at its end, so new output keeps it there. It is tracked from scroll events rather
+// than read from the history when output arrives, as a hidden history has no size and a resize moves the end without
+// a scroll event.
+let followHistory = true;
 const commandsById = new Map<string, HistoryEntry>();
+const commandCardViews = new WeakMap<HistoryEntry, CommandCardView>();
 // Updates for an ID that no reply has carried yet, each with the connection it arrived on.
 type BufferedCommandUpdate = GcodeCommandUpdate & { connection: number | null };
 const unmatchedCommandUpdates = new Map<string, BufferedCommandUpdate[]>();
@@ -84,8 +101,9 @@ export function initGcodeEntryView() {
     const popup = document.getElementById('gcode-entry-popup');
     const history = document.getElementById('gcode-entry-history');
     const status = document.getElementById('gcode-entry-status');
+    const view = document.getElementById('gcode-entry-view');
 
-    if (!input || !sendButton || !popup || !history || !status) return;
+    if (!input || !sendButton || !popup || !history || !status || !view) return;
 
     const render = () => {
         renderPopup(input, popup);
@@ -93,9 +111,34 @@ export function initGcodeEntryView() {
         renderStatus(status);
     };
 
+    const updateFollowHistory = () => {
+        if (history.clientHeight > 0) {
+            followHistory = isHistoryAtEnd(history);
+        }
+    };
+    history.addEventListener('scroll', updateFollowHistory);
+
+    // The browser fires no scroll event when the end of the history moves without scrollTop moving: when the window
+    // or the popup above the input on narrow screens resizes the history, or when output arrives while the view is
+    // hidden. The history is brought back to its end on every resize, and whenever the view is shown, as leaving and
+    // coming back before the browser reports the hidden size leaves the resize observer nothing new to report.
+    const recheckHistory = () => {
+        if (followHistory) {
+            history.scrollTop = history.scrollHeight;
+        }
+        updateFollowHistory();
+    };
+    new ResizeObserver(recheckHistory).observe(history);
+    new MutationObserver(() => {
+        if (view.classList.contains('active')) recheckHistory();
+    }).observe(view, { attributes: true, attributeFilter: ['class'] });
+
     sendButton.addEventListener('click', async () => {
         const command = input.value.trim();
         if (!command) return;
+
+        // A command just sent is shown even when the history was scrolled back, along with the output that follows.
+        followHistory = true;
 
         const entry: HistoryEntry = {
             localId: nextLocalCommandId++,
@@ -155,18 +198,19 @@ export function initGcodeEntryView() {
         }
     });
 
+    // These only change the popup, so they render nothing else.
     input.addEventListener('input', () => {
         popupShouldBeVisible = true;
-        render();
+        renderPopup(input, popup);
     });
     input.addEventListener('focus', () => {
         popupShouldBeVisible = true;
-        render();
+        renderPopup(input, popup);
     });
     input.addEventListener('blur', () => {
         window.setTimeout(() => {
             popupShouldBeVisible = false;
-            render();
+            renderPopup(input, popup);
         }, 150);
     });
 
@@ -438,70 +482,112 @@ function renderStatus(status: HTMLElement) {
     status.textContent = t('ui.gcodeEntry.subtitle', 'Type a G-code command to see matching commands and available arguments.');
 }
 
-function renderHistory(history: HTMLElement) {
-    const shouldFollow = history.scrollHeight - history.scrollTop - history.clientHeight < 48;
-    history.replaceChildren();
+function isHistoryAtEnd(history: HTMLElement): boolean {
+    return history.scrollHeight - history.scrollTop - history.clientHeight < HISTORY_FOLLOW_THRESHOLD_PX;
+}
 
+function renderHistory(history: HTMLElement) {
     if (commandHistory.length === 0) {
         const empty = document.createElement('div');
         empty.className = 'gcode-entry-history-empty';
         empty.textContent = t('ui.gcodeEntry.historyEmpty', 'Sent commands will appear here.');
-        history.appendChild(empty);
+        history.replaceChildren(empty);
         return;
     }
 
+    // Cards already in place are left there, as moving one would also lose a selection in it.
+    let next = history.firstElementChild;
     for (const entry of commandHistory) {
-        const card = document.createElement('article');
-        card.className = `gcode-entry-command-card state-${entry.state.toLowerCase()}`;
-        card.dataset.localCommandId = entry.localId.toString();
-
-        const header = document.createElement('div');
-        header.className = 'gcode-entry-command-header';
-
-        const command = document.createElement('code');
-        command.className = 'gcode-entry-command-text';
-        command.textContent = `> ${entry.command}`;
-        header.appendChild(command);
-
-        const state = document.createElement('span');
-        state.className = 'gcode-entry-command-state';
-        state.textContent = commandStateLabel(entry.state);
-        header.appendChild(state);
-        card.appendChild(header);
-
-        if (entry.outputs.length > 0) {
-            const output = document.createElement('div');
-            output.className = 'gcode-entry-command-output';
-            for (const message of entry.outputs) {
-                const line = document.createElement('pre');
-                line.textContent = message;
-                output.appendChild(line);
-            }
-            card.appendChild(output);
+        let view = commandCardViews.get(entry);
+        if (!view) {
+            view = createCommandCard(entry);
+            commandCardViews.set(entry, view);
         }
+        updateCommandCard(view, entry);
 
-        if (entry.updatesMissed) {
-            const note = document.createElement('p');
-            note.className = 'gcode-entry-command-note';
-            note.textContent = entry.state === 'Lost'
-                ? t('ui.gcodeEntry.lostNote', 'The connection dropped before this command finished, so its result is unknown.')
-                : t('ui.gcodeEntry.updatesMissedNote', 'The connection dropped before this command finished, so some of its output may be missing.');
-            card.appendChild(note);
+        if (view.card === next) {
+            next = next.nextElementSibling;
+        } else {
+            history.insertBefore(view.card, next);
         }
-
-        if (entry.failureMessage) {
-            const failure = document.createElement('pre');
-            failure.className = 'gcode-entry-command-failure';
-            failure.textContent = entry.failureMessage;
-            card.appendChild(failure);
-        }
-
-        history.appendChild(card);
+    }
+    // Only the empty-history message can be left over, as commands are never removed from the history.
+    while (next) {
+        const stale = next;
+        next = next.nextElementSibling;
+        stale.remove();
     }
 
-    if (shouldFollow) {
+    if (followHistory) {
         history.scrollTop = history.scrollHeight;
     }
+}
+
+function createCommandCard(entry: HistoryEntry): CommandCardView {
+    const card = document.createElement('article');
+    card.dataset.localCommandId = entry.localId.toString();
+
+    const header = document.createElement('div');
+    header.className = 'gcode-entry-command-header';
+
+    const command = document.createElement('code');
+    command.className = 'gcode-entry-command-text';
+    command.textContent = `> ${entry.command}`;
+    header.appendChild(command);
+
+    const state = document.createElement('span');
+    state.className = 'gcode-entry-command-state';
+    header.appendChild(state);
+    card.appendChild(header);
+
+    return { card, state, output: null, shownOutputs: 0, note: null, failure: null };
+}
+
+// An entry only ever gains output lines, a note and a failure message, so the card only ever gains their elements.
+// They go in the order output, note, failure, whichever arrives first.
+function updateCommandCard(view: CommandCardView, entry: HistoryEntry) {
+    const className = `gcode-entry-command-card state-${entry.state.toLowerCase()}`;
+    if (view.card.className !== className) view.card.className = className;
+    setTextIfChanged(view.state, commandStateLabel(entry.state));
+
+    if (entry.outputs.length > view.shownOutputs) {
+        if (!view.output) {
+            view.output = document.createElement('div');
+            view.output.className = 'gcode-entry-command-output';
+            view.card.insertBefore(view.output, view.note ?? view.failure);
+        }
+        for (const message of entry.outputs.slice(view.shownOutputs)) {
+            const line = document.createElement('pre');
+            line.textContent = message;
+            view.output.appendChild(line);
+        }
+        view.shownOutputs = entry.outputs.length;
+    }
+
+    if (entry.updatesMissed) {
+        if (!view.note) {
+            view.note = document.createElement('p');
+            view.note.className = 'gcode-entry-command-note';
+            view.card.insertBefore(view.note, view.failure);
+        }
+        setTextIfChanged(view.note, entry.state === 'Lost'
+            ? t('ui.gcodeEntry.lostNote', 'The connection dropped before this command finished, so its result is unknown.')
+            : t('ui.gcodeEntry.updatesMissedNote', 'The connection dropped before this command finished, so some of its output may be missing.'));
+    }
+
+    if (entry.failureMessage) {
+        if (!view.failure) {
+            view.failure = document.createElement('pre');
+            view.failure.className = 'gcode-entry-command-failure';
+            view.card.appendChild(view.failure);
+        }
+        setTextIfChanged(view.failure, entry.failureMessage);
+    }
+}
+
+// Setting textContent replaces the text node even when the text is the same, which would lose a selection in it.
+function setTextIfChanged(element: HTMLElement, text: string) {
+    if (element.textContent !== text) element.textContent = text;
 }
 
 function commandStateLabel(state: CommandCardState): string {
