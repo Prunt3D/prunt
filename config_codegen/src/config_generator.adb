@@ -1764,6 +1764,22 @@ package body Config_Generator is
          function With_Containing_Default (Field : Component_Data; Name : Virtual_String) return Component_Data is
             Default_Text : constant String := Conversions.To_UTF_8_String (Outer.Default);
             Is_Name      : Boolean := Default_Text'Length > 0;
+
+            function Is_Box_Aggregate return Boolean;
+
+            function Is_Box_Aggregate return Boolean is
+               Compact : String (1 .. Default_Text'Length);
+               Last    : Natural := 0;
+            begin
+               for C of Default_Text loop
+                  if C not in ' ' | ASCII.HT | ASCII.LF | ASCII.CR then
+                     Last := @ + 1;
+                     Compact (Last) := C;
+                  end if;
+               end loop;
+
+               return Compact (1 .. Last) = "(others=><>)";
+            end Is_Box_Aggregate;
          begin
             for C of Default_Text loop
                if not (C in 'A' .. 'Z' | 'a' .. 'z' | '0' .. '9' | '_' | '.') then
@@ -1772,14 +1788,27 @@ package body Config_Generator is
                end if;
             end loop;
 
-            if not Is_Name then
-               return Field;
-            else
+            if Is_Name then
                return (Field with delta Default => Outer.Default & "." & Name);
+            elsif Default_Text'Length > 0
+              and then Default_Text (Default_Text'First) = '('
+              and then not Is_Box_Aggregate
+            then
+               raise Constraint_Error
+                 with
+                   "Use a named constant as the default of a component of type "
+                   & Conversions.To_UTF_8_String (Outer.Type_Name)
+                   & ", as the schema can not show the aggregate "
+                   & Default_Text;
+               --  The advice comes first, as GNAT cuts the message of an unhandled exception at 200 characters.
+            else
+               return Field;
             end if;
          end With_Containing_Default;
          --  A containing record component can override the defaults declared by its type through a named constant.
-         --  Reflect that constant in the generated child schema instead of reverting to the type-level defaults.
+         --  Reflect that constant in the generated child schema instead of reverting to the type-level defaults. Any
+         --  other record aggregate as the default, other than `(others => <>)`, is rejected: the schema would show the
+         --  type-level defaults instead of it.
 
          procedure Emit_Component_Map
            (Components  : Component_Data_Maps.Map;

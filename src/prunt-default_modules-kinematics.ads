@@ -125,6 +125,13 @@ private
    end record
    with Annotate => (Prunt_Config, User_Config);
 
+   Default_Delta_Tower_A : constant User_Config_Kinematics_Delta_Tower := (Arm_Length => <>, Angle => 210.0 * deg);
+   Default_Delta_Tower_B : constant User_Config_Kinematics_Delta_Tower := (Arm_Length => <>, Angle => 330.0 * deg);
+   Default_Delta_Tower_C : constant User_Config_Kinematics_Delta_Tower := (Arm_Length => <>, Angle => 90.0 * deg);
+   --  The default towers of a delta: front left, front right and rear, with the default arm length. These are named
+   --  constants because the config generator carries a record component's own default into the schema only when it
+   --  is a name. With an aggregate, the schema would show the type's defaults, which put every tower at `0°`.
+
    type User_Config_Kinematics_Delta is record
       --  Geometry and motor assignments for a three-tower linear delta printer.
 
@@ -139,13 +146,13 @@ private
       --  Horizontal distance from the centre of the build plate to the tower carriage hinge pivot, minus the
       --  effector's hinge offset (the radius of the circle on which the rods' top pivots lie relative to the nozzle).
 
-      Tower_A : User_Config_Kinematics_Delta_Tower := (Arm_Length => 1.0 * mm, Angle => 210.0 * deg);
+      Tower_A : User_Config_Kinematics_Delta_Tower := Default_Delta_Tower_A;
       --  Rod length and angle for Tower A (default: front-left at `210°`).
 
-      Tower_B : User_Config_Kinematics_Delta_Tower := (Arm_Length => 1.0 * mm, Angle => 330.0 * deg);
+      Tower_B : User_Config_Kinematics_Delta_Tower := Default_Delta_Tower_B;
       --  Rod length and angle for Tower B (default: front-right at `330°`).
 
-      Tower_C : User_Config_Kinematics_Delta_Tower := (Arm_Length => 1.0 * mm, Angle => 90.0 * deg);
+      Tower_C : User_Config_Kinematics_Delta_Tower := Default_Delta_Tower_C;
       --  Rod length and angle for Tower C (default: rear at `90°`).
    end record
    with Annotate => (Prunt_Config, User_Config);
@@ -623,6 +630,12 @@ private
       Maximum_Radius : out Length);
    --  Return the maximum horizontal component distances and radial distance from a delta tower to any point in the
    --  configured workspace.
+
+   function Delta_Towers_Coincide (First, Second : Delta_Tower_Parameters; Delta_Radius : Length) return Boolean;
+   --  Return whether two towers of a delta with this radius stand in the same place, as they do when their angles
+   --  are equal or a whole turn apart. The towers then no longer span the XY plane, and an XY move gives their
+   --  carriages the same motion. The towers count as coinciding when they are closer than a millionth of the radius,
+   --  so that the rounding of the positions of two equal angles is allowed for.
 
    function Build_Cornering_Parameters (Cornering : User_Config_Cornering) return Motion_Planner.Cornering_Parameters;
 

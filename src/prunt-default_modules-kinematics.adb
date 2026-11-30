@@ -34,6 +34,18 @@ package body Prunt.Default_Modules.Kinematics is
    function Kinematics_Kind_Config_Path return Config.Config_Path
    is (My_Config_Paths.Root.Kinematics.Kinematics_Kind.Kind);
 
+   function Tower_Angle_Config_Path (Tower : Delta_Tower_Name) return Config.Config_Path
+   is (case Tower is
+         when Transforms.Tower_A => My_Config_Paths.Root.Kinematics.Kinematics_Kind.Linear_Delta.Tower_A.Angle,
+         when Transforms.Tower_B => My_Config_Paths.Root.Kinematics.Kinematics_Kind.Linear_Delta.Tower_B.Angle,
+         when Transforms.Tower_C => My_Config_Paths.Root.Kinematics.Kinematics_Kind.Linear_Delta.Tower_C.Angle);
+
+   function Tower_Letter (Tower : Delta_Tower_Name) return String
+   is (case Tower is
+         when Transforms.Tower_A => "A",
+         when Transforms.Tower_B => "B",
+         when Transforms.Tower_C => "C");
+
    type Limit_Kind is (Velocity_Limit, Acceleration_Limit, Jerk_Limit, Snap_Limit, Crackle_Limit);
    --  The axial limits which M203 and M205 change at runtime.
 
@@ -624,6 +636,9 @@ package body Prunt.Default_Modules.Kinematics is
       end case;
    end Workspace_Tower_Extents;
 
+   function Delta_Towers_Coincide (First, Second : Delta_Tower_Parameters; Delta_Radius : Length) return Boolean
+   is (Hypot (First.X - Second.X, First.Y - Second.Y) <= 1.0E-6 * Delta_Radius);
+
    function Build_Motion_Planner_Configuration
      (Config : User_Config; Motor_Drivers_Module_Instance : Motor_Drivers_Module.Module_Instance_Interface'Class)
       return Motion_Planner_Configuration
@@ -994,6 +1009,35 @@ package body Prunt.Default_Modules.Kinematics is
                               end if;
                            end;
                         end loop;
+
+                        if Delta_Config.Delta_Radius = 0.0 * mm then
+                           Report_Config_Error
+                             (My_Config_Paths.Root.Kinematics.Kinematics_Kind.Linear_Delta.Delta_Radius,
+                              "The delta radius must be greater than zero, as all three towers are otherwise in "
+                              & "the same place.");
+                        else
+                           for Second in Delta_Tower_Name loop
+                              for First in Delta_Tower_Name loop
+                                 exit when First = Second;
+                                 --  Compare each tower with the towers before it, so a pair is reported once.
+
+                                 if Delta_Towers_Coincide
+                                      (Delta_Transform_Config.Transform.Delta_Params.Towers (First),
+                                       Delta_Transform_Config.Transform.Delta_Params.Towers (Second),
+                                       Delta_Config.Delta_Radius)
+                                 then
+                                    Report_Config_Error
+                                      (Tower_Angle_Config_Path (Second),
+                                       +("Tower "
+                                         & Tower_Letter (Second)
+                                         & " is at the same angle as tower "
+                                         & Tower_Letter (First)
+                                         & ". Each tower needs an angle of its own."));
+                                    exit;
+                                 end if;
+                              end loop;
+                           end loop;
+                        end if;
                      end;
                   end;
             end case;

@@ -1411,6 +1411,104 @@ package body Prunt.Default_Modules.Kinematics.Registration.Test is
          "overrides keep their values");
    end Test_Runtime_Limits_With_Overrides;
 
+   procedure Test_Delta_Tower_Geometry (T : in out Trendy_Test.Operation'Class);
+
+   procedure Test_Delta_Tower_Geometry (T : in out Trendy_Test.Operation'Class) is
+      This_Module : Module;
+      Schemas     : constant Config.Config_Schema_Maps.Map := ["Kinematics" => This_Module.Config_Schema];
+      Drivers     : Mock_Motor_Drivers;
+      File_Name   : constant String := Next_Test_Filename;
+
+      function Towers_For (A, B, C : Angle; Radius : Length := 100.0 * mm) return Delta_Tower_Parameter_Array;
+      --  The tower positions of a delta with the given tower angles and radius.
+
+      function Towers_For (A, B, C : Angle; Radius : Length := 100.0 * mm) return Delta_Tower_Parameter_Array is
+         Configured : User_Config := (others => <>);
+      begin
+         Configured.Kinematics.Kinematics_Kind :=
+           (Kind         => Linear_Delta,
+            Linear_Delta =>
+              (Delta_Radius => Radius,
+               Tower_A      => (Angle => A, others => <>),
+               Tower_B      => (Angle => B, others => <>),
+               Tower_C      => (Angle => C, others => <>),
+               others       => <>));
+         return Build_Motion_Planner_Configuration (Configured, Drivers).Transform.Delta_Params.Towers;
+      end Towers_For;
+
+      function Any_Coincide (Towers : Delta_Tower_Parameter_Array; Radius : Length := 100.0 * mm) return Boolean
+      is (for some First in Delta_Tower_Name =>
+            (for some Second in Delta_Tower_Name =>
+               First /= Second and then Delta_Towers_Coincide (Towers (First), Towers (Second), Radius)));
+
+      function Near (Value, Expected : Length) return Boolean
+      is (abs (Value - Expected) <= 1.0E-9 * mm);
+   begin
+      T.Register (Parallelize => False);
+
+      T.Assert
+        (Default_Delta_Tower_A = (Arm_Length => 250.0 * mm, Angle => 210.0 * deg)
+         and then Default_Delta_Tower_B = (Arm_Length => 250.0 * mm, Angle => 330.0 * deg)
+         and then Default_Delta_Tower_C = (Arm_Length => 250.0 * mm, Angle => 90.0 * deg),
+         "The default towers are front left, front right and rear, with 250 mm arms");
+
+      --  A configuration file which selects a delta and leaves its geometry at the defaults.
+      declare
+         File   : constant Config.Config_File := Config.Create (File_Name, Schemas);
+         Output : Virtual_String;
+         Errors : Config.Config_Error_Vectors.Vector;
+      begin
+         File.Apply_Untrusted_Patch
+           ("{""Prunt config version"": 1, ""Config"": {""Kinematics"": {""Version"": 1, ""Config"": {"
+            & """Kinematics"": {""Kinematics_Kind"": {""Kind"": {""Selected"": ""Linear_Delta""}}}}}}}",
+            Output,
+            Errors);
+         T.Assert (Errors.Is_Empty, "Selecting a delta is accepted");
+      end;
+      declare
+         File   : constant Config.Config_File := Config.Create (File_Name, Schemas);
+         Parsed : constant User_Config :=
+           My_Config_Conversions.Config_Data_To_User_Config (File.Get_Data ("Kinematics"));
+      begin
+         T.Assert (Parsed.Kinematics.Kinematics_Kind.Kind = Linear_Delta, "The stored configuration selects a delta");
+         T.Assert
+           (Parsed.Kinematics.Kinematics_Kind.Linear_Delta.Tower_A = Default_Delta_Tower_A
+            and then Parsed.Kinematics.Kinematics_Kind.Linear_Delta.Tower_B = Default_Delta_Tower_B
+            and then Parsed.Kinematics.Kinematics_Kind.Linear_Delta.Tower_C = Default_Delta_Tower_C,
+            "The schema gives each tower the default of its own component, not the 0 degrees of the tower type");
+
+         declare
+            Towers : constant Delta_Tower_Parameter_Array :=
+              Build_Motion_Planner_Configuration (Parsed, Drivers).Transform.Delta_Params.Towers;
+         begin
+            T.Assert
+              (Near (Towers (Transforms.Tower_A).X, -86.602_540_378_443_86 * mm)
+               and then Near (Towers (Transforms.Tower_A).Y, -50.0 * mm)
+               and then Near (Towers (Transforms.Tower_B).X, 86.602_540_378_443_86 * mm)
+               and then Near (Towers (Transforms.Tower_B).Y, -50.0 * mm)
+               and then Near (Towers (Transforms.Tower_C).X, 0.0 * mm)
+               and then Near (Towers (Transforms.Tower_C).Y, 100.0 * mm),
+               "The default towers stand at the front left, front right and rear of a 100 mm radius");
+            T.Assert (not Any_Coincide (Towers), "No two default towers coincide");
+         end;
+      end;
+
+      T.Assert
+        (Any_Coincide (Towers_For (0.0 * deg, 360.0 * deg, 90.0 * deg)),
+         "Towers a whole turn apart coincide, despite the rounding of their positions");
+      T.Assert
+        (Any_Coincide (Towers_For (210.0 * deg, -150.0 * deg, 90.0 * deg)),
+         "A negative angle and its positive equivalent coincide");
+      T.Assert
+        (Any_Coincide (Towers_For (90.0 * deg, 330.0 * deg, 90.0 * deg)), "Towers A and C at one angle coincide");
+      T.Assert
+        (not Any_Coincide (Towers_For (0.0 * deg, 0.001 * deg, 90.0 * deg)),
+         "Towers a thousandth of a degree apart do not coincide");
+      T.Assert
+        (Any_Coincide (Towers_For (210.0 * deg, 330.0 * deg, 90.0 * deg, Radius => 0.0 * mm), Radius => 0.0 * mm),
+         "Every tower of a delta with no radius coincides");
+   end Test_Delta_Tower_Geometry;
+
    function All_Tests return Trendy_Test.Test_Group
    is ([Test_Updated_Move_Limits'Unrestricted_Access,
         Test_Find_Slow_Limits'Unrestricted_Access,
@@ -1419,6 +1517,7 @@ package body Prunt.Default_Modules.Kinematics.Registration.Test is
         Test_Limit_Commands'Unrestricted_Access,
         Test_Bounded_Limits'Unrestricted_Access,
         Test_Configured_Limits'Unrestricted_Access,
-        Test_Runtime_Limits_With_Overrides'Unrestricted_Access]);
+        Test_Runtime_Limits_With_Overrides'Unrestricted_Access,
+        Test_Delta_Tower_Geometry'Unrestricted_Access]);
 
 end Prunt.Default_Modules.Kinematics.Registration.Test;
