@@ -88,7 +88,7 @@ private
    --  Save all runtime setting changes made by G-code commands across every module to the configuration file.
    --
    --  Waits for queued motion to finish before writing. Only settings that note `M500` support in their documentation
-   --  are saved (for example, `M85`, `M200`, `M203`, `M205`, `M207`, `M208`, `M493`, and `M550`).
+   --  are saved (for example, `M85`, `M200`, `M203`, `M205`, `M207`, `M208`, `M493`, `M550`, and `M900`).
    --
    --  Marlin differences: The exact set of savable settings differs from Marlin.
 

@@ -23,6 +23,7 @@ with Ada.Tags;
 with Prunt.Config;
 with Prunt.Default_Modules.Config_Saving;
 with Prunt.Default_Modules.Kinematics;
+with Prunt.Gcode_Arguments;
 with Prunt.Input_Shapers;
 with Prunt.Module_Types; use Prunt.Module_Types;
 
@@ -165,7 +166,9 @@ private
       Pressure_Advance_Time : Time range -1.0E100 * s .. 1.0E100 * s := 0.0 * s;
       --  Amount of extra filament pushed (in seconds of current extrusion speed) to build nozzle pressure while
       --  accelerating, and pulled back while decelerating. Typical values are `0.02–0.06 s` for direct-drive extruders
-      --  and `0.2–0.8 s` for Bowden extruders. Set to `0` to disable pressure advance.
+      --  and `0.2–0.8 s` for Bowden extruders. Set to `0` to disable pressure advance. This is the same value as
+      --  Marlin's linear advance `K`, and slicers can set it with
+      --  [M900](gcode:Input_Shapers.Pressure_Advance_Settings).
 
       Pressure_Advance_Smooth_Time : Time range 0.0 * s .. 0.2 * s := 0.0 * s;
       --  Duration of the smoothing filter applied to pressure-advance extruder moves (typically `0.02–0.04 s`).
@@ -246,6 +249,8 @@ private
    type Input_Shaping_Config_Update is new Extra_Block_Resetting_Data with record
       Module_Instance_Ref : My_Modules.Module_Instance_Shared_Pointers.Ref;
       Updated_Configs     : Input_Shaping_Update_Maps.Map;
+      Write_Scopes        : Config.Config_Data_Path_Vectors.Vector;
+      --  The configuration paths which applying Updated_Configs records, see Apply_Runtime_Config.
    end record;
 
    overriding
@@ -310,6 +315,34 @@ private
    --  TODO: Add a live M493 command builder widget in the G-Code Explorer so users can pick a shaper type and values
    --  and copy a ready-to-paste M493 line without hand-typing JSON.
 
+   procedure Pressure_Advance_Settings
+     (Self_Ref : My_Modules.Module_Instance_Shared_Pointers.Ref;
+      Planner  : Planner_Interface'Class;
+      K        : Gcode_Optional_Float;
+      --  Pressure advance time in seconds, the same value as Marlin's linear advance `K` (millimetres of filament per
+      --  mm/s of extrusion speed), for example `K0.04`. `K0` stops advancing.
+      T        : Gcode_Arguments.Argument_Integer := 0
+      --  Tool index (optional). Only omitted or `T0` is supported.
+      )
+   with Annotate => (Prunt_Config, Gcode_Command, "M900");
+   --  Set or report the pressure advance time of the **E** axis, as slicers do for each filament (for example,
+   --  `M900 K0.04`).
+   --
+   --  Only `Pressure Advance Time` changes, and the smoothing settings stay as they are. If the E axis has no shaper,
+   --  a nonzero `K` turns pressure advance on with the smoothing settings stored for it. `K0` leaves an E axis without
+   --  pressure advance as it is. While the E axis uses an input shaper, a nonzero `K` is rejected, and
+   --  [M493](gcode:Input_Shapers.Configure_Input_Shaping) changes the E shaper instead.
+   --
+   --  Calling `M900` with no parameters prints the current value to the log. A change waits for queued motion to stop,
+   --  can be saved with `M500`, and cannot change values fixed by a configuration override. Setting the value that is
+   --  already in use does nothing, so motion does not stop for it.
+   --
+   --  Marlin differences: Marlin's `L`, `S` and `U` parameters are not supported. `K0` leaves any configured smoothing
+   --  of the whole extruder motion in place.
+
+   function Pressure_Advance_Report (E_Shaper : Prunt.Input_Shapers.Shaper_Parameters) return Virtual_String;
+   --  Return the line which M900 without parameters prints for the E axis shaper E_Shaper.
+
    protected type Module_Instance is new My_Modules.Module_Instance and Module_Instance_Interface with
       procedure Initialize
         (Config_In                        : User_Config;
@@ -320,10 +353,16 @@ private
       procedure Start
         (Self_Ref_In : My_Modules.Module_Instance_Shared_Pointers.Weak_Ref; Planner : Planner_Interface'Class);
 
-      procedure Apply_Runtime_Config (Updates : Input_Shaping_Update_Maps.Map);
-      --  Apply the shapers in Updates and record only those axes in the configuration, so that saving does not write
-      --  the other live values over values patched into the stored configuration. Raises Constraint_Error if Updates
-      --  changes an overridden axis.
+      procedure Apply_Runtime_Config
+        (Updates : Input_Shaping_Update_Maps.Map; Write_Scopes : Prunt.Config.Config_Data_Path_Vectors.Vector);
+      --  Apply the shapers in Updates and record in the configuration only the values inside Write_Scopes, so that
+      --  saving does not write the other live values over values patched into the stored configuration. M493 records
+      --  whole axes, and M900 only the values that it changes. Raises Constraint_Error if a recorded value is
+      --  overridden.
+
+      function Stored_Pressure_Advance (Axis : Axis_Name) return User_Config_Input_Shaping_Pressure_Advance;
+      --  Return the pressure advance settings stored for Axis, which are kept while another kind of shaper is
+      --  selected.
 
       function Is_Overridden (Path : Prunt.Config.Config_Data_Paths.Vector) return Boolean;
       --  Return whether a configuration override fixes the value at Path.

@@ -17,6 +17,7 @@
 --  SOFTWARE.
 --------------------------------------------------
 
+with Ada.Containers.Indefinite_Holders;
 with Ada.Exceptions;
 with Ada.Strings.Fixed;
 with Prunt.JSON;
@@ -32,6 +33,18 @@ package body Prunt.Default_Modules.Input_Shapers.Registration.Test is
    use type Prunt.Input_Shapers.Extra_Insensitive_Humps_Count;
 
    package Test_Config_Paths is new Config_Paths;
+
+   function Whole_Axes (Updates : Input_Shaping_Update_Maps.Map) return Config.Config_Data_Path_Vectors.Vector;
+   --  Return the configuration path of each axis which Updates changes, which M493 records.
+
+   function Whole_Axes (Updates : Input_Shaping_Update_Maps.Map) return Config.Config_Data_Path_Vectors.Vector is
+   begin
+      return Result : Config.Config_Data_Path_Vectors.Vector do
+         for Update in Updates.Iterate loop
+            Result.Append (Test_Config_Paths.Root.Input_Shaping (Input_Shaping_Update_Maps.Key (Update)).Path.Path);
+         end loop;
+      end return;
+   end Whole_Axes;
 
    procedure Test_Runtime_Kind_Change_Persists (T : in out Trendy_Test.Operation'Class);
 
@@ -53,7 +66,7 @@ package body Prunt.Default_Modules.Input_Shapers.Registration.Test is
             Instance : Module_Instance;
          begin
             Instance.Initialize (My_Config_Conversions.Config_Data_To_User_Config (Data), Data, [others => True]);
-            Instance.Apply_Runtime_Config (Updates);
+            Instance.Apply_Runtime_Config (Updates, Whole_Axes (Updates));
 
             for Update in Updates.Iterate loop
                T.Assert
@@ -309,11 +322,15 @@ package body Prunt.Default_Modules.Input_Shapers.Registration.Test is
             end;
 
             --  The E override and the patched Y shaper must not stop an X change from being applied and saved.
-            Module_Instance (Instance_Ref.Get.Element.all).Apply_Runtime_Config
-              ([X_Axis =>
-                  Parse_Axial_Shaper_Config
-                    ("{""Kind"": ""Zero_Vibration"", ""Shaper_Frequency"": 40.0, ""Damping_Ratio"": 0.1,"
-                     & " ""Number_Of_Derivatives"": 1}")]);
+            declare
+               Updates : constant Input_Shaping_Update_Maps.Map :=
+                 [X_Axis =>
+                    Parse_Axial_Shaper_Config
+                      ("{""Kind"": ""Zero_Vibration"", ""Shaper_Frequency"": 40.0, ""Damping_Ratio"": 0.1,"
+                       & " ""Number_Of_Derivatives"": 1}")];
+            begin
+               Module_Instance (Instance_Ref.Get.Element.all).Apply_Runtime_Config (Updates, Whole_Axes (Updates));
+            end;
             Config.Save (Data);
          end;
       end;
@@ -624,12 +641,487 @@ package body Prunt.Default_Modules.Input_Shapers.Registration.Test is
          "JSON contains unknown field ""Third_Mode"".");
    end Test_Two_Mode_Payloads;
 
+   package Flushed_Events is new Ada.Containers.Indefinite_Holders (Extra_Block_Resetting_Data'Class);
+
+   type M900_Planner_State is record
+      Shapers : Prunt.Input_Shapers.Axial_Shaper_Parameters := [others => (Kind => Prunt.Input_Shapers.No_Shaper)];
+      Flushes : Natural := 0;
+      Event   : Flushed_Events.Holder;
+   end record;
+
+   type M900_Planner is new Worker_Release_Test_Support.Unused_Planner with record
+      State : not null access M900_Planner_State;
+   end record;
+   --  A planner whose last kinematic parameters have the shapers in State, and which counts flushes and keeps the
+   --  block-end event of the last one in State. A change of the kinematic parameters replaces the shapers in State, as
+   --  queuing it does in the planner.
+
+   overriding
+   function Get_Last_Kinematic_Parameters (This : M900_Planner) return Motion_Planner.Kinematic_Parameters;
+
+   overriding
+   procedure Flush
+     (This        : M900_Planner;
+      Extra_Data  : Extra_Block_Resetting_Data'Class := Extra_Block_Resetting_Data'(null record);
+      Live_Scales : Boolean := True);
+
+   overriding
+   procedure Flush_And_Change_Kinematic_Parameters
+     (This       : M900_Planner;
+      Params     : Motion_Planner.Kinematic_Parameters;
+      Extra_Data : Extra_Block_Resetting_Data'Class := Extra_Block_Resetting_Data'(null record));
+
+   overriding
+   function Get_Last_Kinematic_Parameters (This : M900_Planner) return Motion_Planner.Kinematic_Parameters is
+   begin
+      return Result : Motion_Planner.Kinematic_Parameters do
+         Result.Axial_Shapers := This.State.Shapers;
+      end return;
+   end Get_Last_Kinematic_Parameters;
+
+   overriding
+   procedure Flush
+     (This        : M900_Planner;
+      Extra_Data  : Extra_Block_Resetting_Data'Class := Extra_Block_Resetting_Data'(null record);
+      Live_Scales : Boolean := True) is
+   begin
+      This.State.Flushes := This.State.Flushes + 1;
+      This.State.Event.Replace_Element (Extra_Data);
+   end Flush;
+
+   overriding
+   procedure Flush_And_Change_Kinematic_Parameters
+     (This       : M900_Planner;
+      Params     : Motion_Planner.Kinematic_Parameters;
+      Extra_Data : Extra_Block_Resetting_Data'Class := Extra_Block_Resetting_Data'(null record)) is
+   begin
+      This.State.Shapers := Params.Axial_Shapers;
+      This.Flush (Extra_Data);
+   end Flush_And_Change_Kinematic_Parameters;
+
+   use type Prunt.Input_Shapers.Shaper_Kind;
+   use type Prunt.Input_Shapers.Shaper_Parameters;
+
+   function Current_Shapers
+     (Instance_Ref : My_Modules.Module_Instance_Shared_Pointers.Ref) return Prunt.Input_Shapers.Axial_Shaper_Parameters
+   is (Module_Instance_Interface'Class (Instance_Ref.Get.Element.all).Get_Current_Axial_Shapers);
+   --  Return the shapers which the instance at Instance_Ref applies.
+
+   No_K : constant Gcode_Optional_Float := (Present => False);
+
+   function Given (Value : Dimensionless) return Gcode_Optional_Float
+   is ((Present => True, Value => Value));
+
+   function PA_Parameters
+     (Advance : Time; Smooth : Time; Added_Part_Only : Boolean; Levels : Positive)
+      return Prunt.Input_Shapers.Shaper_Parameters
+   is ((Kind                                    => Prunt.Input_Shapers.Pressure_Advance,
+        Pressure_Advance_Time                   => Advance,
+        Pressure_Advance_Smooth_Time            => Smooth,
+        Pressure_Advance_Smooth_Added_Part_Only => Added_Part_Only,
+        Pressure_Advance_Smooth_Levels          => Levels));
+
+   function Reply (State : M900_Planner_State) return String
+   is (if not State.Event.Is_Empty and then State.Event.Element in Gcode_Message_Event
+       then Conversions.To_UTF_8_String (Gcode_Message_Event (State.Event.Element).Message)
+       else "(no reply)");
+   --  Return the reply which the last flush in State logs.
+
+   function Write_Scope_Count (State : M900_Planner_State) return Natural
+   is (if not State.Event.Is_Empty and then State.Event.Element in Input_Shaping_Config_Update
+       then Natural (Input_Shaping_Config_Update (State.Event.Element).Write_Scopes.Length)
+       else 0);
+   --  Return how many configuration paths the shaper change queued by the last flush in State records.
+
+   procedure Run_With_Instance
+     (File_Name : String;
+      Overrides : Config.Config_Override_Vectors.Vector;
+      Separable : Boolean;
+      Action    :
+        not null access procedure
+          (Instance_Ref : My_Modules.Module_Instance_Shared_Pointers.Ref; Data : in out Config.Config_Data));
+   --  Open File_Name with Overrides, create an instance from it which allows pressure advance on every axis if
+   --  Separable and on none otherwise, and call Action with the instance and its configuration.
+
+   procedure Run_With_Instance
+     (File_Name : String;
+      Overrides : Config.Config_Override_Vectors.Vector;
+      Separable : Boolean;
+      Action    :
+        not null access procedure
+          (Instance_Ref : My_Modules.Module_Instance_Shared_Pointers.Ref; Data : in out Config.Config_Data))
+   is
+      Device : constant Module := (My_Modules.Module with null record);
+      File   : constant Config.Config_File :=
+        Config.Create (File_Name, ["Input_Shapers" => Device.Config_Schema], Overrides);
+   begin
+      declare
+         Data : Config.Config_Data := File.Get_Data ("Input_Shapers");
+
+         function Create_Instance return My_Modules.Module_Instance_Parent'Class;
+
+         function Create_Instance return My_Modules.Module_Instance_Parent'Class is
+         begin
+            return Instance : Module_Instance do
+               Instance.Initialize
+                 (My_Config_Conversions.Config_Data_To_User_Config (Data), Data, [others => Separable]);
+            end return;
+         end Create_Instance;
+
+         Instance_Ref : My_Modules.Module_Instance_Shared_Pointers.Ref;
+      begin
+         Instance_Ref.Set (Create_Instance'Access);
+         Action (Instance_Ref, Data);
+      end;
+   end Run_With_Instance;
+
+   function Saved_E_Shaper
+     (File_Name : String; Overrides : Config.Config_Override_Vectors.Vector := [])
+      return User_Config_Input_Shaping_Method;
+   --  Reopen File_Name with Overrides and return its E axis shaper, as a restart does.
+
+   function Saved_E_Shaper
+     (File_Name : String; Overrides : Config.Config_Override_Vectors.Vector := [])
+      return User_Config_Input_Shaping_Method
+   is
+      Device : constant Module := (My_Modules.Module with null record);
+      File   : constant Config.Config_File :=
+        Config.Create (File_Name, ["Input_Shapers" => Device.Config_Schema], Overrides);
+   begin
+      declare
+         Data : constant Config.Config_Data := File.Get_Data ("Input_Shapers");
+      begin
+         return My_Config_Conversions.Config_Data_To_User_Config (Data).Input_Shaping (E_Axis);
+      end;
+   end Saved_E_Shaper;
+
+   procedure Test_M900_Turns_On_And_Reports (T : in out Trendy_Test.Operation'Class);
+
+   procedure Test_M900_Turns_On_And_Reports (T : in out Trendy_Test.Operation'Class) is
+      File_Name : constant String := Next_Test_Filename;
+
+      procedure Check
+        (Instance_Ref : My_Modules.Module_Instance_Shared_Pointers.Ref; Data : in out Config.Config_Data);
+
+      procedure Check (Instance_Ref : My_Modules.Module_Instance_Shared_Pointers.Ref; Data : in out Config.Config_Data)
+      is
+         State   : aliased M900_Planner_State;
+         Planner : constant M900_Planner := (State => State'Unchecked_Access);
+         Context : constant Worker_Release_Test_Support.Idle_Block_End := (null record);
+      begin
+         State.Shapers := Current_Shapers (Instance_Ref);
+
+         Pressure_Advance_Settings (Instance_Ref, Planner, Given (0.0));
+         T.Assert (State.Flushes = 0, "K0 without pressure advance must not stop motion");
+
+         Pressure_Advance_Settings (Instance_Ref, Planner, No_K);
+         T.Assert
+           (State.Flushes = 1 and then Reply (State) = "M900: K = 0 s (the E axis has no pressure advance shaper)",
+            "M900 reports that there is no pressure advance, got " & Reply (State));
+
+         Pressure_Advance_Settings (Instance_Ref, Planner, Given (0.03125));
+         T.Assert (State.Flushes = 2, "a nonzero K queues a change");
+         T.Assert
+           (State.Shapers (E_Axis) = PA_Parameters (0.03125 * s, 0.0 * s, False, 2),
+            "a nonzero K turns pressure advance on with the default smoothing");
+         T.Assert
+           (State.Shapers (X_Axis).Kind = Prunt.Input_Shapers.No_Shaper, "M900 must leave the other axes alone");
+         T.Assert (Write_Scope_Count (State) = 2, "turning pressure advance on records the kind and the time");
+
+         State.Event.Element.Process_After_Block (Context);
+         T.Assert
+           (Current_Shapers (Instance_Ref) (E_Axis) = State.Shapers (E_Axis),
+            "the end of the block applies the change");
+         Config.Save (Data);
+
+         Pressure_Advance_Settings (Instance_Ref, Planner, No_K);
+         T.Assert (Reply (State) = "M900: K = 0.03125 s", "M900 reports the new time, got " & Reply (State));
+
+         begin
+            Pressure_Advance_Settings (Instance_Ref, Planner, Given (0.0625), T => 1);
+            T.Assert (False, "M900 should reject T1");
+         exception
+            when Gcode_Bad_Inputs_Error =>
+               null;
+         end;
+
+         begin
+            Pressure_Advance_Settings (Instance_Ref, Planner, Given (1.0E101));
+            T.Assert (False, "M900 should reject a K outside the configuration's range");
+         exception
+            when Gcode_Bad_Inputs_Error =>
+               null;
+         end;
+
+         T.Assert (State.Flushes = 3, "rejected M900 commands must not queue anything");
+      end Check;
+
+      Saved : User_Config_Input_Shaping_Method;
+   begin
+      T.Register;
+
+      Run_With_Instance (File_Name, [], True, Check'Access);
+
+      Saved := Saved_E_Shaper (File_Name);
+      T.Assert
+        (Saved.Kind = Pressure_Advance and then Saved.Pressure_Advance.Pressure_Advance_Time = 0.03125 * s,
+         "a saved M900 survives a restart");
+   end Test_M900_Turns_On_And_Reports;
+
+   procedure Test_M900_Keeps_Smoothing (T : in out Trendy_Test.Operation'Class);
+
+   procedure Test_M900_Keeps_Smoothing (T : in out Trendy_Test.Operation'Class) is
+      File_Name : constant String := Next_Test_Filename;
+
+      procedure Check
+        (Instance_Ref : My_Modules.Module_Instance_Shared_Pointers.Ref; Data : in out Config.Config_Data);
+
+      procedure Check (Instance_Ref : My_Modules.Module_Instance_Shared_Pointers.Ref; Data : in out Config.Config_Data)
+      is
+         Instance : Module_Instance renames Module_Instance (Instance_Ref.Get.Element.all);
+         State    : aliased M900_Planner_State;
+         Planner  : constant M900_Planner := (State => State'Unchecked_Access);
+         Context  : constant Worker_Release_Test_Support.Idle_Block_End := (null record);
+         Smoothed : constant Input_Shaping_Update_Maps.Map :=
+           [E_Axis =>
+              Parse_Axial_Shaper_Config
+                ("{""Kind"": ""Pressure_Advance"", ""Pressure_Advance_Time"": 0.015625,"
+                 & " ""Pressure_Advance_Smooth_Time"": 0.0625, ""Smooth_Added_Part_Only"": true,"
+                 & " ""Smoothing_Levels"": 3}")];
+         Unshaped : constant Input_Shaping_Update_Maps.Map :=
+           [E_Axis => Parse_Axial_Shaper_Config ("{""Kind"": ""No_Shaper""}")];
+         Flushes  : Natural;
+      begin
+         --  Switching E to pressure advance and back off, as M493 does, leaves the smoothing stored.
+         Instance.Apply_Runtime_Config (Smoothed, Whole_Axes (Smoothed));
+         Instance.Apply_Runtime_Config (Unshaped, Whole_Axes (Unshaped));
+         State.Shapers := Current_Shapers (Instance_Ref);
+
+         Pressure_Advance_Settings (Instance_Ref, Planner, Given (0.03125));
+         T.Assert
+           (State.Shapers (E_Axis) = PA_Parameters (0.03125 * s, 0.0625 * s, True, 3),
+            "turning pressure advance on uses the stored smoothing");
+         State.Event.Element.Process_After_Block (Context);
+
+         Flushes := State.Flushes;
+         Pressure_Advance_Settings (Instance_Ref, Planner, Given (0.03125));
+         T.Assert (State.Flushes = Flushes, "setting the time in use must not stop motion");
+
+         Pressure_Advance_Settings (Instance_Ref, Planner, Given (0.046875));
+         T.Assert
+           (State.Shapers (E_Axis) = PA_Parameters (0.046875 * s, 0.0625 * s, True, 3),
+            "changing the time keeps the smoothing");
+         T.Assert (Write_Scope_Count (State) = 1, "changing the time records only the time");
+         State.Event.Element.Process_After_Block (Context);
+         Config.Save (Data);
+
+         Pressure_Advance_Settings (Instance_Ref, Planner, Given (0.0));
+         T.Assert
+           (State.Shapers (E_Axis) = PA_Parameters (0.0 * s, 0.0625 * s, True, 3),
+            "K0 stops advancing and keeps pressure advance selected");
+      end Check;
+
+      Saved : User_Config_Input_Shaping_Method;
+   begin
+      T.Register;
+
+      Run_With_Instance (File_Name, [], True, Check'Access);
+
+      Saved := Saved_E_Shaper (File_Name);
+      T.Assert
+        (Saved.Kind = Pressure_Advance
+         and then Saved.Pressure_Advance.Pressure_Advance_Time = 0.046875 * s
+         and then Saved.Pressure_Advance.Pressure_Advance_Smooth_Time = 0.0625 * s
+         and then Saved.Pressure_Advance.Smooth_Added_Part_Only
+         and then Saved.Pressure_Advance.Smoothing_Levels = 3,
+         "a saved time change keeps the stored smoothing");
+   end Test_M900_Keeps_Smoothing;
+
+   procedure Test_M900_Rejects_Unsupported_Axes (T : in out Trendy_Test.Operation'Class);
+
+   procedure Test_M900_Rejects_Unsupported_Axes (T : in out Trendy_Test.Operation'Class) is
+      procedure Check
+        (Instance_Ref : My_Modules.Module_Instance_Shared_Pointers.Ref; Data : in out Config.Config_Data);
+
+      procedure Check (Instance_Ref : My_Modules.Module_Instance_Shared_Pointers.Ref; Data : in out Config.Config_Data)
+      is
+         pragma Unreferenced (Data);
+         State   : aliased M900_Planner_State;
+         Planner : constant M900_Planner := (State => State'Unchecked_Access);
+      begin
+         State.Shapers := Current_Shapers (Instance_Ref);
+
+         begin
+            Pressure_Advance_Settings (Instance_Ref, Planner, Given (0.03125));
+            T.Assert (False, "M900 should reject pressure advance on an E axis which shares a motor");
+         exception
+            when Gcode_Bad_Inputs_Error =>
+               null;
+         end;
+
+         State.Shapers (E_Axis) :=
+           (Kind                         => Prunt.Input_Shapers.Zero_Vibration,
+            Zero_Vibration_Frequency     => 40.0 * hertz,
+            Zero_Vibration_Damping_Ratio => 0.1,
+            Zero_Vibration_Deriviatives  => 0);
+
+         begin
+            Pressure_Advance_Settings (Instance_Ref, Planner, Given (0.03125));
+            T.Assert (False, "M900 should reject a nonzero K while E uses an input shaper");
+         exception
+            when Gcode_Bad_Inputs_Error =>
+               null;
+         end;
+
+         Pressure_Advance_Settings (Instance_Ref, Planner, Given (0.0));
+         T.Assert (State.Flushes = 0, "K0 while E uses an input shaper must not stop motion");
+
+         Pressure_Advance_Settings (Instance_Ref, Planner, No_K);
+         T.Assert
+           (Reply (State) = "M900: K = 0 s (the E axis uses an input shaper)",
+            "M900 reports the input shaper, got " & Reply (State));
+         T.Assert (State.Shapers (E_Axis).Kind = Prunt.Input_Shapers.Zero_Vibration, "M900 must keep the E shaper");
+
+         State.Shapers (E_Axis) :=
+           (Kind        => Prunt.Input_Shapers.Two_Mode,
+            First_Mode  =>
+              (Kind                                  => Prunt.Input_Shapers.Modified_Zero_Vibration,
+               Modified_Zero_Vibration_Frequency     => 40.0 * hertz,
+               Modified_Zero_Vibration_Damping_Ratio => 0.1),
+            Second_Mode =>
+              (Kind                         => Prunt.Input_Shapers.Zero_Vibration,
+               Zero_Vibration_Frequency     => 75.0 * hertz,
+               Zero_Vibration_Damping_Ratio => 0.1,
+               Zero_Vibration_Deriviatives  => 0));
+
+         begin
+            Pressure_Advance_Settings (Instance_Ref, Planner, Given (0.03125));
+            T.Assert (False, "M900 should reject a nonzero K while E uses two-mode shaping");
+         exception
+            when Gcode_Bad_Inputs_Error =>
+               null;
+         end;
+
+         Pressure_Advance_Settings (Instance_Ref, Planner, No_K);
+         T.Assert
+           (Reply (State) = "M900: K = 0 s (the E axis uses an input shaper)",
+            "M900 reports the two-mode shaper, got " & Reply (State));
+      end Check;
+   begin
+      T.Register;
+
+      Run_With_Instance (Next_Test_Filename, [], False, Check'Access);
+   end Test_M900_Rejects_Unsupported_Axes;
+
+   procedure Test_M900_With_Overrides (T : in out Trendy_Test.Operation'Class);
+
+   procedure Test_M900_With_Overrides (T : in out Trendy_Test.Operation'Class) is
+      Pressure_Advance_Path : constant Config.Config_Data_Paths.Vector :=
+        ["Input_Shaping", "E_AXIS", "Kind", "Children", "Pressure_Advance", "Pressure_Advance"];
+      Kind_Path             : constant Config.Config_Data_Paths.Vector :=
+        ["Input_Shaping", "E_AXIS", "Kind", "Selected"];
+
+      function With_Field (Field : Virtual_String) return Config.Config_Data_Paths.Vector;
+
+      function With_Field (Field : Virtual_String) return Config.Config_Data_Paths.Vector is
+      begin
+         return Result : Config.Config_Data_Paths.Vector := Pressure_Advance_Path do
+            Result.Append (Field);
+         end return;
+      end With_Field;
+
+      Fixed_Smoothing : constant Config.Config_Override_Vectors.Vector :=
+        [(Owner => "Input_Shapers",
+          Path  => With_Field ("Smoothing_Levels"),
+          Value => JSON.Create (Long_Long_Integer'(4)))];
+      Fixed_Kind      : constant Config.Config_Override_Vectors.Vector :=
+        [(Owner => "Input_Shapers", Path => Kind_Path, Value => JSON.Create (Virtual_String'("Pressure_Advance")))];
+      --  Fixing the kind fixes the settings of every kind of shaper for the axis as well.
+      Fixed_Time      : constant Config.Config_Override_Vectors.Vector :=
+        [(Owner => "Input_Shapers",
+          Path  => With_Field ("Pressure_Advance_Time"),
+          Value => JSON.Create (Long_Float'(0.0625)))];
+      Fixed_Off       : constant Config.Config_Override_Vectors.Vector :=
+        [(Owner => "Input_Shapers", Path => Kind_Path, Value => JSON.Create (Virtual_String'("No_Shaper")))];
+
+      Smoothing_File : constant String := Next_Test_Filename;
+
+      procedure Check_Fixed_Smoothing
+        (Instance_Ref : My_Modules.Module_Instance_Shared_Pointers.Ref; Data : in out Config.Config_Data);
+
+      procedure Check_Fixed_Smoothing
+        (Instance_Ref : My_Modules.Module_Instance_Shared_Pointers.Ref; Data : in out Config.Config_Data)
+      is
+         State   : aliased M900_Planner_State;
+         Planner : constant M900_Planner := (State => State'Unchecked_Access);
+         Context : constant Worker_Release_Test_Support.Idle_Block_End := (null record);
+      begin
+         State.Shapers := Current_Shapers (Instance_Ref);
+
+         Pressure_Advance_Settings (Instance_Ref, Planner, Given (0.03125));
+         T.Assert
+           (State.Shapers (E_Axis) = PA_Parameters (0.03125 * s, 0.0 * s, False, 4),
+            "an override of the smoothing must not stop M900 from turning pressure advance on");
+         State.Event.Element.Process_After_Block (Context);
+
+         Pressure_Advance_Settings (Instance_Ref, Planner, Given (0.046875));
+         T.Assert
+           (State.Shapers (E_Axis) = PA_Parameters (0.046875 * s, 0.0 * s, False, 4),
+            "an override of the smoothing must not stop M900 from changing the time");
+         State.Event.Element.Process_After_Block (Context);
+         Config.Save (Data);
+      end Check_Fixed_Smoothing;
+
+      procedure Check_Rejected
+        (Instance_Ref : My_Modules.Module_Instance_Shared_Pointers.Ref; Data : in out Config.Config_Data);
+
+      procedure Check_Rejected
+        (Instance_Ref : My_Modules.Module_Instance_Shared_Pointers.Ref; Data : in out Config.Config_Data)
+      is
+         pragma Unreferenced (Data);
+         State   : aliased M900_Planner_State;
+         Planner : constant M900_Planner := (State => State'Unchecked_Access);
+      begin
+         State.Shapers := Current_Shapers (Instance_Ref);
+
+         begin
+            Pressure_Advance_Settings (Instance_Ref, Planner, Given (0.03125));
+            T.Assert (False, "M900 should reject a change to an overridden value");
+         exception
+            when Gcode_Bad_Inputs_Error =>
+               null;
+         end;
+
+         T.Assert (State.Flushes = 0, "a rejected M900 must not queue anything");
+      end Check_Rejected;
+
+      Saved : User_Config_Input_Shaping_Method;
+   begin
+      T.Register;
+
+      Run_With_Instance (Smoothing_File, Fixed_Smoothing, True, Check_Fixed_Smoothing'Access);
+      Saved := Saved_E_Shaper (Smoothing_File, Fixed_Smoothing);
+      T.Assert
+        (Saved.Kind = Pressure_Advance
+         and then Saved.Pressure_Advance.Pressure_Advance_Time = 0.046875 * s
+         and then Saved.Pressure_Advance.Smoothing_Levels = 4,
+         "the time saved beside an overridden smoothing survives a restart");
+
+      Run_With_Instance (Next_Test_Filename, Fixed_Time, True, Check_Rejected'Access);
+      Run_With_Instance (Next_Test_Filename, Fixed_Off, True, Check_Rejected'Access);
+      Run_With_Instance (Next_Test_Filename, Fixed_Kind, True, Check_Rejected'Access);
+   end Test_M900_With_Overrides;
+
    function All_Tests return Trendy_Test.Test_Group
    is (Trendy_Test.Test_Group'
          [Test_Runtime_Kind_Change_Persists'Unrestricted_Access,
           Test_Runtime_Changes_With_Overrides'Unrestricted_Access,
           Test_Non_Object_Payloads_Are_Rejected'Unrestricted_Access,
           Test_Low_Frequencies_Are_Rejected'Unrestricted_Access,
-          Test_Two_Mode_Payloads'Unrestricted_Access]);
+          Test_Two_Mode_Payloads'Unrestricted_Access,
+          Test_M900_Turns_On_And_Reports'Unrestricted_Access,
+          Test_M900_Keeps_Smoothing'Unrestricted_Access,
+          Test_M900_Rejects_Unsupported_Axes'Unrestricted_Access,
+          Test_M900_With_Overrides'Unrestricted_Access]);
 
 end Prunt.Default_Modules.Input_Shapers.Registration.Test;

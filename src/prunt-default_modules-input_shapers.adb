@@ -170,6 +170,31 @@ package body Prunt.Default_Modules.Input_Shapers is
    is (My_Config_Paths.Root.Input_Shaping (Axis).Path.Path);
    --  Return the configuration path of the shaper for Axis.
 
+   function Kind_Selection_Path (Axis : Axis_Name) return Config.Config_Data_Paths.Vector;
+   --  Return the configuration path of the kind of shaper selected for Axis.
+
+   function Kind_Selection_Path (Axis : Axis_Name) return Config.Config_Data_Paths.Vector is
+      use type Config.Config_Data_Paths.Vector;
+   begin
+      return My_Config_Paths.Root.Input_Shaping (Axis).Kind.Path & "Selected";
+   end Kind_Selection_Path;
+
+   type Pressure_Advance_Field is (Advance_Time, Smooth_Time, Added_Part_Only, Levels);
+
+   function Pressure_Advance_Field_Path
+     (Axis : Axis_Name; Field : Pressure_Advance_Field) return Config.Config_Data_Paths.Vector;
+   --  Return the configuration path of Field of the pressure advance settings of Axis.
+
+   function Pressure_Advance_Field_Path
+     (Axis : Axis_Name; Field : Pressure_Advance_Field) return Config.Config_Data_Paths.Vector
+   is (case Field is
+         when Advance_Time    => My_Config_Paths.Root.Input_Shaping (Axis).Pressure_Advance.Pressure_Advance_Time.Path,
+         when Smooth_Time     =>
+           My_Config_Paths.Root.Input_Shaping (Axis).Pressure_Advance.Pressure_Advance_Smooth_Time.Path,
+         when Added_Part_Only =>
+           My_Config_Paths.Root.Input_Shaping (Axis).Pressure_Advance.Smooth_Added_Part_Only.Path,
+         when Levels          => My_Config_Paths.Root.Input_Shaping (Axis).Pressure_Advance.Smoothing_Levels.Path);
+
    function Changed_Axis_Paths (Updates : Input_Shaping_Update_Maps.Map) return Config.Config_Data_Path_Vectors.Vector;
    --  Return the configuration path of each axis which Updates changes.
 
@@ -194,8 +219,7 @@ package body Prunt.Default_Modules.Input_Shapers is
       use type Config.Config_Data_Paths.Vector;
    begin
       return
-         Result : Config.Config_Data_Path_Vectors.Vector :=
-           [My_Config_Paths.Root.Input_Shaping (Axis).Kind.Path & "Selected"]
+         Result : Config.Config_Data_Path_Vectors.Vector := [Kind_Selection_Path (Axis)]
       do
          case Method.Kind is
             when No_Shaper        =>
@@ -235,7 +259,8 @@ package body Prunt.Default_Modules.Input_Shapers is
    procedure Process_After_Block (This : Input_Shaping_Config_Update; Context : Block_End_Context'Class) is
       pragma Unreferenced (Context);
    begin
-      Module_Instance (This.Module_Instance_Ref.Get.Element.all).Apply_Runtime_Config (This.Updated_Configs);
+      Module_Instance (This.Module_Instance_Ref.Get.Element.all).Apply_Runtime_Config
+        (This.Updated_Configs, This.Write_Scopes);
    end Process_After_Block;
 
    function Parse_Axial_Shaper_Config (Value : Virtual_String) return User_Config_Input_Shaping_Method is
@@ -625,9 +650,10 @@ package body Prunt.Default_Modules.Input_Shapers is
          Self_Ref := Self_Ref_In;
       end Start;
 
-      procedure Apply_Runtime_Config (Updates : Input_Shaping_Update_Maps.Map) is
-         Changed_Data : Prunt.Config.Config_Data :=
-           Prunt.Config.Restrict_Writes (Config_Data, Changed_Axis_Paths (Updates));
+      procedure Apply_Runtime_Config
+        (Updates : Input_Shaping_Update_Maps.Map; Write_Scopes : Prunt.Config.Config_Data_Path_Vectors.Vector)
+      is
+         Changed_Data : Prunt.Config.Config_Data := Prunt.Config.Restrict_Writes (Config_Data, Write_Scopes);
       begin
          for Update in Updates.Iterate loop
             Config.Input_Shaping (Update.Key) := Update.Element;
@@ -644,6 +670,26 @@ package body Prunt.Default_Modules.Input_Shapers is
       begin
          return Prunt.Config.Is_Overridden (Config_Data, Path);
       end Is_Overridden;
+
+      function Stored_Pressure_Advance (Axis : Axis_Name) return User_Config_Input_Shaping_Pressure_Advance is
+         Advance     : constant Dimensionless :=
+           Prunt.Config.Get (Config_Data, Pressure_Advance_Field_Path (Axis, Advance_Time));
+         Smooth      : constant Dimensionless :=
+           Prunt.Config.Get (Config_Data, Pressure_Advance_Field_Path (Axis, Smooth_Time));
+         Added_Only  : constant Boolean :=
+           Prunt.Config.Get (Config_Data, Pressure_Advance_Field_Path (Axis, Added_Part_Only));
+         Level_Count : constant Long_Long_Integer :=
+           Prunt.Config.Get (Config_Data, Pressure_Advance_Field_Path (Axis, Levels));
+      begin
+         --  The settings of every kind of shaper are stored whichever kind is selected, so these can be read while
+         --  another kind is. They are clamped to the ranges of the components, as when the configuration is converted.
+         return
+           (Pressure_Advance_Time        => Time'Min (1.0E100 * s, Time'Max (-1.0E100 * s, Advance * s)),
+            Pressure_Advance_Smooth_Time => Time'Min (0.2 * s, Time'Max (0.0 * s, Smooth * s)),
+            Smooth_Added_Part_Only       => Added_Only,
+            Smoothing_Levels             =>
+              User_Config_Integer (Long_Long_Integer'Min (10, Long_Long_Integer'Max (1, Level_Count))));
+      end Stored_Pressure_Advance;
 
       function Get_Current_Axial_Shapers return Prunt.Input_Shapers.Axial_Shaper_Parameters is
       begin
@@ -729,8 +775,107 @@ package body Prunt.Default_Modules.Input_Shapers is
          Planner.Flush_And_Change_Kinematic_Parameters
            (Params     => (Planner.Get_Last_Kinematic_Parameters with delta Axial_Shapers => New_Shapers),
             Extra_Data =>
-              Input_Shaping_Config_Update'(Module_Instance_Ref => Self_Ref, Updated_Configs => Updated_Configs));
+              Input_Shaping_Config_Update'
+                (Module_Instance_Ref => Self_Ref,
+                 Updated_Configs     => Updated_Configs,
+                 Write_Scopes        => Changed_Axis_Paths (Updated_Configs)));
       end if;
    end Configure_Input_Shaping;
+
+   function Pressure_Advance_Report (E_Shaper : Prunt.Input_Shapers.Shaper_Parameters) return Virtual_String is
+   begin
+      case E_Shaper.Kind is
+         when Prunt.Input_Shapers.Pressure_Advance                                       =>
+            declare
+               Value : constant Dimensionless := E_Shaper.Pressure_Advance_Time / s;
+               Image : constant String := (if Value < 0.0 then "-" & Number_Image (-Value) else Number_Image (Value));
+               --  Number_Image only shows positive values in full.
+            begin
+               return +("M900: K = " & Image & " s");
+            end;
+
+         when Prunt.Input_Shapers.No_Shaper                                              =>
+            return "M900: K = 0 s (the E axis has no pressure advance shaper)";
+
+         when Prunt.Input_Shapers.Single_Mode_Shaper_Kind | Prunt.Input_Shapers.Two_Mode =>
+            return "M900: K = 0 s (the E axis uses an input shaper)";
+      end case;
+   end Pressure_Advance_Report;
+
+   procedure Pressure_Advance_Settings
+     (Self_Ref : My_Modules.Module_Instance_Shared_Pointers.Ref;
+      Planner  : Planner_Interface'Class;
+      K        : Gcode_Optional_Float;
+      T        : Gcode_Arguments.Argument_Integer := 0)
+   is
+      Instance    : Module_Instance renames Module_Instance (Self_Ref.Get.Element.all);
+      New_Shapers : Prunt.Input_Shapers.Axial_Shaper_Parameters := Planner.Get_Last_Kinematic_Parameters.Axial_Shapers;
+      Current     : constant Prunt.Input_Shapers.Shaper_Parameters := New_Shapers (E_Axis);
+      --  The planner's shapers include changes which are queued but not yet applied to the configuration.
+      Settings    : User_Config_Input_Shaping_Pressure_Advance;
+      Scopes      : Config.Config_Data_Path_Vectors.Vector := [Pressure_Advance_Field_Path (E_Axis, Advance_Time)];
+      --  Only the time is recorded, so that an override of the smoothing settings does not stop M900.
+   begin
+      Validate_Tool_Zero (T);
+
+      if not K.Present then
+         Planner.Flush (Gcode_Message_Event'(Message => Pressure_Advance_Report (Current)));
+         return;
+      end if;
+
+      --  Written as a negated membership so that NaN is refused.
+      if not (K.Value in -1.0E100 .. 1.0E100) then
+         raise Gcode_Bad_Inputs_Error with "K is outside the allowed range.";
+      end if;
+
+      case Current.Kind is
+         when Prunt.Input_Shapers.Pressure_Advance                                       =>
+            if Current.Pressure_Advance_Time = K.Value * s then
+               return;
+            end if;
+            Settings :=
+              (Pressure_Advance_Time        => K.Value * s,
+               Pressure_Advance_Smooth_Time => Current.Pressure_Advance_Smooth_Time,
+               Smooth_Added_Part_Only       => Current.Pressure_Advance_Smooth_Added_Part_Only,
+               Smoothing_Levels             => User_Config_Integer (Current.Pressure_Advance_Smooth_Levels));
+
+         when Prunt.Input_Shapers.No_Shaper                                              =>
+            if K.Value = 0.0 then
+               return;
+            elsif not Instance.Pressure_Advance_Is_Allowed (E_Axis) then
+               raise Gcode_Bad_Inputs_Error
+                 with "Pressure advance is not supported on an axis that shares a motor with another axis.";
+            end if;
+            Settings := (Instance.Stored_Pressure_Advance (E_Axis) with delta Pressure_Advance_Time => K.Value * s);
+            Scopes.Append (Kind_Selection_Path (E_Axis));
+
+         when Prunt.Input_Shapers.Single_Mode_Shaper_Kind | Prunt.Input_Shapers.Two_Mode =>
+            if K.Value = 0.0 then
+               return;
+            end if;
+            raise Gcode_Bad_Inputs_Error
+              with "The E axis uses an input shaper, so M900 cannot set pressure advance. Use M493 to change it.";
+      end case;
+
+      --  Applying a change to an overridden field at the end of the block would raise outside of g-code handling.
+      for Path of Scopes loop
+         if Instance.Is_Overridden (Path) then
+            raise Gcode_Bad_Inputs_Error
+              with "E axis pressure advance is fixed by a configuration override and cannot be changed.";
+         end if;
+      end loop;
+
+      declare
+         Method : constant User_Config_Input_Shaping_Method :=
+           (Kind => Pressure_Advance, Pressure_Advance => Settings);
+      begin
+         New_Shapers (E_Axis) := Build_Shaper_Parameters (Method);
+         Planner.Flush_And_Change_Kinematic_Parameters
+           (Params     => (Planner.Get_Last_Kinematic_Parameters with delta Axial_Shapers => New_Shapers),
+            Extra_Data =>
+              Input_Shaping_Config_Update'
+                (Module_Instance_Ref => Self_Ref, Updated_Configs => [E_Axis => Method], Write_Scopes => Scopes));
+      end;
+   end Pressure_Advance_Settings;
 
 end Prunt.Default_Modules.Input_Shapers;
