@@ -36,6 +36,7 @@ package body Prunt.Default_Modules.Motion.Registration.Test is
    procedure Test_Excessive_Extrusion_Defaults_And_Limits (T : in out Trendy_Test.Operation'Class);
    procedure Test_Excessive_Extrusion_Linear_Moves (T : in out Trendy_Test.Operation'Class);
    procedure Test_Excessive_Extrusion_Recovery_And_Pause (T : in out Trendy_Test.Operation'Class);
+   procedure Test_Failed_Save_Preparation_Keeps_Changes (T : in out Trendy_Test.Operation'Class);
    procedure Test_Feedrate_Changes_Queue_Apart (T : in out Trendy_Test.Operation'Class);
    procedure Test_G92_Offset_Keeps_Omitted_Axes (T : in out Trendy_Test.Operation'Class);
    procedure Test_Near_Tolerance_Arc_Bounds (T : in out Trendy_Test.Operation'Class);
@@ -941,6 +942,48 @@ package body Prunt.Default_Modules.Motion.Registration.Test is
       end loop;
    end Test_Excessive_Extrusion_Recovery_And_Pause;
 
+   procedure Test_Failed_Save_Preparation_Keeps_Changes (T : in out Trendy_Test.Operation'Class) is
+      Device      : constant Module := (My_Modules.Module with null record);
+      Status      : constant Status_Manager.Status_Data_Collection :=
+        Status_Manager.Build_Collection (["Motion" => Device.Status_Schema]);
+      File        : constant Config.Config_File :=
+        Config.Create (Conversions.To_UTF_8_String (Next_Test_Filename), ["Motion" => Device.Config_Schema]);
+      Config_Data : aliased Config.Config_Data := File.Get_Data ("Motion");
+      Settings    : User_Config := My_Config_Conversions.Config_Data_To_User_Config (Config_Data);
+      Data        : aliased Mock_Planner_Data;
+      Planner     : constant Mock_Planner := (Data => Data'Unchecked_Access);
+      Instance    : constant My_Modules.Module_Instance_Shared_Pointers.Ref :=
+        Create_Instance (Settings, Status.Get_Emitter ("Motion"), Config_Data'Access);
+      Failed      : Boolean := False;
+   begin
+      T.Register;
+      Dispatch_Command (Instance, Planner, "M207 S3");
+      declare
+         Good : constant Motion_Estimation_State :=
+           Motion_Estimation_State
+             (Estimation_State_Handler'Class (Instance.Get.Element.all).Capture_Estimation_State);
+         Bad  : Motion_Estimation_State := Good;
+      begin
+         --  G-code can not set a value that the configuration can not hold, so the restored state brings one in.
+         Bad.State.Recover_Extra_Length := 1.0E101 * mm;
+         Estimation_State_Handler'Class (Instance.Get.Element.all).Restore_Estimation_State (Bad, Planner);
+         begin
+            Module_Instance (Instance.Get.Element.all).Prepare_Config_For_Save;
+         exception
+            when Constraint_Error =>
+               Failed := True;
+         end;
+         T.Assert (Failed, "a value that the configuration can not hold fails the preparation");
+
+         Estimation_State_Handler'Class (Instance.Get.Element.all).Restore_Estimation_State (Good, Planner);
+         Module_Instance (Instance.Get.Element.all).Prepare_Config_For_Save;
+      end;
+      Settings := My_Config_Conversions.Config_Data_To_User_Config (Config_Data);
+      T.Assert
+        (Settings.Motion_Gcode.Firmware_Retract_Length = 3.0 * mm,
+         "a failed preparation leaves its changes for the next one to record");
+   end Test_Failed_Save_Preparation_Keeps_Changes;
+
    procedure Test_Feedrate_Changes_Queue_Apart (T : in out Trendy_Test.Operation'Class) is
       Device   : constant Module := (My_Modules.Module with null record);
       Status   : constant Status_Manager.Status_Data_Collection :=
@@ -1469,13 +1512,36 @@ package body Prunt.Default_Modules.Motion.Registration.Test is
       declare
          Retraction : constant String := Report ("M207");
          Recovery   : constant String := Report ("M208");
+         Huge       : constant String := "1" & [1 .. 103 => '0'];
+         --  1.0E103, above the configuration's limits for lengths and, in mm/min, for feedrates. M500 could not
+         --  save it.
+         Tiny       : constant String := "0." & [1 .. 200 => '0'] & "1";
+         --  1.0E-201, a feedrate below the configuration's limit.
       begin
          --  Each line has a valid argument that is handled before its bad one.
-         for Line of Command_Lines'["M207 F1200 S-1", "M207 F1200 S2 Z-1", "M207 S2 Z-1", "M207 F0 S2 Z1"] loop
+         for Line of
+           Command_Lines'
+             ["M207 F1200 S-1",
+              "M207 F1200 S2 Z-1",
+              "M207 S2 Z-1",
+              "M207 F0 S2 Z1",
+              +("M207 F1200 S" & Huge),
+              +("M207 S2 Z" & Huge),
+              +("M207 S2 F" & Huge),
+              +("M207 S2 F" & Tiny)]
+         loop
             T.Assert (Rejected (Line), "invalid M207 arguments are rejected");
             T.Assert (Report ("M207") = Retraction, "a rejected M207 changes no retraction setting");
          end loop;
-         for Line of Command_Lines'["M208 S2 F0", "M208 F-1 S2"] loop
+         for Line of
+           Command_Lines'
+             ["M208 S2 F0",
+              "M208 F-1 S2",
+              +("M208 F600 S" & Huge),
+              +("M208 F600 S-" & Huge),
+              +("M208 S2 F" & Huge),
+              +("M208 S2 F" & Tiny)]
+         loop
             T.Assert (Rejected (Line), "invalid M208 arguments are rejected");
             T.Assert (Report ("M208") = Recovery, "a rejected M208 changes no recover setting");
          end loop;
@@ -2346,6 +2412,7 @@ package body Prunt.Default_Modules.Motion.Registration.Test is
           Test_Excessive_Extrusion_Linear_Moves'Unrestricted_Access,
           Test_Excessive_Extrusion_Arcs'Unrestricted_Access,
           Test_Excessive_Extrusion_Recovery_And_Pause'Unrestricted_Access,
+          Test_Failed_Save_Preparation_Keeps_Changes'Unrestricted_Access,
           Test_Feedrate_Changes_Queue_Apart'Unrestricted_Access,
           Test_G92_Offset_Keeps_Omitted_Axes'Unrestricted_Access,
           Test_Near_Tolerance_Arc_Bounds'Unrestricted_Access,

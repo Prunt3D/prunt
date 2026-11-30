@@ -17,30 +17,65 @@
 --  SOFTWARE.
 --------------------------------------------------
 
+with Ada.Exceptions;
 with Ada.Tags;
+with Prunt.Exception_Occurrence_Holders;
 
 package body Prunt.Default_Modules.Config_Saving is
 
    pragma Extensions_Allowed (On);
 
+   function Error_Text (Error : Ada.Exceptions.Exception_Occurrence) return Virtual_String;
+   --  Return the message of Error, or its name if it has no message.
+
+   function Error_Text (Error : Ada.Exceptions.Exception_Occurrence) return Virtual_String is
+      Message : constant String := Ada.Exceptions.Exception_Message (Error);
+   begin
+      --  The message can be from the filesystem, so it can hold any bytes.
+      return
+        Exception_Occurrence_Holders.UTF_8_Text
+          (if Message = "" then Ada.Exceptions.Exception_Name (Error) else Message);
+   end Error_Text;
+
+   function Save_Failure
+     (Module_Name : Virtual_String; Error : Ada.Exceptions.Exception_Occurrence) return Virtual_String
+   is ("The settings of module """ & Module_Name & """ were not saved: " & Error_Text (Error));
+   --  Return the message that reports that saving the settings of Module_Name failed with Error.
+
    overriding
    procedure Process_After_Block (This : Config_Save_Event; Context : Block_End_Context'Class) is
       Instance : Module_Instance renames Module_Instance (This.Module_Instance_Ref.Get.Element.all);
+      Failures : VSS.String_Vectors.Virtual_String_Vector;
    begin
       --  This runs on the step generator, which keeps its planner block until this returns, and the catch-up and
       --  preparation take the motion module's lock. That is only safe while no module operation waits for the planner
       --  inside its lock, see Planner_State_Handler.
       Context.Wait_For_Idle;
       Context.Catch_Up_Planner_State;
-      Context.Prepare_Config_For_Save;
+
+      --  An exception from here on would end the step generator, which would stop the machine and the controller, for
+      --  a failure that leaves the machine as it was. The configuration only drops a module's changes once they are
+      --  written, so a later save can retry them.
+      begin
+         Context.Prepare_Config_For_Save;
+      exception
+         when E : others =>
+            --  Some modules may not have prepared their current settings, so saving any could store old ones.
+            Context.Log ("The settings were not saved: " & Error_Text (E));
+            return;
+      end;
 
       case This.Save_All is
          when False =>
-            Instance.Process_Save_Settings (This.Config_To_Save);
+            Instance.Process_Save_Settings (This.Config_To_Save, Failures);
 
          when True  =>
-            Instance.Process_Save_All_Settings;
+            Instance.Process_Save_All_Settings (Failures);
       end case;
+
+      for Failure of Failures loop
+         Context.Log (Failure);
+      end loop;
    end Process_After_Block;
 
    overriding
@@ -67,17 +102,28 @@ package body Prunt.Default_Modules.Config_Saving is
          Configs_To_Save.Insert (Config_Data.Module_Name, Config_Data);
       end Register_For_Saving;
 
-      procedure Process_Save_All_Settings is
+      procedure Process_Save_All_Settings (Failures : out VSS.String_Vectors.Virtual_String_Vector) is
       begin
+         Failures.Clear;
+         --  Each module's save writes the file on its own, so one that fails does not stop the others from saving.
          for C of Configs_To_Save loop
-            C.Save;
+            begin
+               C.Save;
+            exception
+               when E : others =>
+                  Failures.Append (Save_Failure (C.Module_Name, E));
+            end;
          end loop;
       end Process_Save_All_Settings;
 
-      procedure Process_Save_Settings (I : Virtual_String) is
+      procedure Process_Save_Settings (I : Virtual_String; Failures : out VSS.String_Vectors.Virtual_String_Vector) is
          Config_To_Save : constant Config_Data_Maps.Reference_Type := Configs_To_Save.Reference (I);
       begin
+         Failures.Clear;
          Config.Save (Config_To_Save.Element.all);
+      exception
+         when E : others =>
+            Failures.Append (Save_Failure (I, E));
       end Process_Save_Settings;
 
       function Contains_Config_To_Save (I : Virtual_String) return Boolean is

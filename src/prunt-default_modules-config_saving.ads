@@ -23,6 +23,7 @@ with Prunt.Config;
 with Prunt.Module_Types; use Prunt.Module_Types;
 
 private with Ada.Containers.Ordered_Maps;
+private with VSS.String_Vectors;
 
 generic
 package Prunt.Default_Modules.Config_Saving is
@@ -64,7 +65,9 @@ private
 
    overriding
    procedure Process_After_Block (This : Config_Save_Event; Context : Block_End_Context'Class);
-   --  Save the selected configuration.
+   --  Save the selected configuration. A save that fails, such as for a value outside its schema or a full or
+   --  read-only filesystem, is logged through Context and does not propagate: it must not stop the step generator,
+   --  and the configuration keeps the unsaved changes for a later save.
 
    overriding
    function Describe_Block_End (This : Config_Save_Event with Unreferenced) return Block_End_Description
@@ -90,6 +93,10 @@ private
    --  Waits for queued motion to finish before writing. Only settings that note `M500` support in their documentation
    --  are saved (for example, `M85`, `M200`, `M203`, `M205`, `M207`, `M208`, `M493`, `M550`, and `M900`).
    --
+   --  If a module's settings can not be saved, for example because a value is outside the range that the
+   --  configuration allows or the configuration file can not be written, the error is logged, the other modules'
+   --  settings are still saved, and a print goes on. The unsaved changes are kept, so a later `M500` can save them.
+   --
    --  Marlin differences: The exact set of savable settings differs from Marlin.
 
    procedure Save_Settings
@@ -104,7 +111,7 @@ private
    --  Save runtime setting changes made by G-code commands for a single module to the configuration file.
    --
    --  Waits for queued motion to finish before writing. Use `M500 I` with no value to list modules that have savable
-   --  settings.
+   --  settings. If the settings can not be saved, the error is logged and the unsaved changes are kept.
    --
    --  Marlin differences: This variant is specific to Prunt and is not present in Marlin.
 
@@ -131,9 +138,13 @@ private
       --  Must be called before module starts, therefore `Contains_Config_To_Save` can be used to check arguments early
       --  in g-code processing.
 
-      procedure Process_Save_All_Settings;
+      procedure Process_Save_All_Settings (Failures : out VSS.String_Vectors.Virtual_String_Vector);
+      --  Save the settings of every registered module, going on past each module whose save fails. Failures gets a
+      --  message naming each such module and the error. The caller logs them, as logging can block and this holds
+      --  the module's lock.
 
-      procedure Process_Save_Settings (I : Virtual_String);
+      procedure Process_Save_Settings (I : Virtual_String; Failures : out VSS.String_Vectors.Virtual_String_Vector);
+      --  Save the settings of module I, which must be registered. Failures is as for Process_Save_All_Settings.
 
       function Contains_Config_To_Save (I : Virtual_String) return Boolean;
 

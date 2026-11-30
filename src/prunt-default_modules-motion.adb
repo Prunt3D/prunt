@@ -1047,6 +1047,10 @@ package body Prunt.Default_Modules.Motion is
          Gcode_Path   : constant My_Config_Paths.Path_Node_2 := My_Config_Paths.Root.Motion_Gcode;
          Saved_Paths  : Prunt.Config.Config_Data_Path_Vectors.Vector;
          Changed_Data : Prunt.Config.Config_Data;
+         New_Config   : User_Config := Config;
+         New_Saved    : Setting_Change_Numbers := Saved_Setting_Changes;
+         --  Config and Saved_Setting_Changes once the changes are recorded. They are only kept if nothing below fails,
+         --  so that the next save records the changes again instead of treating them as saved.
       begin
          --  Record only the settings that executed G-code has set since they were last saved. The rest of Config, and
          --  the settings that G-code has not set, can be older than the stored configuration, which the web interface
@@ -1068,24 +1072,28 @@ package body Prunt.Default_Modules.Motion is
                      Saved_Paths.Append (Path);
                   end if;
                end;
-               Saved_Setting_Changes (Setting) := Committed_State.Setting_Changes (Setting);
+               New_Saved (Setting) := Committed_State.Setting_Changes (Setting);
             end if;
          end loop;
          Changed_Data := Prunt.Config.Restrict_Writes (Config_Data, Saved_Paths);
 
-         Config.Motion_Gcode.Default_Volumetric_Enabled := Committed_State.Volumetric_Enabled;
-         Config.Motion_Gcode.Default_Filament_Diameter := Committed_State.Filament_Diameter;
-         Config.Motion_Gcode.Firmware_Retract_Length := Committed_State.Retract_Length;
-         Config.Motion_Gcode.Firmware_Retract_Feedrate := Committed_State.Retract_Feedrate;
-         Config.Motion_Gcode.Firmware_Retract_Z_Lift := Committed_State.Retract_Z_Lift;
-         Config.Motion_Gcode.Firmware_Recover_Extra_Length := Committed_State.Recover_Extra_Length;
-         Config.Motion_Gcode.Firmware_Recover_Feedrate := Committed_State.Recover_Feedrate;
+         New_Config.Motion_Gcode.Default_Volumetric_Enabled := Committed_State.Volumetric_Enabled;
+         New_Config.Motion_Gcode.Default_Filament_Diameter := Committed_State.Filament_Diameter;
+         New_Config.Motion_Gcode.Firmware_Retract_Length := Committed_State.Retract_Length;
+         New_Config.Motion_Gcode.Firmware_Retract_Feedrate := Committed_State.Retract_Feedrate;
+         New_Config.Motion_Gcode.Firmware_Retract_Z_Lift := Committed_State.Retract_Z_Lift;
+         New_Config.Motion_Gcode.Firmware_Recover_Extra_Length := Committed_State.Recover_Extra_Length;
+         New_Config.Motion_Gcode.Firmware_Recover_Feedrate := Committed_State.Recover_Feedrate;
 
          --  Changed_Data shares its store with Config_Data, so the writes take effect although this copy is never read
          --  again.
          pragma Warnings (Off, "*modified by call, but value might not be referenced");
-         My_Config_Conversions.User_Config_To_Config_Data (Changed_Data, Config);
+         My_Config_Conversions.User_Config_To_Config_Data (Changed_Data, New_Config);
          pragma Warnings (On, "*modified by call, but value might not be referenced");
+
+         --  The changes are now in Config_Data, which keeps them until a save writes them.
+         Config := New_Config;
+         Saved_Setting_Changes := New_Saved;
       end Prepare_Config_For_Save;
 
       procedure Ensure_Can_Queue_Planned_State
@@ -2360,14 +2368,18 @@ package body Prunt.Default_Modules.Motion is
            (if Z.Present then To_Current_Units_Length (Z.Value, Planned_State.Units) else 0.0 * mm);
       begin
          --  Nothing restores Planned_State when a command is rejected, so every argument is checked before any is set.
-         if F.Present and then New_Retract_Feedrate <= 0.0 * mm / min then
-            raise Gcode_Bad_Inputs_Error with "F retract feedrate must be greater than zero.";
+         --  The limits are those of the configuration, which M500 saves these settings to.
+         if F.Present
+           and then
+             (New_Retract_Feedrate < 1.0E-100 * mm / Prunt.s or else New_Retract_Feedrate > 1.0E100 * mm / Prunt.s)
+         then
+            raise Gcode_Bad_Inputs_Error with "F retract feedrate must be between 1.0E-100 and 1.0E100 mm/s.";
          end if;
-         if S.Present and then New_Retract_Length < 0.0 * mm then
-            raise Gcode_Bad_Inputs_Error with "S retract length must be greater than or equal to zero.";
+         if S.Present and then (New_Retract_Length < 0.0 * mm or else New_Retract_Length > 1.0E100 * mm) then
+            raise Gcode_Bad_Inputs_Error with "S retract length must be between 0 and 1.0E100 mm.";
          end if;
-         if Z.Present and then New_Retract_Z_Lift < 0.0 * mm then
-            raise Gcode_Bad_Inputs_Error with "Z lift must be greater than or equal to zero.";
+         if Z.Present and then (New_Retract_Z_Lift < 0.0 * mm or else New_Retract_Z_Lift > 1.0E100 * mm) then
+            raise Gcode_Bad_Inputs_Error with "Z lift must be between 0 and 1.0E100 mm.";
          end if;
 
          if F.Present then
@@ -2386,21 +2398,33 @@ package body Prunt.Default_Modules.Motion is
       end Apply_Retraction_Settings;
 
       procedure Apply_Recover_Settings
-        (Planner : Planner_Interface'Class; F : Gcode_Optional_Float; S : Gcode_Optional_Float) is
+        (Planner : Planner_Interface'Class; F : Gcode_Optional_Float; S : Gcode_Optional_Float)
+      is
+         New_Recover_Feedrate     : constant Velocity :=
+           (if F.Present then To_Current_Units_Feedrate (F.Value, Planned_State.Units) else 0.0 * mm / min);
+         New_Recover_Extra_Length : constant Length :=
+           (if S.Present then To_Current_Units_Length (S.Value, Planned_State.Units) else 0.0 * mm);
       begin
+         --  As for Apply_Retraction_Settings, every argument is checked against the configuration's limits before any
+         --  is set.
+         if F.Present
+           and then
+             (New_Recover_Feedrate < 1.0E-100 * mm / Prunt.s or else New_Recover_Feedrate > 1.0E100 * mm / Prunt.s)
+         then
+            raise Gcode_Bad_Inputs_Error with "F recover feedrate must be between 1.0E-100 and 1.0E100 mm/s.";
+         end if;
+         if S.Present
+           and then (New_Recover_Extra_Length < -1.0E100 * mm or else New_Recover_Extra_Length > 1.0E100 * mm)
+         then
+            raise Gcode_Bad_Inputs_Error with "S extra recover length must be between -1.0E100 and 1.0E100 mm.";
+         end if;
+
          if F.Present then
-            declare
-               New_Recover_Feedrate : constant Velocity := To_Current_Units_Feedrate (F.Value, Planned_State.Units);
-            begin
-               if New_Recover_Feedrate <= 0.0 * mm / min then
-                  raise Gcode_Bad_Inputs_Error with "F recover feedrate must be greater than zero.";
-               end if;
-               Planned_State.Recover_Feedrate := New_Recover_Feedrate;
-               Number_Setting_Change (Recover_Feedrate_Setting);
-            end;
+            Planned_State.Recover_Feedrate := New_Recover_Feedrate;
+            Number_Setting_Change (Recover_Feedrate_Setting);
          end if;
          if S.Present then
-            Planned_State.Recover_Extra_Length := To_Current_Units_Length (S.Value, Planned_State.Units);
+            Planned_State.Recover_Extra_Length := New_Recover_Extra_Length;
             Number_Setting_Change (Recover_Extra_Length_Setting);
          end if;
          Maybe_Queue_Planned_State (Planner);

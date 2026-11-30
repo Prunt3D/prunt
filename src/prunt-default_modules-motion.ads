@@ -1282,7 +1282,8 @@ private
    --  Configure or report firmware retraction settings used by `G10` (for example, `M207 S0.8 F2700 Z0.4`).
    --
    --  Calling `M207` with no parameters prints the current settings to the log. Only parameters you specify are
-   --  changed. Changes can be saved with `M500`.
+   --  changed. Changes can be saved with `M500`. A value outside the range that the configuration allows is rejected,
+   --  and then no setting is changed.
 
    procedure Recover_Settings
      (This     : Module_Instance;
@@ -1298,7 +1299,8 @@ private
    --  Configure or report firmware recovery (deretraction) settings used by `G11` (for example, `M208 S0 F1800`).
    --
    --  Calling `M208` with no parameters prints the current settings to the log. Only parameters you specify are
-   --  changed. Changes can be saved with `M500`.
+   --  changed. Changes can be saved with `M500`. A value outside the range that the configuration allows is rejected,
+   --  and then no setting is changed.
 
    procedure Set_Auto_Retract
      (This     : Module_Instance;

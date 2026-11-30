@@ -47,6 +47,7 @@ with Prunt.Default_Modules.Internal_Status_Reporter;
 with Prunt.Default_Modules.Internal_Status_Reporter.Registration.Test;
 with Prunt.Default_Modules.Config_Saving;
 with Prunt.Default_Modules.Config_Saving.Registration;
+with Prunt.Default_Modules.Config_Saving.Registration.Test;
 with Prunt.Default_Modules.Idle_Emitter;
 with Prunt.Default_Modules.Machine_Idle_Timeout;
 with Prunt.Default_Modules.Machine_Idle_Timeout.Registration;
@@ -129,6 +130,8 @@ procedure Tests is
         Worker_Stop_Timeout         => 2.0);
    --  A shorter worker stop timeout keeps the stalled-worker release tests quick.
    package Machine_Idle_Timeout_Test_Config_Saving is new Machine_Idle_Timeout_Test_Default_Modules.Config_Saving;
+   package Config_Saving_Registration is new Machine_Idle_Timeout_Test_Config_Saving.Registration;
+   package Config_Saving_Test is new Config_Saving_Registration.Test;
    package Cold_Extrusion_Thermistors is new
      Machine_Idle_Timeout_Test_Default_Modules.Thermistors
        (Thermistor_Hardware => [others => (Reconfigure => null, Get_Temperature => null)]);
@@ -698,6 +701,7 @@ begin
    Trendy_Test.Register (Smart_Plugs_Test.All_Tests);
    Trendy_Test.Register (Power_Control_Test.All_Tests);
    Trendy_Test.Register (Internal_Status_Reporter_Test.All_Tests);
+   Trendy_Test.Register (Config_Saving_Test.All_Tests);
    Trendy_Test.Register (Motor_Drivers_Test.All_Tests);
    Trendy_Test.Register (Basic_Motor_Drivers_Test.All_Tests);
    Trendy_Test.Register (Blocking_Tracker_Test.All_Tests);
