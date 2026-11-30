@@ -21,6 +21,18 @@ package body Prunt.Status_Manager is
 
    pragma Extensions_Allowed (On);
 
+   function To_JSON (Value : Dimensionless) return JSON_Value
+   is (if Value'Valid then Create (Long_Float (Value)) else JSON_Null);
+   --  Return Value as a JSON number, or as null when it is an infinity or a NaN. JSON has no token for those, and
+   --  Prunt.JSON.Write would write them as Long_Float'Image, which no JSON reader accepts. The release profile has no
+   --  floating-point overflow checks, so a real status value such as a product of two G-code arguments can overflow to
+   --  an infinity there.
+
+   function To_JSON (Value : Atomic_Dimensionless) return JSON_Value
+   is (if Value'Valid then Create (Long_Float (Value)) else JSON_Null);
+   --  The same for a value read from a lock-free setter. The atomic object is read once, into Value, so another task
+   --  cannot make it non-finite between the check and the conversion.
+
    procedure Set_Value (This : Lock_Free_Dimensionless_Setter; Value : Dimensionless) is
    begin
       Atomic_Dimensionless_Shared_Pointers.Unchecked_Get (This.Internal).all := Atomic_Dimensionless (Value);
@@ -255,7 +267,7 @@ package body Prunt.Status_Manager is
             end if;
          end if;
 
-         Status.Get (Module).Get (Group).Set_Field_Long_Float (Key, Long_Float (Value));
+         Set_Value_Internal (Module, Group, Key, To_JSON (Value));
       end Set_Value;
 
       procedure Set_Value
@@ -305,8 +317,11 @@ package body Prunt.Status_Manager is
          is (if Status.Has_Field (Module)
                and then Status.Get (Module).Has_Field (Group)
                and then Status.Get (Module).Get (Group).Has_Field (Key)
+               and then Status.Get (Module).Get (Group).Get (Key).Kind = JSON_Float_Type
              then Atomic_Dimensionless (Dimensionless'(Status.Get (Module).Get (Group).Get (Key).Get))
              else 0.0);
+         --  A value that was not finite is held as null, and the setter starts at zero for it as for a value that was
+         --  never set.
 
          Module_Refs : Atomic_Dimensionless_Group_Maps.Map;
          Group_Refs  : Atomic_Dimensionless_Ref_Maps.Map;
@@ -387,8 +402,7 @@ package body Prunt.Status_Manager is
          for Module in Lock_Free_Dimensionless_Refs.Iterate loop
             for Group in Module.Element.Iterate loop
                for Key in Group.Element.Iterate loop
-                  Status.Get (Module.Key).Get (Group.Key).Set_Field_Long_Float
-                    (Key.Key, Long_Float (Key.Element.Get.Element.all));
+                  Status.Get (Module.Key).Get (Group.Key).Set_Field (Key.Key, To_JSON (Key.Element.Get.Element.all));
                end loop;
             end loop;
          end loop;

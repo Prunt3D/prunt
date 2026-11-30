@@ -95,6 +95,7 @@ with Prunt.Motion_Planner.Stereographic_Curves.Test;
 with Prunt.Motion_Planner.Planner_Primitive_Jet_Test;
 with Prunt.Moving_Averages.Test;
 with Prunt.StallGuard_Analysis.Test;
+with Prunt.Status_Manager.Test;
 with Prunt.Step_Generator_Restart_Test;
 with Prunt.Step_Generator_Shaping_Test;
 with Prunt.Step_Generator_Timing_Test;
@@ -752,6 +753,7 @@ begin
    Trendy_Test.Register (Prunt.Step_Generator_Restart_Test.All_Tests);
    Trendy_Test.Register (Prunt.Step_Generator_Shaping_Test.All_Tests);
    Trendy_Test.Register (Prunt.Step_Generator_Timing_Test.All_Tests);
+   Trendy_Test.Register (Prunt.Status_Manager.Test.All_Tests);
    Trendy_Test.Register (Prunt.Thermistors.Test.All_Tests);
    Trendy_Test.Register (Prunt.Motion_Planner.Trajectory.Test.All_Tests);
    Trendy_Test.Register (Prunt.Update_Checker_Test.All_Tests);

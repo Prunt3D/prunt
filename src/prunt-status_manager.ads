@@ -142,7 +142,8 @@ package Prunt.Status_Manager is
    --  Return the immutable status schema as JSON.
 
    function JSON_Data (This : Status_Data_Collection) return Virtual_String;
-   --  Snapshot all ordinary and lock-free status values and return them as JSON.
+   --  Snapshot all ordinary and lock-free status values and return them as JSON. A real value that is an infinity or a
+   --  NaN is written as null.
 
 private
 
