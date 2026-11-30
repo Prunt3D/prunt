@@ -61,49 +61,48 @@ package body Prunt.Web_Server is
       Startup_Manager.Set_Startup_Done;
    end Notify_Startup_Done;
 
-   protected body Startup_Manager is
-      entry Wait_For_Update_Allowed when Update_Allowed is
-      begin
-         null;
-      end Wait_For_Update_Allowed;
+   procedure Notify_Update_Finished is
+   begin
+      Startup_Manager.Set_Update_Finished;
+   end Notify_Update_Finished;
 
+   protected body Startup_Manager is
       procedure Set_Update_Required is
       begin
-         Update_Required := True;
+         Update := Awaiting_Approval;
       end Set_Update_Required;
 
-      function Get_Update_Required return Boolean is
+      entry Wait_For_Update_Allowed when Update = Approved is
       begin
-         return Update_Required;
-      end Get_Update_Required;
+         Update := Running;
+      end Wait_For_Update_Allowed;
+
+      procedure Set_Update_Allowed (Succeeded : out Boolean) is
+      begin
+         Succeeded := Update = Awaiting_Approval;
+         if Succeeded then
+            Update := Approved;
+         end if;
+      end Set_Update_Allowed;
+
+      procedure Set_Update_Finished is
+      begin
+         if Update = Running then
+            Update := No_Update;
+         end if;
+      end Set_Update_Finished;
 
       procedure Set_Startup_Done is
       begin
          Startup_Done := True;
+         Set_Update_Finished;
       end Set_Startup_Done;
 
-      procedure Clear_Startup_Done is
-      begin
-         Startup_Done := False;
-      end Clear_Startup_Done;
-
-      function Get_Startup_Done return Boolean is
-      begin
-         return Startup_Done;
-      end Get_Startup_Done;
-
-      procedure Set_Update_Allowed (Succeeded : out Boolean) is
-      begin
-         Succeeded := Update_Required;
-         if Succeeded then
-            Update_Allowed := True;
-         end if;
-      end Set_Update_Allowed;
-
-      function Get_Update_Allowed return Boolean is
-      begin
-         return Update_Allowed;
-      end Get_Update_Allowed;
+      function Get_Startup_State return String
+      is (case Update is
+            when Awaiting_Approval  => "Update_Required",
+            when Approved | Running => "Update_Running",
+            when No_Update          => (if Startup_Done then "Done" else "Waiting"));
    end Startup_Manager;
 
    function Trim (S : String) return String is
@@ -1922,7 +1921,6 @@ package body Prunt.Web_Server is
 
    procedure Reset is
    begin
-      Startup_Manager.Clear_Startup_Done;
       WebSocket_Receivers.Reset_Server_Start_Time;
    end Reset;
 
@@ -2316,13 +2314,7 @@ package body Prunt.Web_Server is
                & ", ""Server_Exception"":"
                & Server_Exception_JSON
                & ", ""Startup"": """
-               & (if Startup_Manager.Get_Startup_Done
-                  then "Done"
-                  elsif Startup_Manager.Get_Update_Allowed
-                  then "Update_Running"
-                  elsif Startup_Manager.Get_Update_Required
-                  then "Update_Required"
-                  else "Waiting")
+               & Startup_Manager.Get_Startup_State
                & """}",
                Ignore_Divisors => False);
 

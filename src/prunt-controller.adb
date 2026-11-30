@@ -2817,7 +2817,15 @@ package body Prunt.Controller is
 
          Permitted_Stop_Generation := Permitted;
          Stop_Hardware;
-         Start_Hardware;
+         --  Any firmware update that Start_Hardware asked for has ended once it returns or raises.
+         begin
+            Start_Hardware;
+         exception
+            when others =>
+               My_Web_Server.Notify_Update_Finished;
+               raise;
+         end;
+         My_Web_Server.Notify_Update_Finished;
          if Emergency_Stop_Generation /= Permitted then
             Stop_Hardware;
             raise Hardware_Communication_Error with "Emergency stop requested while the hardware was restarting.";

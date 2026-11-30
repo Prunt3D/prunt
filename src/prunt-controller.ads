@@ -246,10 +246,12 @@ package Prunt.Controller is
    procedure Prompt_For_Update;
    --  Prompts the user to click a button to allow a firmware update in the GUI and returns when the user clicks the
    --  button. This is used to prevent a broken firmware updater from getting stuck in a loop and wearing out the flash
-   --  of the board being updated.
+   --  of the board being updated. Each call waits for its own click, so an update that is retried, for example after
+   --  the board disconnected part way through, is approved again.
    --
-   --  Should only be called before Run as it does not make sense to update the firmware after Prunt has started to
-   --  initialise the board.
+   --  Should only be called before Run, or from Start_Hardware, which returns the board to its power-on state and so
+   --  may find that it needs an update, for example after the board was replaced. The GUI shows the update as running
+   --  from the click until Run starts or Start_Hardware returns or raises.
 
    procedure Run;
    --  Start the controller. Does not return while the controller is running. Call it with the hardware as

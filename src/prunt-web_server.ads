@@ -107,16 +107,25 @@ generic
 package Prunt.Web_Server is
 
    procedure Wait_For_User_To_Allow_Update;
-   --  Mark a firmware update as required and block until the web client explicitly allows it.
+   --  Mark a firmware update as awaiting approval and block until the web client allows it. Each call waits for its
+   --  own approval, as an approval given for an earlier update does not cover this one. The web client then shows the
+   --  update as running until Notify_Startup_Done or Notify_Update_Finished. A call while startup is done shows the
+   --  prompt too, as the hardware may need an update when it restarts.
 
    procedure Notify_Startup_Done;
-   --  Publish that controller startup has completed so the web UI can leave its startup state.
+   --  Publish that controller startup has completed so the web UI can leave its startup state. An update approved
+   --  before this has finished.
+
+   procedure Notify_Update_Finished;
+   --  Publish that an update approved before this has finished, as the controller does once Start_Hardware has
+   --  returned or raised.
 
    procedure Task_Termination_Set_Specific_Handler (Handler : Ada.Task_Termination.Termination_Handler);
    --  Install Handler as the termination handler for the package's server task.
 
    procedure Reset;
-   --  Clear the startup-complete flag and restart the server uptime counter.
+   --  Restart the server uptime counter, so that open pages reload. Startup stays done once Notify_Startup_Done has
+   --  been called, as the controller only starts up once: a reload runs the controller again without leaving Run.
 
    procedure Publish_Gcode_Command_Update
      (Command_ID : Gcode_Command_ID; Kind : Gcode_Command_Update_Kind; Message : Virtual_String := "");
@@ -145,19 +154,32 @@ private
    --  Apply a JSON configuration patch and return the resulting values, their revision, and any validation errors as
    --  JSON. Conflict is True when the patch named a base revision that is no longer stored, so nothing was applied.
 
+   type Firmware_Update_State is (No_Update, Awaiting_Approval, Approved, Running);
+   --  Approved lasts from the approval until Wait_For_Update_Allowed takes it, which happens before the protected
+   --  action that approved the update ends, as the waiting call is then queued on an open barrier.
+
    protected Startup_Manager is
-      entry Wait_For_Update_Allowed;
       procedure Set_Update_Required;
-      function Get_Update_Required return Boolean;
-      procedure Set_Startup_Done;
-      procedure Clear_Startup_Done;
-      function Get_Startup_Done return Boolean;
+      --  Start waiting for approval of a new update. An approval given for an earlier one does not carry over.
+
+      entry Wait_For_Update_Allowed;
+      --  Wait until the update that Set_Update_Required started is approved, then count it as running.
+
       procedure Set_Update_Allowed (Succeeded : out Boolean);
-      function Get_Update_Allowed return Boolean;
+      --  Approve the update awaiting approval. Succeeded is False when none is.
+
+      procedure Set_Update_Finished;
+      --  Count a running update as finished. An update still awaiting approval stays so.
+
+      procedure Set_Startup_Done;
+      --  Count startup as done, and a running update as finished.
+
+      function Get_Startup_State return String;
+      --  The startup state for the web client: Update_Required while an update awaits approval, Update_Running
+      --  while one is approved and not finished, and otherwise Done once startup is done and Waiting before that.
    private
-      Update_Required : Boolean := False;
-      Update_Allowed  : Boolean := False;
-      Startup_Done    : Boolean := False;
+      Update       : Firmware_Update_State := No_Update;
+      Startup_Done : Boolean := False;
    end Startup_Manager;
 
    Buffer_Size      : constant := 5_000;
