@@ -41,19 +41,15 @@ package body Prunt.Default_Modules.Homing is
    function Detector_Stop_State (This : Module_Instance; Detector : User_Config_Homing_Detector) return Boolean is
    begin
       case Detector.Kind is
-         when Disabled     =>
+         when Disabled                  =>
             raise Constraint_Error with "A homing detector must be selected.";
 
-         when Input_Switch =>
+         when Input_Switch              =>
             return not This.Switch_Is_Normally_Closed (Detector.Switch);
 
-         when StallGuard2  =>
-            return
-              TMC2240_Drivers_Module.Motor_Hardware (Detector.StallGuard2_Parameters.Motor).TMC2240_Diag_0_Push_Pull;
-
-         when StallGuard4  =>
-            return
-              TMC2240_Drivers_Module.Motor_Hardware (Detector.StallGuard4_Parameters.Motor).TMC2240_Diag_0_Push_Pull;
+         when StallGuard2 | StallGuard4 =>
+            --  The board reports an asserted DIAG0 as True in either output mode.
+            return True;
       end case;
    end Detector_Stop_State;
 
@@ -1237,27 +1233,28 @@ package body Prunt.Default_Modules.Homing is
 
          Axis_States (Axis) := Visiting;
 
+         --  Home every prerequisite axis before moving any of them to its position. Homing a prerequisite axis first
+         --  positions the prerequisites of that axis, which may include an axis that this axis needs elsewhere.
+         for Prereq_Axis in Axis_Name when Prereq_Axis /= E_Axis loop
+            if Axis_Config.Prerequisites (Prereq_Axis).Kind /= No_Requirement then
+               Home_Axis (Prereq_Axis);
+            end if;
+         end loop;
+
+         --  Each of these moves changes only its own axis, so every prerequisite axis is at its position once they
+         --  are done.
          for Prereq_Axis in Axis_Name when Prereq_Axis /= E_Axis loop
             declare
                Prereq : User_Config_Homing_Prereq renames Axis_Config.Prerequisites (Prereq_Axis);
             begin
-               case Prereq.Kind is
-                  when No_Requirement      =>
-                     null;
-
-                  when Must_Be_Homed       =>
-                     Home_Axis (Prereq_Axis);
-
-                  when Must_Be_At_Position =>
-                     Home_Axis (Prereq_Axis);
-
-                     Check_Homed_Axis_Target (Prereq_Axis, Prereq.Must_Be_At_Position.Position);
-                     Planner.Add_Corner
-                       ([Planner.Get_Last_Position with delta Prereq_Axis => Prereq.Must_Be_At_Position.Position],
-                        Feedrate      => Config.Homing.Axes (Prereq_Axis).Motion.Slow_Approach_Velocity,
-                        Ignore_Bounds => True);
-                     Planner.Flush (Live_Scales => False);
-               end case;
+               if Prereq.Kind = Must_Be_At_Position then
+                  Check_Homed_Axis_Target (Prereq_Axis, Prereq.Must_Be_At_Position.Position);
+                  Planner.Add_Corner
+                    ([Planner.Get_Last_Position with delta Prereq_Axis => Prereq.Must_Be_At_Position.Position],
+                     Feedrate      => Config.Homing.Axes (Prereq_Axis).Motion.Slow_Approach_Velocity,
+                     Ignore_Bounds => True);
+                  Planner.Flush (Live_Scales => False);
+               end if;
             end;
          end loop;
 

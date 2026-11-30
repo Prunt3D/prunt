@@ -456,6 +456,10 @@ private
 
       Prerequisites : User_Config_Homing_Prereq_Array := [others => <>];
       --  Require other axes to be homed or moved to safe positions before this axis homes.
+      --
+      --  All prerequisite axes are homed, each with its own prerequisites, before any of them moves to its position
+      --  here. Each axis is therefore at its position when this axis homes, even if another prerequisite axis needs it
+      --  somewhere else to home.
    end record
    with Annotate => (Prunt_Config, User_Config);
 
@@ -555,7 +559,8 @@ private
    --  work.
 
    function Detector_Stop_State (This : Module_Instance; Detector : User_Config_Homing_Detector) return Boolean;
-   --  Use physical-switch polarity for endstops and the hardware DIAG0 output mode for StallGuard.
+   --  Return the Get_State value that stops a move at Detector: physical-switch polarity for endstops, and True, an
+   --  asserted DIAG0, for StallGuard.
 
    function Required_Loop_Count (Maximum_Travel : Length; Approach_Velocity : Velocity) return Dimensionless;
    --  Return the loop count that a pass of Maximum_Travel gets when it coasts at Approach_Velocity. As the planner may

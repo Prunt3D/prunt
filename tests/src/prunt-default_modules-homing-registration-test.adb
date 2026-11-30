@@ -26,9 +26,11 @@ package body Prunt.Default_Modules.Homing.Registration.Test is
 
    procedure Test_StallGuard_Single_Pass (T : in out Trendy_Test.Operation'Class);
    procedure Test_StallGuard_Initially_Active (T : in out Trendy_Test.Operation'Class);
+   procedure Test_StallGuard_Stop_State (T : in out Trendy_Test.Operation'Class);
    procedure Test_Input_Switch_Two_Passes (T : in out Trendy_Test.Operation'Class);
    procedure Test_Live_StallGuard_Threshold (T : in out Trendy_Test.Operation'Class);
    procedure Test_Prerequisites_Only (T : in out Trendy_Test.Operation'Class);
+   procedure Test_Prerequisite_Positions_Kept (T : in out Trendy_Test.Operation'Class);
    procedure Test_Estimate_Queues_No_Passes (T : in out Trendy_Test.Operation'Class);
 
    type Operation_Kind is (Reset_Operation, Corner_Operation, Flush_Operation, Loop_Operation, Resolve_Operation);
@@ -349,6 +351,21 @@ package body Prunt.Default_Modules.Homing.Registration.Test is
          "The fast pass finishes homing the axis");
       T.Assert (Is_Operation (Data, 6, Resolve_Operation, 0.0 * mm), "The stop of the pass is the home position");
    end Test_StallGuard_Initially_Active;
+
+   procedure Test_StallGuard_Stop_State (T : in out Trendy_Test.Operation'Class) is
+      Instance : Module_Instance;
+      --  Unused by the StallGuard detectors, which need no configuration to know their stop state.
+   begin
+      T.Register;
+
+      T.Assert
+        (not TMC2240_Drivers_Module.Motor_Hardware (Motor_Name'First).TMC2240_Diag_0_Push_Pull,
+         "The test drivers have open-collector, active-low DIAG0 outputs");
+      T.Assert
+        (Detector_Stop_State (Instance, (Kind => StallGuard2, StallGuard2_Parameters => (others => <>)))
+         and then Detector_Stop_State (Instance, (Kind => StallGuard4, StallGuard4_Parameters => (others => <>))),
+         "A StallGuard detector stops on True, which the board reports for an asserted DIAG0 in either output mode");
+   end Test_StallGuard_Stop_State;
 
    procedure Test_Input_Switch_Two_Passes (T : in out Trendy_Test.Operation'Class) is
       Data : Recording;
@@ -712,6 +729,82 @@ package body Prunt.Default_Modules.Homing.Registration.Test is
          "X itself is neither homed again nor moved");
    end Test_Prerequisites_Only;
 
+   procedure Test_Prerequisite_Positions_Kept (T : in out Trendy_Test.Operation'Class) is
+      Stored         : aliased Recording;
+      Homed          : aliased Axis_Flags := [E_Axis => True, others => False];
+      Planner        : constant Homing_Planner :=
+        (Data => Stored'Unchecked_Access, Homed => Homed'Unchecked_Access, Estimate => False);
+      Homing_Config  : User_Config := (others => <>);
+      Kinematics_Ref : My_Modules.Module_Instance_Shared_Pointers.Ref;
+      Homing_Ref     : My_Modules.Module_Instance_Shared_Pointers.Ref;
+      Resets         : Operation_Vectors.Vector;
+
+      function New_Homing return My_Modules.Module_Instance_Parent'Class;
+      --  Return a homing instance with Homing_Config and the kinematics of Kinematics_Ref.
+
+      function New_Kinematics return My_Modules.Module_Instance_Parent'Class;
+
+      function New_Homing return My_Modules.Module_Instance_Parent'Class is
+         Null_Ref : constant My_Modules.Module_Instance_Shared_Pointers.Ref :=
+           My_Modules.Module_Instance_Shared_Pointers.Null_Ref;
+         Data     : Config.Config_Data;
+      begin
+         return Result : Module_Instance do
+            Result.Initialize (Homing_Config, Data, Null_Ref, Kinematics_Ref, Null_Ref, Linear_Delta_In => False);
+         end return;
+      end New_Homing;
+
+      function New_Kinematics return My_Modules.Module_Instance_Parent'Class is
+      begin
+         return Result : Cartesian_Kinematics;
+      end New_Kinematics;
+   begin
+      T.Register;
+
+      --  Z homes with X and Y at 100 mm, but Y, which is homed after X, homes with X at 0 mm. Every axis homes by
+      --  setting a value, and X then moves to 50 mm.
+      Homing_Config.Homing.Axes (X_Axis).Homing_Method := (Kind => Set_To_Value, Set_To_Value => (others => <>));
+      Homing_Config.Homing.Axes (X_Axis).Move_To_After := 50.0 * mm;
+      Homing_Config.Homing.Axes (Y_Axis).Homing_Method := (Kind => Set_To_Value, Set_To_Value => (others => <>));
+      Homing_Config.Homing.Axes (Y_Axis).Prerequisites (X_Axis) :=
+        (Kind => Must_Be_At_Position, Must_Be_At_Position => (Position => 0.0 * mm));
+      Homing_Config.Homing.Axes (Z_Axis).Homing_Method :=
+        (Kind => Set_To_Value, Set_To_Value => (Position => 5.0 * mm));
+      Homing_Config.Homing.Axes (Z_Axis).Move_To_After := 5.0 * mm;
+      Homing_Config.Homing.Axes (Z_Axis).Prerequisites (X_Axis) :=
+        (Kind => Must_Be_At_Position, Must_Be_At_Position => (Position => 100.0 * mm));
+      Homing_Config.Homing.Axes (Z_Axis).Prerequisites (Y_Axis) :=
+        (Kind => Must_Be_At_Position, Must_Be_At_Position => (Position => 100.0 * mm));
+
+      Kinematics_Ref.Set (New_Kinematics'Access);
+      Homing_Ref.Set (New_Homing'Access);
+
+      Stored.Pos := [X_Axis => 20.0 * mm, Y_Axis => 7.0 * mm, others => 0.0 * mm];
+      Home_Axes (Homing_Ref, Planner, X => False, Y => False, Z => True);
+
+      for Op of Stored.Operations loop
+         if Op.Kind = Reset_Operation then
+            Resets.Append (Op);
+         end if;
+      end loop;
+
+      T.Assert (Natural (Resets.Length) = 3, "X, Y and Z are each homed once");
+      T.Assert
+        (Resets (1).Pos (X_Axis) = 0.0 * mm and then Resets (1).Event = Finish_Event, "X is homed first");
+      T.Assert
+        (Resets (2).Pos (Y_Axis) = 0.0 * mm
+         and then Resets (2).Pos (X_Axis) = 0.0 * mm
+         and then Resets (2).Event = Finish_Event,
+         "Y is homed next, with X at the position that Y requires");
+      T.Assert
+        (Resets (3).Pos (Z_Axis) = 5.0 * mm
+         and then Resets (3).Pos (X_Axis) = 100.0 * mm
+         and then Resets (3).Pos (Y_Axis) = 100.0 * mm
+         and then Resets (3).Event = Finish_Event,
+         "Z is homed last, with X and Y at the positions that Z requires, although Y required X elsewhere");
+      T.Assert (Homed = Axis_Flags'[others => True], "Every axis is homed");
+   end Test_Prerequisite_Positions_Kept;
+
    procedure Test_Estimate_Queues_No_Passes (T : in out Trendy_Test.Operation'Class) is
       Stored         : aliased Recording;
       Homed          : aliased Axis_Flags := [others => True];
@@ -777,9 +870,11 @@ package body Prunt.Default_Modules.Homing.Registration.Test is
    is (Trendy_Test.Test_Group'
          [Test_StallGuard_Single_Pass'Unrestricted_Access,
           Test_StallGuard_Initially_Active'Unrestricted_Access,
+          Test_StallGuard_Stop_State'Unrestricted_Access,
           Test_Input_Switch_Two_Passes'Unrestricted_Access,
           Test_Live_StallGuard_Threshold'Unrestricted_Access,
           Test_Prerequisites_Only'Unrestricted_Access,
+          Test_Prerequisite_Positions_Kept'Unrestricted_Access,
           Test_Estimate_Queues_No_Passes'Unrestricted_Access]);
 
 end Prunt.Default_Modules.Homing.Registration.Test;

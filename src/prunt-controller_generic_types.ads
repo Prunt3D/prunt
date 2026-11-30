@@ -138,7 +138,9 @@ package Prunt.Controller_Generic_Types is
             --  Hardware address of driver. Automatically built in to UART messages.
 
             TMC2240_Diag_0 : Input_Switch_Name;
-            --  Pin to which the driver's DIAG_0 pin is attached.
+            --  Pin to which the driver's DIAG_0 pin is attached. Get_State of this input returns True while DIAG0 is
+            --  asserted, as on a stall, in either output mode: when an open-collector output conducts, like a closed
+            --  switch, pulling the line low, or when a push-pull output drives the line high.
 
             TMC2240_Diag_0_Push_Pull : Boolean;
             --  False selects open-collector, active-low DIAG0; True selects push-pull, active-high DIAG0.
@@ -243,7 +245,8 @@ package Prunt.Controller_Generic_Types is
 
       Get_State : access function (Switch : Input_Switch_Name) return Boolean;
       --  Return True when the switch is currently electrically closed, before applying the configured normally-open
-      --  or normally-closed interpretation. May be called from any task.
+      --  or normally-closed interpretation. For a TMC2240 DIAG0 input, return True while DIAG0 is asserted, as
+      --  TMC2240_Diag_0 describes. May be called from any task.
    end record;
 
    type Input_Switch_Hardware_Parameters_Array_Type is array (Input_Switch_Name) of Input_Switch_Hardware_Parameters;

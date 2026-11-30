@@ -280,7 +280,8 @@ package body Prunt.Default_Modules.StallGuard_Calibration is
         ["Free running", "Driven against the end", "Speeding up, settling or slowing down"];
 
       function Build_Stops return My_Modules.Loop_Move_Stop_Condition_Array;
-      --  Stop every motor of the axis when the detector motor's DIAG0 shows a stall, as homing does.
+      --  Stop every motor of the axis when the detector motor's DIAG0 shows a stall, as homing does. The board reports
+      --  an asserted DIAG0 as True in either output mode.
 
       function Build_Stops return My_Modules.Loop_Move_Stop_Condition_Array is
          Result : My_Modules.Loop_Move_Stop_Condition_Array := [others => <>];
@@ -290,7 +291,7 @@ package body Prunt.Default_Modules.StallGuard_Calibration is
                Result (M) :=
                  (Watches_Input => True,
                   Input_Switch  => TMC.Motor_Hardware (Motor).TMC2240_Diag_0,
-                  Stop_State    => TMC.Motor_Hardware (Motor).TMC2240_Diag_0_Push_Pull);
+                  Stop_State    => True);
             end if;
          end loop;
          return Result;
