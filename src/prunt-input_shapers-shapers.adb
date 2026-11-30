@@ -35,7 +35,7 @@ package body Prunt.Input_Shapers.Shapers is
    begin
       for A in Axis_Name loop
          case Parameters (A).Kind is
-            when No_Shaper | Zero_Vibration | Extra_Insensitive =>
+            when No_Shaper | Single_Mode_Shaper_Kind | Two_Mode =>
                Result.Shapers.Insert
                  (A, Basic_Shapers.Create (Parameters (A), Interpolation_Time, Initial_Position (A)));
 

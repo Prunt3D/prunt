@@ -29,6 +29,7 @@ package body Prunt.Default_Modules.Input_Shapers.Registration.Test is
 
 
    use type Prunt.Input_Shapers.Zero_Vibration_Deriviatives_Count;
+   use type Prunt.Input_Shapers.Extra_Insensitive_Humps_Count;
 
    package Test_Config_Paths is new Config_Paths;
 
@@ -89,6 +90,9 @@ package body Prunt.Default_Modules.Input_Shapers.Registration.Test is
             Parse_Axial_Shaper_Config
               ("{""Kind"": ""Zero_Vibration"", ""Shaper_Frequency"": 40.0, ""Damping_Ratio"": 0.1,"
                & " ""Number_Of_Derivatives"": 1}"),
+          Y_Axis =>
+            Parse_Axial_Shaper_Config
+              ("{""Kind"": ""Modified_Zero_Vibration"", ""Shaper_Frequency"": 52.5, ""Damping_Ratio"": 0.125}"),
           E_Axis =>
             Parse_Axial_Shaper_Config
               ("{""Kind"": ""Pressure_Advance"", ""Pressure_Advance_Time"": 0.03125,"
@@ -100,6 +104,10 @@ package body Prunt.Default_Modules.Input_Shapers.Registration.Test is
       T.Assert
         (Saved.Input_Shaping (X_Axis).ZV.Shaper_Frequency = 40.0 * hertz
          and then Saved.Input_Shaping (X_Axis).ZV.Number_Of_Derivatives = 1);
+      T.Assert (Saved.Input_Shaping (Y_Axis).Kind = MZV, "a saved switch to MZV survives a restart");
+      T.Assert
+        (Saved.Input_Shaping (Y_Axis).MZV.Shaper_Frequency = 52.5 * hertz
+         and then Saved.Input_Shaping (Y_Axis).MZV.Damping_Ratio = 0.125);
       T.Assert
         (Saved.Input_Shaping (E_Axis).Kind = Pressure_Advance,
          "a saved switch to pressure advance survives a restart");
@@ -107,12 +115,32 @@ package body Prunt.Default_Modules.Input_Shapers.Registration.Test is
         (Saved.Input_Shaping (E_Axis).Pressure_Advance.Pressure_Advance_Time = 0.03125 * s
          and then Saved.Input_Shaping (E_Axis).Pressure_Advance.Pressure_Advance_Smooth_Time = 0.0625 * s
          and then Saved.Input_Shaping (E_Axis).Pressure_Advance.Smoothing_Levels = 3);
-      T.Assert (Saved.Input_Shaping (Y_Axis).Kind = No_Shaper, "axes without updates keep their saved kind");
+      T.Assert (Saved.Input_Shaping (Z_Axis).Kind = No_Shaper, "axes without updates keep their saved kind");
 
-      Apply_And_Save ([X_Axis => Parse_Axial_Shaper_Config ("{""Kind"": ""No_Shaper""}")]);
+      Apply_And_Save
+        ([X_Axis => Parse_Axial_Shaper_Config ("{""Kind"": ""No_Shaper""}"),
+          Y_Axis =>
+            Parse_Axial_Shaper_Config
+              ("{""Kind"": ""Two_Mode"", ""First_Mode"": {""Kind"": ""Modified_Zero_Vibration"","
+               & " ""Shaper_Frequency"": 42.5, ""Damping_Ratio"": 0.125}, ""Second_Mode"": {""Kind"":"
+               & " ""Extra_Insensitive"", ""Shaper_Frequency"": 77.5, ""Damping_Ratio"": 0.0625,"
+               & " ""Residual_Vibration_Level"": 0.25, ""Number_Of_Humps"": 2}}")]);
 
       Saved := Saved_Config;
       T.Assert (Saved.Input_Shaping (X_Axis).Kind = No_Shaper, "a saved switch to No_Shaper survives a restart");
+      T.Assert (Saved.Input_Shaping (Y_Axis).Kind = Two_Mode, "a saved switch to two modes survives a restart");
+      T.Assert
+        (Saved.Input_Shaping (Y_Axis).Two_Mode.First_Mode.Kind = MZV
+         and then Saved.Input_Shaping (Y_Axis).Two_Mode.First_Mode.MZV.Shaper_Frequency = 42.5 * hertz
+         and then Saved.Input_Shaping (Y_Axis).Two_Mode.First_Mode.MZV.Damping_Ratio = 0.125,
+         "the first mode survives a restart");
+      T.Assert
+        (Saved.Input_Shaping (Y_Axis).Two_Mode.Second_Mode.Kind = EI
+         and then Saved.Input_Shaping (Y_Axis).Two_Mode.Second_Mode.EI.Shaper_Frequency = 77.5 * hertz
+         and then Saved.Input_Shaping (Y_Axis).Two_Mode.Second_Mode.EI.Damping_Ratio = 0.0625
+         and then Saved.Input_Shaping (Y_Axis).Two_Mode.Second_Mode.EI.Residual_Vibration_Level = 0.25
+         and then Saved.Input_Shaping (Y_Axis).Two_Mode.Second_Mode.EI.Number_Of_Humps = 2,
+         "the second mode survives a restart");
       T.Assert (Saved.Input_Shaping (E_Axis).Kind = Pressure_Advance);
    end Test_Runtime_Kind_Change_Persists;
 
@@ -134,7 +162,22 @@ package body Prunt.Default_Modules.Input_Shapers.Registration.Test is
           Value => JSON.Create (Virtual_String'("No_Shaper"))),
          (Owner => "Input_Shapers",
           Path  => ["Input_Shaping", "Z_AXIS", "Kind", "Children", "ZV", "ZV", "Shaper_Frequency"],
-          Value => JSON.Create (Long_Float'(50.0)))];
+          Value => JSON.Create (Long_Float'(50.0))),
+         (Owner => "Input_Shapers",
+          Path  =>
+            ["Input_Shaping",
+             "Z_AXIS",
+             "Kind",
+             "Children",
+             "Two_Mode",
+             "Two_Mode",
+             "First_Mode",
+             "Kind",
+             "Children",
+             "MZV",
+             "MZV",
+             "Shaper_Frequency"],
+          Value => JSON.Create (Long_Float'(60.0)))];
       Planner   : constant Shaper_Planner := (null record);
       Unshaped  : constant Gcode_Optional_String := (Present => True, Value => "{""Kind"": ""No_Shaper""}");
       Shaped    : constant Gcode_Optional_String :=
@@ -143,6 +186,27 @@ package body Prunt.Default_Modules.Input_Shapers.Registration.Test is
            "{""Kind"": ""Zero_Vibration"", ""Shaper_Frequency"": 40.0, ""Damping_Ratio"": 0.1,"
            & " ""Number_Of_Derivatives"": 1}");
       Absent    : constant Gcode_Optional_String := (Present => False);
+
+      function Two_Mode_Payload (First_Kind : String; Second_Kind : String) return Gcode_Optional_String;
+      --  Return a two-mode payload with modes of First_Kind and Second_Kind, each "Zero_Vibration" or
+      --  "Modified_Zero_Vibration".
+
+      function Two_Mode_Payload (First_Kind : String; Second_Kind : String) return Gcode_Optional_String is
+         function Mode (Kind : String) return String
+         is ("{""Kind"": """
+             & Kind
+             & """, ""Shaper_Frequency"": 40.0, ""Damping_Ratio"": 0.1"
+             & (if Kind = "Zero_Vibration" then ", ""Number_Of_Derivatives"": 0}" else "}"));
+      begin
+         return
+           (Present => True,
+            Value   =>
+              +("{""Kind"": ""Two_Mode"", ""First_Mode"": "
+                & Mode (First_Kind)
+                & ", ""Second_Mode"": "
+                & Mode (Second_Kind)
+                & "}"));
+      end Two_Mode_Payload;
 
       function Saved_Config return User_Config;
       --  Reopen the configuration file and read it back, as a restart does.
@@ -206,6 +270,39 @@ package body Prunt.Default_Modules.Input_Shapers.Registration.Test is
             begin
                Configure_Input_Shaping (Instance_Ref, Planner, "Prunt", Absent, Absent, Shaped, Absent);
                T.Assert (False, "M493 should reject a change which stores an overridden setting");
+            exception
+               when Gcode_Bad_Inputs_Error =>
+                  null;
+            end;
+
+            --  The other Z override fixes the frequency of an MZV first mode, which neither a ZV first mode, the ZV
+            --  frequency of a single shaper nor an MZV second mode stores.
+            Configure_Input_Shaping
+              (Instance_Ref,
+               Planner,
+               "Prunt",
+               Absent,
+               Absent,
+               Two_Mode_Payload ("Zero_Vibration", "Zero_Vibration"),
+               Absent);
+            Configure_Input_Shaping
+              (Instance_Ref,
+               Planner,
+               "Prunt",
+               Absent,
+               Absent,
+               Two_Mode_Payload ("Zero_Vibration", "Modified_Zero_Vibration"),
+               Absent);
+            begin
+               Configure_Input_Shaping
+                 (Instance_Ref,
+                  Planner,
+                  "Prunt",
+                  Absent,
+                  Absent,
+                  Two_Mode_Payload ("Modified_Zero_Vibration", "Zero_Vibration"),
+                  Absent);
+               T.Assert (False, "M493 should reject a two-mode change which stores an overridden setting");
             exception
                when Gcode_Bad_Inputs_Error =>
                   null;
@@ -290,16 +387,19 @@ package body Prunt.Default_Modules.Input_Shapers.Registration.Test is
 
    procedure Test_Low_Frequencies_Are_Rejected (T : in out Trendy_Test.Operation'Class) is
       --  With the 50 us interpolation interval which tests.adb gives this module, a ZV shaper with a damping ratio of
-      --  0.1 needs more than 2**20 samples of delay below 0.009584788 Hz, and a 3HEI shaper below 0.03833915 Hz.
+      --  0.1 needs more than 2**20 samples of delay below 0.009584788 Hz, an MZV shaper below 0.01437718 Hz, and a
+      --  3HEI shaper below 0.03833915 Hz.
 
       use type Config.Config_Path;
 
-      Device     : constant Module := (My_Modules.Module with null record);
-      Planner    : constant Shaper_Planner := (null record);
-      Absent     : constant Gcode_Optional_String := (Present => False);
-      EI_Payload : constant Virtual_String :=
+      Device      : constant Module := (My_Modules.Module with null record);
+      Planner     : constant Shaper_Planner := (null record);
+      Absent      : constant Gcode_Optional_String := (Present => False);
+      EI_Payload  : constant Virtual_String :=
         "{""Kind"": ""Extra_Insensitive"", ""Shaper_Frequency"": 1.0E-10, ""Damping_Ratio"": 0.1,"
         & " ""Residual_Vibration_Level"": 0.05, ""Number_Of_Humps"": 3}";
+      MZV_Payload : constant Virtual_String :=
+        "{""Kind"": ""Modified_Zero_Vibration"", ""Shaper_Frequency"": 0.01437, ""Damping_Ratio"": 0.1}";
 
       function ZV_Payload (Frequency_Image : String; Damping_Image : String := "0.1") return Virtual_String
       is (+("{""Kind"": ""Zero_Vibration"", ""Shaper_Frequency"": "
@@ -318,7 +418,10 @@ package body Prunt.Default_Modules.Input_Shapers.Registration.Test is
          Config_Errors := Config_Errors + 1;
          T.Assert
            (Path = Test_Config_Paths.Root.Input_Shaping (X_Axis).ZV.Shaper_Frequency
-            or else Path = Test_Config_Paths.Root.Input_Shaping (Y_Axis).EI.Shaper_Frequency,
+            or else Path = Test_Config_Paths.Root.Input_Shaping (Y_Axis).EI.Shaper_Frequency
+            or else Path = Test_Config_Paths.Root.Input_Shaping (Z_Axis).MZV.Shaper_Frequency
+            or else Path = Test_Config_Paths.Root.Input_Shaping (E_Axis).Two_Mode.First_Mode.ZV.Shaper_Frequency
+            or else Path = Test_Config_Paths.Root.Input_Shaping (E_Axis).Two_Mode.Second_Mode.EI.Shaper_Frequency,
             "the error is reported at a frequency which is too low");
          T.Assert
            (Ada.Strings.Fixed.Index (Conversions.To_UTF_8_String (Message), "must be at least") > 0,
@@ -367,13 +470,14 @@ package body Prunt.Default_Modules.Input_Shapers.Registration.Test is
             T.Assert (Expected_Error = "", "M493 should reject " & Conversions.To_UTF_8_String (Payload));
          exception
             when Error : Gcode_Bad_Inputs_Error =>
+               --  The error comes before the payload, as long failure messages are cut short.
                T.Assert
                  (Expected_Error /= ""
                   and then Ada.Strings.Fixed.Index (Ada.Exceptions.Exception_Message (Error), Expected_Error) > 0,
-                  "unexpected error for "
-                  & Conversions.To_UTF_8_String (Payload)
-                  & ": "
-                  & Ada.Exceptions.Exception_Message (Error));
+                  "unexpected error """
+                  & Ada.Exceptions.Exception_Message (Error)
+                  & """ for "
+                  & Conversions.To_UTF_8_String (Payload));
          end Check_M493;
       begin
          Instance_Ref.Set (Create_Instance'Access);
@@ -381,6 +485,33 @@ package body Prunt.Default_Modules.Input_Shapers.Registration.Test is
          Check_M493
            (ZV_Payload ("1.0E-10"), "must be at least 0.009585 Hz with this damping ratio and number of derivatives");
          Check_M493 (EI_Payload, "must be at least 0.03834 Hz with this damping ratio and number of humps");
+         Check_M493 (MZV_Payload, "must be at least 0.01438 Hz with this damping ratio, as a lower frequency");
+         Check_M493
+           ("{""Kind"": ""Modified_Zero_Vibration"", ""Shaper_Frequency"": 0.01438, ""Damping_Ratio"": 0.1}", "");
+
+         --  Each mode of a two-mode shaper gets half of the delay buffer, so its minimum frequency doubles.
+         Check_M493
+           (+("{""Kind"": ""Two_Mode"", ""First_Mode"": "
+              & Conversions.To_UTF_8_String (ZV_Payload ("0.009585"))
+              & ", ""Second_Mode"": "
+              & Conversions.To_UTF_8_String (ZV_Payload ("40.0"))
+              & "}"),
+            "First_Mode: The shaper frequency must be at least 0.01917 Hz with this damping ratio and number of"
+            & " derivatives, as each mode may delay by at most 524288 samples.");
+         Check_M493
+           (+("{""Kind"": ""Two_Mode"", ""First_Mode"": "
+              & Conversions.To_UTF_8_String (ZV_Payload ("40.0"))
+              & ", ""Second_Mode"": "
+              & Conversions.To_UTF_8_String (MZV_Payload)
+              & "}"),
+            "Second_Mode: The shaper frequency must be at least 0.02876 Hz with this damping ratio, as each mode");
+         Check_M493
+           (+("{""Kind"": ""Two_Mode"", ""First_Mode"": "
+              & Conversions.To_UTF_8_String (ZV_Payload ("0.01917"))
+              & ", ""Second_Mode"": "
+              & Conversions.To_UTF_8_String (ZV_Payload ("0.01917"))
+              & "}"),
+            "");
          Check_M493 (ZV_Payload ("0.009584"), "must be at least 0.009585 Hz");
          Check_M493 (ZV_Payload ("0.009585"), "");
          --  The stated minimum is rounded up, so it is accepted.
@@ -403,18 +534,102 @@ package body Prunt.Default_Modules.Input_Shapers.Registration.Test is
         ((Input_Shaping =>
             [X_Axis => (Kind => ZV, ZV => (Shaper_Frequency => 1.0E-10 * hertz, others => <>)),
              Y_Axis => (Kind => EI, EI => (Shaper_Frequency => 1.0E-10 * hertz, Number_Of_Humps => 3, others => <>)),
-             Z_Axis => (Kind => ZV, ZV => <>),
-             E_Axis => (Kind => EI, EI => <>)]),
+             Z_Axis => (Kind => MZV, MZV => (Shaper_Frequency => 1.0E-10 * hertz, others => <>)),
+             E_Axis =>
+               (Kind     => Two_Mode,
+                Two_Mode =>
+                  (First_Mode  => (Kind => ZV, ZV => (Shaper_Frequency => 1.0E-10 * hertz, others => <>)),
+                   Second_Mode => (Kind => EI, EI => (Shaper_Frequency => 1.0E-10 * hertz, others => <>))))]),
          [others => True],
          Check_Config_Error'Access);
-      T.Assert (Config_Errors = 2, "the two low frequencies are reported, got" & Config_Errors'Image);
+      T.Assert (Config_Errors = 5, "the five low frequencies are reported, got" & Config_Errors'Image);
    end Test_Low_Frequencies_Are_Rejected;
+
+   procedure Test_Two_Mode_Payloads (T : in out Trendy_Test.Operation'Class);
+
+   procedure Test_Two_Mode_Payloads (T : in out Trendy_Test.Operation'Class) is
+      MZV_Mode : constant String :=
+        "{""Kind"": ""Modified_Zero_Vibration"", ""Shaper_Frequency"": 40.0, ""Damping_Ratio"": 0.1}";
+
+      function Two_Mode_JSON (First_Mode : String; Second_Mode : String) return Virtual_String
+      is (+("{""Kind"": ""Two_Mode"", ""First_Mode"": " & First_Mode & ", ""Second_Mode"": " & Second_Mode & "}"));
+
+      procedure Check_Rejected (Payload : Virtual_String; Expected_Error : String);
+      --  Check that Payload is rejected with a message containing Expected_Error.
+
+      procedure Check_Rejected (Payload : Virtual_String; Expected_Error : String) is
+         Parsed : User_Config_Input_Shaping_Method;
+      begin
+         Parsed := Parse_Axial_Shaper_Config (Payload);
+         T.Fail ("should reject " & Conversions.To_UTF_8_String (Payload) & ", got kind " & Parsed.Kind'Image);
+      exception
+         when Error : Gcode_Bad_Inputs_Error =>
+            T.Assert
+              (Ada.Strings.Fixed.Index (Ada.Exceptions.Exception_Message (Error), Expected_Error) > 0,
+               "unexpected error """
+               & Ada.Exceptions.Exception_Message (Error)
+               & """ for "
+               & Conversions.To_UTF_8_String (Payload));
+      end Check_Rejected;
+
+      Parsed : User_Config_Input_Shaping_Method;
+   begin
+      T.Register;
+
+      Parsed :=
+        Parse_Axial_Shaper_Config
+          (Two_Mode_JSON
+             (MZV_Mode,
+              "{""Kind"": ""Extra_Insensitive"", ""Shaper_Frequency"": 75.0, ""Damping_Ratio"": 0.05,"
+              & " ""Residual_Vibration_Level"": 0.1, ""Number_Of_Humps"": 2}"));
+      T.Assert
+        (Parsed.Kind = Two_Mode
+         and then Parsed.Two_Mode.First_Mode.Kind = MZV
+         and then Parsed.Two_Mode.First_Mode.MZV.Shaper_Frequency = 40.0 * hertz
+         and then Parsed.Two_Mode.Second_Mode.Kind = EI
+         and then Parsed.Two_Mode.Second_Mode.EI.Shaper_Frequency = 75.0 * hertz
+         and then Parsed.Two_Mode.Second_Mode.EI.Number_Of_Humps = 2,
+         "a two-mode payload is parsed");
+
+      Check_Rejected
+        (+("{""Kind"": ""Two_Mode"", ""First_Mode"": " & MZV_Mode & "}"),
+         "JSON is missing required field ""Second_Mode"".");
+      Check_Rejected (Two_Mode_JSON ("5", MZV_Mode), "First_Mode must be an object.");
+      Check_Rejected (Two_Mode_JSON (MZV_Mode, "{}"), "Kind field is missing from Second_Mode.");
+      Check_Rejected (Two_Mode_JSON ("{""Kind"": 5}", MZV_Mode), "Kind field is not string in First_Mode.");
+      Check_Rejected
+        (Two_Mode_JSON ("{""Kind"": ""No_Shaper""}", MZV_Mode),
+         "First_Mode: Kind must be Zero_Vibration, Modified_Zero_Vibration or Extra_Insensitive.");
+      Check_Rejected
+        (Two_Mode_JSON (MZV_Mode, Conversions.To_UTF_8_String (Two_Mode_JSON (MZV_Mode, MZV_Mode))),
+         "Second_Mode: Kind must be Zero_Vibration, Modified_Zero_Vibration or Extra_Insensitive.");
+      Check_Rejected
+        (Two_Mode_JSON
+           ("{""Kind"": ""Modified_Zero_Vibration"", ""Shaper_Frequency"": 40.0, ""Damping_Ratio"": 0.1,"
+            & " ""Number_Of_Humps"": 2}",
+            MZV_Mode),
+         "First_Mode: JSON contains unknown field ""Number_Of_Humps"".");
+      Check_Rejected
+        (Two_Mode_JSON
+           (MZV_Mode, "{""Kind"": ""Modified_Zero_Vibration"", ""Shaper_Frequency"": 40.0, ""Damping_Ratio"": 1.5}"),
+         "Second_Mode: Damping_Ratio is outside the allowed range.");
+      Check_Rejected
+        (+("{""Kind"": ""Two_Mode"", ""First_Mode"": "
+           & MZV_Mode
+           & ", ""Second_Mode"": "
+           & MZV_Mode
+           & ", ""Third_Mode"": "
+           & MZV_Mode
+           & "}"),
+         "JSON contains unknown field ""Third_Mode"".");
+   end Test_Two_Mode_Payloads;
 
    function All_Tests return Trendy_Test.Test_Group
    is (Trendy_Test.Test_Group'
          [Test_Runtime_Kind_Change_Persists'Unrestricted_Access,
           Test_Runtime_Changes_With_Overrides'Unrestricted_Access,
           Test_Non_Object_Payloads_Are_Rejected'Unrestricted_Access,
-          Test_Low_Frequencies_Are_Rejected'Unrestricted_Access]);
+          Test_Low_Frequencies_Are_Rejected'Unrestricted_Access,
+          Test_Two_Mode_Payloads'Unrestricted_Access]);
 
 end Prunt.Default_Modules.Input_Shapers.Registration.Test;

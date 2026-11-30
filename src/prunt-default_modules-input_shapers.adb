@@ -33,6 +33,35 @@ package body Prunt.Default_Modules.Input_Shapers is
 
    use type JSON.JSON_Value_Type;
 
+   function ZV_Parameters (Settings : User_Config_Input_Shaping_ZV) return Prunt.Input_Shapers.Single_Mode_Parameters
+   is ((Kind                         => Prunt.Input_Shapers.Zero_Vibration,
+        Zero_Vibration_Frequency     => Settings.Shaper_Frequency,
+        Zero_Vibration_Damping_Ratio => Settings.Damping_Ratio,
+        Zero_Vibration_Deriviatives  => Settings.Number_Of_Derivatives));
+   --  Convert ZV settings.
+
+   function MZV_Parameters (Settings : User_Config_Input_Shaping_MZV) return Prunt.Input_Shapers.Single_Mode_Parameters
+   is ((Kind                                  => Prunt.Input_Shapers.Modified_Zero_Vibration,
+        Modified_Zero_Vibration_Frequency     => Settings.Shaper_Frequency,
+        Modified_Zero_Vibration_Damping_Ratio => Settings.Damping_Ratio));
+   --  Convert MZV settings.
+
+   function EI_Parameters (Settings : User_Config_Input_Shaping_EI) return Prunt.Input_Shapers.Single_Mode_Parameters
+   is ((Kind                                 => Prunt.Input_Shapers.Extra_Insensitive,
+        Extra_Insensitive_Frequency          => Settings.Shaper_Frequency,
+        Extra_Insensitive_Damping_Ratio      => Settings.Damping_Ratio,
+        Extra_Insensitive_Humps              => Settings.Number_Of_Humps,
+        Extra_Insensitive_Residual_Vibration => Settings.Residual_Vibration_Level));
+   --  Convert EI settings.
+
+   function Build_Mode_Parameters
+     (Mode : User_Config_Input_Shaping_Mode) return Prunt.Input_Shapers.Single_Mode_Parameters
+   is (case Mode.Kind is
+         when ZV  => ZV_Parameters (Mode.ZV),
+         when MZV => MZV_Parameters (Mode.MZV),
+         when EI  => EI_Parameters (Mode.EI));
+   --  Convert the settings of one mode of a two-mode shaper.
+
    function Build_Shaper_Parameters
      (Method : User_Config_Input_Shaping_Method) return Prunt.Input_Shapers.Shaper_Parameters is
    begin
@@ -41,19 +70,19 @@ package body Prunt.Default_Modules.Input_Shapers is
             return (Kind => Prunt.Input_Shapers.No_Shaper);
 
          when ZV               =>
-            return
-              (Kind                         => Prunt.Input_Shapers.Zero_Vibration,
-               Zero_Vibration_Frequency     => Method.ZV.Shaper_Frequency,
-               Zero_Vibration_Damping_Ratio => Method.ZV.Damping_Ratio,
-               Zero_Vibration_Deriviatives  => Method.ZV.Number_Of_Derivatives);
+            return Prunt.Input_Shapers.To_Shaper_Parameters (ZV_Parameters (Method.ZV));
+
+         when MZV              =>
+            return Prunt.Input_Shapers.To_Shaper_Parameters (MZV_Parameters (Method.MZV));
 
          when EI               =>
+            return Prunt.Input_Shapers.To_Shaper_Parameters (EI_Parameters (Method.EI));
+
+         when Two_Mode         =>
             return
-              (Kind                                 => Prunt.Input_Shapers.Extra_Insensitive,
-               Extra_Insensitive_Frequency          => Method.EI.Shaper_Frequency,
-               Extra_Insensitive_Damping_Ratio      => Method.EI.Damping_Ratio,
-               Extra_Insensitive_Humps              => Method.EI.Number_Of_Humps,
-               Extra_Insensitive_Residual_Vibration => Method.EI.Residual_Vibration_Level);
+              (Kind        => Prunt.Input_Shapers.Two_Mode,
+               First_Mode  => Build_Mode_Parameters (Method.Two_Mode.First_Mode),
+               Second_Mode => Build_Mode_Parameters (Method.Two_Mode.Second_Mode));
 
          when Pressure_Advance =>
             return
@@ -65,26 +94,76 @@ package body Prunt.Default_Modules.Input_Shapers is
       end case;
    end Build_Shaper_Parameters;
 
-   function Frequency_Error (Method : User_Config_Input_Shaping_Method) return String;
-   --  Return why the frequency of Method is too low for its delay buffer to be allocated, or "" if it is not.
+   function Mode_Frequency_Error
+     (Mode : Prunt.Input_Shapers.Single_Mode_Parameters; In_Two_Mode : Boolean) return String;
+   --  Return why the frequency of Mode is too low for its delay buffer to be allocated, as a shaper of its own or, if
+   --  In_Two_Mode, as a mode of a two-mode shaper, or "" if it is not.
 
-   function Frequency_Error (Method : User_Config_Input_Shaping_Method) return String is
+   function Mode_Frequency_Error
+     (Mode : Prunt.Input_Shapers.Single_Mode_Parameters; In_Two_Mode : Boolean) return String
+   is
       package Basic_Shapers renames Prunt.Input_Shapers.Basic_Shapers;
 
-      Parameters : constant Prunt.Input_Shapers.Shaper_Parameters := Build_Shaper_Parameters (Method);
+      Minimum : constant Frequency :=
+        (if In_Two_Mode
+         then Basic_Shapers.Minimum_Two_Mode_Frequency (Mode, Interpolation_Time)
+         else Basic_Shapers.Minimum_Frequency (Prunt.Input_Shapers.To_Shaper_Parameters (Mode), Interpolation_Time));
    begin
-      if Method.Kind not in ZV | EI or else Basic_Shapers.Is_Supported (Parameters, Interpolation_Time) then
+      --  Written as a comparison that is True when supported, as in Basic_Shapers.Is_Supported, so that a NaN
+      --  frequency is not supported. GNAT cuts exception messages to 200 characters, and M493 adds the axis and mode
+      --  to this one, so it is kept short.
+      if Prunt.Input_Shapers.Mode_Frequency (Mode) >= Minimum then
          return "";
       end if;
 
       return
         "The shaper frequency must be at least "
-        & Number_Image (Basic_Shapers.Minimum_Frequency (Parameters, Interpolation_Time) / hertz, Round_Up => True)
-        & " Hz with this damping ratio and number of "
-        & (if Method.Kind = ZV then "derivatives" else "humps")
-        & ", as a lower frequency needs a delay buffer of more than"
-        & Basic_Shapers.Maximum_Delay'Image
-        & " samples.";
+        & Number_Image (Minimum / hertz, Round_Up => True)
+        & " Hz with this damping ratio"
+        & (case Mode.Kind is
+             when Prunt.Input_Shapers.Zero_Vibration          => " and number of derivatives",
+             when Prunt.Input_Shapers.Modified_Zero_Vibration => "",
+             when Prunt.Input_Shapers.Extra_Insensitive       => " and number of humps")
+        & (if In_Two_Mode
+           then ", as each mode may delay by at most" & Basic_Shapers.Maximum_Mode_Delay'Image & " samples."
+           else
+             ", as a lower frequency needs a delay buffer of more than"
+             & Basic_Shapers.Maximum_Delay'Image
+             & " samples.");
+   end Mode_Frequency_Error;
+
+   function Frequency_Error (Method : User_Config_Input_Shaping_Method) return String;
+   --  Return why a frequency of Method is too low for its delay buffer to be allocated, naming the mode for a two-mode
+   --  shaper, or "" if none is.
+
+   function Frequency_Error (Method : User_Config_Input_Shaping_Method) return String is
+   begin
+      case Method.Kind is
+         when ZV | MZV | EI                =>
+            return
+              Mode_Frequency_Error
+                (Prunt.Input_Shapers.To_Single_Mode_Parameters (Build_Shaper_Parameters (Method)),
+                 In_Two_Mode => False);
+
+         when Two_Mode                     =>
+            declare
+               First_Error  : constant String :=
+                 Mode_Frequency_Error (Build_Mode_Parameters (Method.Two_Mode.First_Mode), In_Two_Mode => True);
+               Second_Error : constant String :=
+                 Mode_Frequency_Error (Build_Mode_Parameters (Method.Two_Mode.Second_Mode), In_Two_Mode => True);
+            begin
+               if First_Error /= "" then
+                  return "First_Mode: " & First_Error;
+               elsif Second_Error /= "" then
+                  return "Second_Mode: " & Second_Error;
+               else
+                  return "";
+               end if;
+            end;
+
+         when No_Shaper | Pressure_Advance =>
+            return "";
+      end case;
    end Frequency_Error;
 
    function Axis_Config_Path (Axis : Axis_Name) return Config.Config_Data_Paths.Vector
@@ -115,12 +194,41 @@ package body Prunt.Default_Modules.Input_Shapers is
       use type Config.Config_Data_Paths.Vector;
    begin
       return
-        [My_Config_Paths.Root.Input_Shaping (Axis).Kind.Path & "Selected",
-         (case Method.Kind is
-            when No_Shaper => My_Config_Paths.Root.Input_Shaping (Axis).No_Shaper.Path.Path,
-            when ZV => My_Config_Paths.Root.Input_Shaping (Axis).ZV.Path.Path,
-            when EI => My_Config_Paths.Root.Input_Shaping (Axis).EI.Path.Path,
-            when Pressure_Advance => My_Config_Paths.Root.Input_Shaping (Axis).Pressure_Advance.Path.Path)];
+         Result : Config.Config_Data_Path_Vectors.Vector :=
+           [My_Config_Paths.Root.Input_Shaping (Axis).Kind.Path & "Selected"]
+      do
+         case Method.Kind is
+            when No_Shaper        =>
+               Result.Append (My_Config_Paths.Root.Input_Shaping (Axis).No_Shaper.Path.Path);
+
+            when ZV               =>
+               Result.Append (My_Config_Paths.Root.Input_Shaping (Axis).ZV.Path.Path);
+
+            when MZV              =>
+               Result.Append (My_Config_Paths.Root.Input_Shaping (Axis).MZV.Path.Path);
+
+            when EI               =>
+               Result.Append (My_Config_Paths.Root.Input_Shaping (Axis).EI.Path.Path);
+
+            when Two_Mode         =>
+               --  Each mode writes its selected kind and the settings of that kind, as an axis does.
+               Result.Append (My_Config_Paths.Root.Input_Shaping (Axis).Two_Mode.First_Mode.Kind.Path & "Selected");
+               Result.Append
+                 ((case Method.Two_Mode.First_Mode.Kind is
+                     when ZV  => My_Config_Paths.Root.Input_Shaping (Axis).Two_Mode.First_Mode.ZV.Path.Path,
+                     when MZV => My_Config_Paths.Root.Input_Shaping (Axis).Two_Mode.First_Mode.MZV.Path.Path,
+                     when EI  => My_Config_Paths.Root.Input_Shaping (Axis).Two_Mode.First_Mode.EI.Path.Path));
+               Result.Append (My_Config_Paths.Root.Input_Shaping (Axis).Two_Mode.Second_Mode.Kind.Path & "Selected");
+               Result.Append
+                 ((case Method.Two_Mode.Second_Mode.Kind is
+                     when ZV  => My_Config_Paths.Root.Input_Shaping (Axis).Two_Mode.Second_Mode.ZV.Path.Path,
+                     when MZV => My_Config_Paths.Root.Input_Shaping (Axis).Two_Mode.Second_Mode.MZV.Path.Path,
+                     when EI  => My_Config_Paths.Root.Input_Shaping (Axis).Two_Mode.Second_Mode.EI.Path.Path));
+
+            when Pressure_Advance =>
+               Result.Append (My_Config_Paths.Root.Input_Shaping (Axis).Pressure_Advance.Path.Path);
+         end case;
+      end return;
    end Method_Config_Paths;
 
    overriding
@@ -223,6 +331,87 @@ package body Prunt.Default_Modules.Input_Shapers is
          return Value.Get (Name);
       end Get_Boolean;
 
+      function Parse_Mode (Value : JSON.JSON_Value) return User_Config_Input_Shaping_Mode;
+      --  Parse a Zero_Vibration, Modified_Zero_Vibration or Extra_Insensitive shaper whose Kind is a string.
+
+      function Get_Mode (Value : JSON.JSON_Value; Name : Virtual_String) return User_Config_Input_Shaping_Mode;
+      --  Parse the mode of a two-mode shaper in the field Name of Value.
+
+      function Parse_Mode (Value : JSON.JSON_Value) return User_Config_Input_Shaping_Mode is
+      begin
+         if Value.Get ("Kind") = "Zero_Vibration" then
+            Validate_Object_Fields
+              (Value, ["Kind", "Selected", "Shaper_Frequency", "Damping_Ratio", "Number_Of_Derivatives"]);
+
+            return
+              (Kind => ZV,
+               ZV   =>
+                 (Shaper_Frequency      => Get_Dimensionless (Value, "Shaper_Frequency", 1.0E-10, 1.0E100) * hertz,
+                  Damping_Ratio         =>
+                    Prunt.Input_Shapers.Shaper_Damping_Ratio
+                      (Get_Dimensionless (Value, "Damping_Ratio", 0.001, 0.999)),
+                  Number_Of_Derivatives =>
+                    Prunt.Input_Shapers.Zero_Vibration_Deriviatives_Count
+                      (Get_Integer (Value, "Number_Of_Derivatives", 0, 3))));
+         elsif Value.Get ("Kind") = "Modified_Zero_Vibration" then
+            Validate_Object_Fields (Value, ["Kind", "Selected", "Shaper_Frequency", "Damping_Ratio"]);
+
+            return
+              (Kind => MZV,
+               MZV  =>
+                 (Shaper_Frequency => Get_Dimensionless (Value, "Shaper_Frequency", 1.0E-10, 1.0E100) * hertz,
+                  Damping_Ratio    =>
+                    Prunt.Input_Shapers.Shaper_Damping_Ratio
+                      (Get_Dimensionless (Value, "Damping_Ratio", 0.001, 0.999))));
+         elsif Value.Get ("Kind") = "Extra_Insensitive" then
+            Validate_Object_Fields
+              (Value,
+               ["Kind",
+                "Selected",
+                "Shaper_Frequency",
+                "Damping_Ratio",
+                "Residual_Vibration_Level",
+                "Number_Of_Humps"]);
+
+            return
+              (Kind => EI,
+               EI   =>
+                 (Shaper_Frequency         => Get_Dimensionless (Value, "Shaper_Frequency", 1.0E-10, 1.0E100) * hertz,
+                  Damping_Ratio            =>
+                    Prunt.Input_Shapers.Shaper_Damping_Ratio
+                      (Get_Dimensionless (Value, "Damping_Ratio", 0.001, 0.999)),
+                  Residual_Vibration_Level =>
+                    Prunt.Input_Shapers.Residual_Vibration_Level
+                      (Get_Dimensionless (Value, "Residual_Vibration_Level", 0.001, 0.999)),
+                  Number_Of_Humps          =>
+                    Prunt.Input_Shapers.Extra_Insensitive_Humps_Count (Get_Integer (Value, "Number_Of_Humps", 1, 3))));
+         else
+            raise Gcode_Bad_Inputs_Error
+              with "Kind must be Zero_Vibration, Modified_Zero_Vibration or Extra_Insensitive.";
+         end if;
+      end Parse_Mode;
+
+      function Get_Mode (Value : JSON.JSON_Value; Name : Virtual_String) return User_Config_Input_Shaping_Mode is
+         Name_Image : constant String := Conversions.To_UTF_8_String (Name);
+      begin
+         if not Value.Has_Field (Name) then
+            raise Gcode_Bad_Inputs_Error with "JSON is missing required field """ & Name_Image & """.";
+         elsif Value.Get (Name).Kind /= JSON.JSON_Object_Type then
+            raise Gcode_Bad_Inputs_Error with Name_Image & " must be an object.";
+         elsif not Value.Get (Name).Has_Field ("Kind") then
+            raise Gcode_Bad_Inputs_Error with "Kind field is missing from " & Name_Image & ".";
+         elsif Value.Get (Name).Get ("Kind").Kind /= JSON.JSON_String_Type then
+            raise Gcode_Bad_Inputs_Error with "Kind field is not string in " & Name_Image & ".";
+         end if;
+
+         begin
+            return Parse_Mode (Value.Get (Name));
+         exception
+            when Error : Gcode_Bad_Inputs_Error =>
+               raise Gcode_Bad_Inputs_Error with Name_Image & ": " & Ada.Exceptions.Exception_Message (Error);
+         end;
+      end Get_Mode;
+
       JSON_Result : constant JSON.Read_Result := JSON.Read (Value);
       Payload     : JSON.JSON_Value;
    begin
@@ -258,35 +447,31 @@ package body Prunt.Default_Modules.Input_Shapers is
       if Payload.Get ("Kind") = "No_Shaper" then
          Validate_Object_Fields (Payload, ["Kind"]);
          return (Kind => No_Shaper, No_Shaper => (null record));
-      elsif Payload.Get ("Kind") = "Zero_Vibration" then
-         Validate_Object_Fields
-           (Payload, ["Kind", "Selected", "Shaper_Frequency", "Damping_Ratio", "Number_Of_Derivatives"]);
+      elsif Payload.Get ("Kind") = "Zero_Vibration"
+        or else Payload.Get ("Kind") = "Modified_Zero_Vibration"
+        or else Payload.Get ("Kind") = "Extra_Insensitive"
+      then
+         declare
+            Mode : constant User_Config_Input_Shaping_Mode := Parse_Mode (Payload);
+         begin
+            case Mode.Kind is
+               when ZV  =>
+                  return (Kind => ZV, ZV => Mode.ZV);
+
+               when MZV =>
+                  return (Kind => MZV, MZV => Mode.MZV);
+
+               when EI  =>
+                  return (Kind => EI, EI => Mode.EI);
+            end case;
+         end;
+      elsif Payload.Get ("Kind") = "Two_Mode" then
+         Validate_Object_Fields (Payload, ["Kind", "Selected", "First_Mode", "Second_Mode"]);
 
          return
-           (Kind => ZV,
-            ZV   =>
-              (Shaper_Frequency      => Get_Dimensionless (Payload, "Shaper_Frequency", 1.0E-10, 1.0E100) * hertz,
-               Damping_Ratio         =>
-                 Prunt.Input_Shapers.Shaper_Damping_Ratio (Get_Dimensionless (Payload, "Damping_Ratio", 0.001, 0.999)),
-               Number_Of_Derivatives =>
-                 Prunt.Input_Shapers.Zero_Vibration_Deriviatives_Count
-                   (Get_Integer (Payload, "Number_Of_Derivatives", 0, 3))));
-      elsif Payload.Get ("Kind") = "Extra_Insensitive" then
-         Validate_Object_Fields
-           (Payload,
-            ["Kind", "Selected", "Shaper_Frequency", "Damping_Ratio", "Residual_Vibration_Level", "Number_Of_Humps"]);
-
-         return
-           (Kind => EI,
-            EI   =>
-              (Shaper_Frequency         => Get_Dimensionless (Payload, "Shaper_Frequency", 1.0E-10, 1.0E100) * hertz,
-               Damping_Ratio            =>
-                 Prunt.Input_Shapers.Shaper_Damping_Ratio (Get_Dimensionless (Payload, "Damping_Ratio", 0.001, 0.999)),
-               Residual_Vibration_Level =>
-                 Prunt.Input_Shapers.Residual_Vibration_Level
-                   (Get_Dimensionless (Payload, "Residual_Vibration_Level", 0.001, 0.999)),
-               Number_Of_Humps          =>
-                 Prunt.Input_Shapers.Extra_Insensitive_Humps_Count (Get_Integer (Payload, "Number_Of_Humps", 1, 3))));
+           (Kind     => Two_Mode,
+            Two_Mode =>
+              (First_Mode => Get_Mode (Payload, "First_Mode"), Second_Mode => Get_Mode (Payload, "Second_Mode")));
       elsif Payload.Get ("Kind") = "Pressure_Advance" then
          Validate_Object_Fields
            (Payload,
@@ -325,8 +510,7 @@ package body Prunt.Default_Modules.Input_Shapers is
    begin
       for Axis in Axis_Name loop
          declare
-            Method  : User_Config_Input_Shaping_Method renames Shaping_Config.Input_Shaping (Axis);
-            Message : constant String := Frequency_Error (Method);
+            Method : User_Config_Input_Shaping_Method renames Shaping_Config.Input_Shaping (Axis);
          begin
             if Method.Kind = Pressure_Advance and then not Pressure_Advance_Allowed_Axes (Axis) then
                Report_Config_Error
@@ -334,13 +518,61 @@ package body Prunt.Default_Modules.Input_Shapers is
                   "Pressure advance is not supported on an axis that shares a motor with another axis.");
             end if;
 
-            if Message /= "" then
-               Report_Config_Error
-                 ((if Method.Kind = ZV
-                   then My_Config_Paths.Root.Input_Shaping (Axis).ZV.Shaper_Frequency
-                   else My_Config_Paths.Root.Input_Shaping (Axis).EI.Shaper_Frequency),
-                  +Message);
-            end if;
+            case Method.Kind is
+               when ZV | MZV | EI                =>
+                  declare
+                     Message : constant String := Frequency_Error (Method);
+                  begin
+                     if Message /= "" then
+                        Report_Config_Error
+                          ((case Method.Kind is
+                              when ZV                                      =>
+                                My_Config_Paths.Root.Input_Shaping (Axis).ZV.Shaper_Frequency,
+                              when MZV                                     =>
+                                My_Config_Paths.Root.Input_Shaping (Axis).MZV.Shaper_Frequency,
+                              when EI                                      =>
+                                My_Config_Paths.Root.Input_Shaping (Axis).EI.Shaper_Frequency,
+                              when No_Shaper | Two_Mode | Pressure_Advance =>
+                                raise Program_Error with "A shaper without one frequency."),
+                           +Message);
+                     end if;
+                  end;
+
+               when Two_Mode                     =>
+                  declare
+                     First_Message  : constant String :=
+                       Mode_Frequency_Error (Build_Mode_Parameters (Method.Two_Mode.First_Mode), In_Two_Mode => True);
+                     Second_Message : constant String :=
+                       Mode_Frequency_Error (Build_Mode_Parameters (Method.Two_Mode.Second_Mode), In_Two_Mode => True);
+                  begin
+                     if First_Message /= "" then
+                        Report_Config_Error
+                          ((case Method.Two_Mode.First_Mode.Kind is
+                              when ZV  =>
+                                My_Config_Paths.Root.Input_Shaping (Axis).Two_Mode.First_Mode.ZV.Shaper_Frequency,
+                              when MZV =>
+                                My_Config_Paths.Root.Input_Shaping (Axis).Two_Mode.First_Mode.MZV.Shaper_Frequency,
+                              when EI  =>
+                                My_Config_Paths.Root.Input_Shaping (Axis).Two_Mode.First_Mode.EI.Shaper_Frequency),
+                           +First_Message);
+                     end if;
+
+                     if Second_Message /= "" then
+                        Report_Config_Error
+                          ((case Method.Two_Mode.Second_Mode.Kind is
+                              when ZV  =>
+                                My_Config_Paths.Root.Input_Shaping (Axis).Two_Mode.Second_Mode.ZV.Shaper_Frequency,
+                              when MZV =>
+                                My_Config_Paths.Root.Input_Shaping (Axis).Two_Mode.Second_Mode.MZV.Shaper_Frequency,
+                              when EI  =>
+                                My_Config_Paths.Root.Input_Shaping (Axis).Two_Mode.Second_Mode.EI.Shaper_Frequency),
+                           +Second_Message);
+                     end if;
+                  end;
+
+               when No_Shaper | Pressure_Advance =>
+                  null;
+            end case;
          end;
       end loop;
    end Report_Config_Errors;

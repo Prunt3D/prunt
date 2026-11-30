@@ -393,10 +393,16 @@ package body Prunt.Step_Generator_Shaping_Test is
          procedure Wait_Until_Idle (Index : Command_Index) is null;
       begin
          Params.Axial_Shapers (Y_Axis) :=
-           (Kind                         => Input_Shapers.Zero_Vibration,
-            Zero_Vibration_Frequency     => 7.3 * hertz,
-            Zero_Vibration_Damping_Ratio => 0.1,
-            Zero_Vibration_Deriviatives  => 3);
+           (Kind        => Input_Shapers.Two_Mode,
+            First_Mode  =>
+              (Kind                         => Input_Shapers.Zero_Vibration,
+               Zero_Vibration_Frequency     => 7.3 * hertz,
+               Zero_Vibration_Damping_Ratio => 0.1,
+               Zero_Vibration_Deriviatives  => 3),
+            Second_Mode =>
+              (Kind                                  => Input_Shapers.Modified_Zero_Vibration,
+               Modified_Zero_Vibration_Frequency     => 11.9 * hertz,
+               Modified_Zero_Vibration_Damping_Ratio => 0.1));
          Params.Axial_Shapers (Z_Axis) :=
            (Kind                                 => Input_Shapers.Extra_Insensitive,
             Extra_Insensitive_Frequency          => 5.7 * hertz,

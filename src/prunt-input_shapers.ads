@@ -28,9 +28,44 @@ package Prunt.Input_Shapers is
 
    type Zero_Vibration_Deriviatives_Count is range 0 .. 3 with Annotate => (Prunt_Config, User_Config);
    type Extra_Insensitive_Humps_Count is range 1 .. 3 with Annotate => (Prunt_Config, User_Config);
-   type Modified_Zero_Vibration_Impulses_Count is range 2 .. 3 with Annotate => (Prunt_Config, User_Config);
 
-   type Shaper_Kind is (No_Shaper, Zero_Vibration, Extra_Insensitive, Pressure_Advance);
+   type Shaper_Kind is
+     (No_Shaper, Zero_Vibration, Modified_Zero_Vibration, Extra_Insensitive, Two_Mode, Pressure_Advance);
+
+   subtype Single_Mode_Shaper_Kind is Shaper_Kind range Zero_Vibration .. Extra_Insensitive;
+   --  The shapers which cancel the vibration of one mode, and which a Two_Mode shaper combines.
+
+   type Single_Mode_Parameters (Kind : Single_Mode_Shaper_Kind := Zero_Vibration) is record
+      --  The components of the Shaper_Parameters of the same kind, which cannot hold its own type for Two_Mode.
+      case Kind is
+         when Zero_Vibration =>
+            Zero_Vibration_Frequency     : Frequency;
+            Zero_Vibration_Damping_Ratio : Shaper_Damping_Ratio;
+            Zero_Vibration_Deriviatives  : Zero_Vibration_Deriviatives_Count;
+
+         when Modified_Zero_Vibration =>
+            Modified_Zero_Vibration_Frequency     : Frequency;
+            Modified_Zero_Vibration_Damping_Ratio : Shaper_Damping_Ratio;
+
+         when Extra_Insensitive =>
+            Extra_Insensitive_Frequency          : Frequency;
+            Extra_Insensitive_Damping_Ratio      : Shaper_Damping_Ratio;
+            Extra_Insensitive_Humps              : Extra_Insensitive_Humps_Count;
+            Extra_Insensitive_Residual_Vibration : Residual_Vibration_Level;
+      end case;
+   end record;
+
+   function Mode_Frequency (Mode : Single_Mode_Parameters) return Frequency
+   is (case Mode.Kind is
+         when Zero_Vibration          => Mode.Zero_Vibration_Frequency,
+         when Modified_Zero_Vibration => Mode.Modified_Zero_Vibration_Frequency,
+         when Extra_Insensitive       => Mode.Extra_Insensitive_Frequency);
+
+   function Mode_Damping_Ratio (Mode : Single_Mode_Parameters) return Shaper_Damping_Ratio
+   is (case Mode.Kind is
+         when Zero_Vibration          => Mode.Zero_Vibration_Damping_Ratio,
+         when Modified_Zero_Vibration => Mode.Modified_Zero_Vibration_Damping_Ratio,
+         when Extra_Insensitive       => Mode.Extra_Insensitive_Damping_Ratio);
 
    type Shaper_Parameters (Kind : Shaper_Kind := No_Shaper) is record
       case Kind is
@@ -42,11 +77,20 @@ package Prunt.Input_Shapers is
             Zero_Vibration_Damping_Ratio : Shaper_Damping_Ratio;
             Zero_Vibration_Deriviatives  : Zero_Vibration_Deriviatives_Count;
 
+         when Modified_Zero_Vibration =>
+            Modified_Zero_Vibration_Frequency     : Frequency;
+            Modified_Zero_Vibration_Damping_Ratio : Shaper_Damping_Ratio;
+
          when Extra_Insensitive =>
             Extra_Insensitive_Frequency          : Frequency;
             Extra_Insensitive_Damping_Ratio      : Shaper_Damping_Ratio;
             Extra_Insensitive_Humps              : Extra_Insensitive_Humps_Count;
             Extra_Insensitive_Residual_Vibration : Residual_Vibration_Level;
+
+         when Two_Mode =>
+            First_Mode  : Single_Mode_Parameters;
+            Second_Mode : Single_Mode_Parameters;
+            --  The shaper which cancels both modes is the convolution of the shapers of each.
 
          when Pressure_Advance =>
             Pressure_Advance_Time                   : Time;
@@ -55,6 +99,47 @@ package Prunt.Input_Shapers is
             Pressure_Advance_Smooth_Levels          : Positive;
       end case;
    end record;
+
+   function To_Shaper_Parameters (Mode : Single_Mode_Parameters) return Shaper_Parameters
+   is (case Mode.Kind is
+         when Zero_Vibration          =>
+           (Kind                         => Zero_Vibration,
+            Zero_Vibration_Frequency     => Mode.Zero_Vibration_Frequency,
+            Zero_Vibration_Damping_Ratio => Mode.Zero_Vibration_Damping_Ratio,
+            Zero_Vibration_Deriviatives  => Mode.Zero_Vibration_Deriviatives),
+         when Modified_Zero_Vibration =>
+           (Kind                                  => Modified_Zero_Vibration,
+            Modified_Zero_Vibration_Frequency     => Mode.Modified_Zero_Vibration_Frequency,
+            Modified_Zero_Vibration_Damping_Ratio => Mode.Modified_Zero_Vibration_Damping_Ratio),
+         when Extra_Insensitive       =>
+           (Kind                                 => Extra_Insensitive,
+            Extra_Insensitive_Frequency          => Mode.Extra_Insensitive_Frequency,
+            Extra_Insensitive_Damping_Ratio      => Mode.Extra_Insensitive_Damping_Ratio,
+            Extra_Insensitive_Humps              => Mode.Extra_Insensitive_Humps,
+            Extra_Insensitive_Residual_Vibration => Mode.Extra_Insensitive_Residual_Vibration));
+   --  Return the shaper which cancels Mode alone.
+
+   function To_Single_Mode_Parameters (Parameters : Shaper_Parameters) return Single_Mode_Parameters
+   is (case Parameters.Kind is
+         when Zero_Vibration          =>
+           (Kind                         => Zero_Vibration,
+            Zero_Vibration_Frequency     => Parameters.Zero_Vibration_Frequency,
+            Zero_Vibration_Damping_Ratio => Parameters.Zero_Vibration_Damping_Ratio,
+            Zero_Vibration_Deriviatives  => Parameters.Zero_Vibration_Deriviatives),
+         when Modified_Zero_Vibration =>
+           (Kind                                  => Modified_Zero_Vibration,
+            Modified_Zero_Vibration_Frequency     => Parameters.Modified_Zero_Vibration_Frequency,
+            Modified_Zero_Vibration_Damping_Ratio => Parameters.Modified_Zero_Vibration_Damping_Ratio),
+         when Extra_Insensitive       =>
+           (Kind                                 => Extra_Insensitive,
+            Extra_Insensitive_Frequency          => Parameters.Extra_Insensitive_Frequency,
+            Extra_Insensitive_Damping_Ratio      => Parameters.Extra_Insensitive_Damping_Ratio,
+            Extra_Insensitive_Humps              => Parameters.Extra_Insensitive_Humps,
+            Extra_Insensitive_Residual_Vibration => Parameters.Extra_Insensitive_Residual_Vibration),
+         when others                  =>
+           raise Constraint_Error with "Only a single-mode shaper converts to Single_Mode_Parameters.")
+   with Pre => Parameters.Kind in Single_Mode_Shaper_Kind;
+   --  Return the mode which the single-mode shaper Parameters cancels.
 
    type Axial_Shaper_Parameters is array (Axis_Name) of Shaper_Parameters;
 

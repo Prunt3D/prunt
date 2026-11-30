@@ -63,7 +63,7 @@ private
 
       Shaper_Frequency : Frequency range 1.0E-10 * hertz .. 1.0E100 * hertz := 1.0 * hertz;
       --  Resonant frequency of this axis (in Hz), typically found from a ringing test print or accelerometer
-      --  measurement. Stored separately for each shaper type (not copied when switching to `EI`).
+      --  measurement. Stored separately for each shaper type (not copied when switching to `MZV` or `EI`).
 
       Damping_Ratio : Prunt.Input_Shapers.Shaper_Damping_Ratio range 0.001 .. 0.999 := 0.1;
       --  Estimated mechanical damping ratio of the axis (`0.1` is a standard default for most 3D printers). Stored
@@ -72,6 +72,23 @@ private
       Number_Of_Derivatives : Prunt.Input_Shapers.Zero_Vibration_Deriviatives_Count := 0;
       --  Robustness against frequency error: `0` = **ZV** (sharpest corners, narrowest frequency band), `1` = **ZVD**
       --  (good general balance), `2` = **ZVDD**, `3` = **ZVDDD** (widest band, most smoothing).
+   end record
+   with Annotate => (Prunt_Config, User_Config);
+
+   type User_Config_Input_Shaping_MZV is record
+      --  Cancel ringing (ghosting) on this axis with a **Modified Zero Vibration (MZV)** input shaper, the same shaper
+      --  as Klipper's `mzv`. MZV sits between ZV and ZVD: it lasts 3/4 of the ringing period, against 1/2 for ZV and
+      --  a whole period for ZVD, and with a damping ratio of `0.1` it keeps ringing below 5% over a band of
+      --  frequencies about 13% wide, against about 8% for ZV and 34% for ZVD.
+
+      Shaper_Frequency : Frequency range 1.0E-10 * hertz .. 1.0E100 * hertz := 1.0 * hertz;
+      --  Resonant frequency of this axis (in Hz), typically found from a ringing test print or accelerometer
+      --  measurement. A frequency measured for Klipper's `mzv` shaper can be used as is. Stored separately for each
+      --  shaper type (not copied when switching to `ZV` or `EI`).
+
+      Damping_Ratio : Prunt.Input_Shapers.Shaper_Damping_Ratio range 0.001 .. 0.999 := 0.1;
+      --  Estimated mechanical damping ratio of the axis (`0.1` is a standard default for most 3D printers). Stored
+      --  separately for each shaper type.
    end record
    with Annotate => (Prunt_Config, User_Config);
 
@@ -85,7 +102,7 @@ private
 
       Shaper_Frequency : Frequency range 1.0E-10 * hertz .. 1.0E100 * hertz := 1.0 * hertz;
       --  Resonant frequency of this axis (in Hz). Stored separately for each shaper type (not copied when switching to
-      --  `ZV`).
+      --  `ZV` or `MZV`).
 
       Damping_Ratio : Prunt.Input_Shapers.Shaper_Damping_Ratio range 0.001 .. 0.999 := 0.1;
       --  Estimated mechanical damping ratio of the axis (`0.1` is a standard default for most 3D printers). Stored
@@ -98,6 +115,39 @@ private
       Number_Of_Humps : Prunt.Input_Shapers.Extra_Insensitive_Humps_Count := 1;
       --  Broadness of vibration suppression: `1` = **EI** (recommended starting point), `2` = **2HEI**, `3` = **3HEI**
       --  (widest suppression band, most corner smoothing).
+   end record
+   with Annotate => (Prunt_Config, User_Config);
+
+   type User_Config_Input_Shaping_Mode_Kind is (ZV, MZV, EI) with Annotate => (Prunt_Config, User_Config);
+
+   type User_Config_Input_Shaping_Mode (Kind : User_Config_Input_Shaping_Mode_Kind := ZV) is record
+      --  Choose the input shaper which cancels this resonance. Each is set up as when it is the only shaper on the
+      --  axis.
+
+      case Kind is
+         when ZV =>
+            ZV : User_Config_Input_Shaping_ZV;
+
+         when MZV =>
+            MZV : User_Config_Input_Shaping_MZV;
+
+         when EI =>
+            EI : User_Config_Input_Shaping_EI;
+      end case;
+   end record
+   with Annotate => (Prunt_Config, User_Config);
+
+   type User_Config_Input_Shaping_Two_Mode is record
+      --  Cancel ringing at two separate resonant frequencies on this axis, such as a belt resonance and a frame
+      --  resonance, by applying one input shaper for each, one after the other. Use this only when a resonance
+      --  measurement shows two distinct peaks which one shaper does not cover: the combined shaper lasts as long as
+      --  both shapers together, so it rounds corners more than either alone.
+
+      First_Mode : User_Config_Input_Shaping_Mode;
+      --  Shaper for one of the two resonances. The order of the two modes does not matter.
+
+      Second_Mode : User_Config_Input_Shaping_Mode;
+      --  Shaper for the other resonance.
    end record
    with Annotate => (Prunt_Config, User_Config);
 
@@ -132,12 +182,13 @@ private
    end record
    with Annotate => (Prunt_Config, User_Config);
 
-   type User_Config_Input_Shaping_Method_Kind is (No_Shaper, ZV, EI, Pressure_Advance)
+   type User_Config_Input_Shaping_Method_Kind is (No_Shaper, ZV, MZV, EI, Two_Mode, Pressure_Advance)
    with Annotate => (Prunt_Config, User_Config);
 
    type User_Config_Input_Shaping_Method (Kind : User_Config_Input_Shaping_Method_Kind := No_Shaper) is record
-      --  Choose an input shaper (`ZV` or `EI` to reduce ringing on motion axes) or `Pressure Advance` (to compensate
-      --  for nozzle pressure lag on the extruder). Can also be changed at runtime with
+      --  Choose an input shaper (`ZV`, `MZV` or `EI` to reduce ringing on motion axes, or `Two Mode` to combine two of
+      --  them for an axis with two resonances) or `Pressure Advance` (to compensate for nozzle pressure lag on the
+      --  extruder). Can also be changed at runtime with
       --  [M493](gcode:Input_Shapers.Configure_Input_Shaping).
 
       case Kind is
@@ -147,8 +198,14 @@ private
          when ZV =>
             ZV : User_Config_Input_Shaping_ZV;
 
+         when MZV =>
+            MZV : User_Config_Input_Shaping_MZV;
+
          when EI =>
             EI : User_Config_Input_Shaping_EI;
+
+         when Two_Mode =>
+            Two_Mode : User_Config_Input_Shaping_Two_Mode;
 
          when Pressure_Advance =>
             Pressure_Advance : User_Config_Input_Shaping_Pressure_Advance;
@@ -232,8 +289,15 @@ private
    --  Zero Vibration (ZV/ZVD/ZVDD/ZVDDD): `M493 P"Prunt" X'{"Kind": "Zero_Vibration", "Shaper_Frequency": 40.0,
    --  "Damping_Ratio": 0.1, "Number_Of_Derivatives": 1}'`
    --
+   --  Modified Zero Vibration (MZV): `M493 P"Prunt" X'{"Kind": "Modified_Zero_Vibration", "Shaper_Frequency": 40.0,
+   --  "Damping_Ratio": 0.1}'`
+   --
    --  Extra Insensitive (EI/2HEI/3HEI): `M493 P"Prunt" Y'{"Kind": "Extra_Insensitive", "Shaper_Frequency": 40.0,
    --  "Damping_Ratio": 0.1, "Residual_Vibration_Level": 0.05, "Number_Of_Humps": 1}'`
+   --
+   --  Two modes, each given as one of the shapers above: `M493 P"Prunt" Y'{"Kind": "Two_Mode", "First_Mode": {"Kind":
+   --  "Modified_Zero_Vibration", "Shaper_Frequency": 40.0, "Damping_Ratio": 0.1}, "Second_Mode": {"Kind":
+   --  "Zero_Vibration", "Shaper_Frequency": 75.0, "Damping_Ratio": 0.1, "Number_Of_Derivatives": 0}}'`
    --
    --  Pressure Advance: `M493 P"Prunt" E'{"Kind": "Pressure_Advance", "Pressure_Advance_Time": 0.03,
    --  "Pressure_Advance_Smooth_Time": 0.02, "Smooth_Added_Part_Only": false, "Smoothing_Levels": 2}'`

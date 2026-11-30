@@ -17,9 +17,9 @@
 --  SOFTWARE.
 --------------------------------------------------
 
---  This package provides implementations for basic input shapers such as Zero Vibration (ZV) and Extra Insensitive
---  (EI) shapers. These shapers work by convolving the input signal with a sequence of impulses to cancel out system
---  vibrations.
+--  This package provides implementations for basic input shapers such as Zero Vibration (ZV), Modified Zero Vibration
+--  (MZV) and Extra Insensitive (EI) shapers, and Two_Mode shapers which combine two of them. These shapers work by
+--  convolving the input signal with a sequence of impulses to cancel out system vibrations.
 
 pragma Extensions_Allowed (On);
 
@@ -27,7 +27,8 @@ with Prunt.Input_Shapers.Shapers;
 
 package Prunt.Input_Shapers.Basic_Shapers is
 
-   type Impulse_Index is range 1 .. 5;
+   type Impulse_Index is range 1 .. 25;
+   --  A single-mode shaper has at most 5 impulses, and a Two_Mode shaper at most one for each pair of theirs.
 
    type Basic_Shaper
      (Input_Offset   : Cycle_Count;
@@ -41,25 +42,36 @@ package Prunt.Input_Shapers.Basic_Shapers is
    --  about this many samples, and Shapers.Create another of up to the same size to keep the axes in step, for every
    --  axis of every block. A very low frequency would otherwise need more memory than any host has.
 
+   Maximum_Mode_Delay : constant Cycle_Count := Maximum_Delay / 2;
+   --  The longest delay which either mode of a Two_Mode shaper may give its last impulse, so that their convolution,
+   --  whose last impulse is delayed by the sum of the two, stays within Maximum_Delay. Halving the limit only matters
+   --  below about 0.04 Hz, far below any printer's resonances.
+
    function Minimum_Frequency (Parameters : Shaper_Parameters; Interpolation_Time : Time) return Frequency
    with
      Pre =>
        (case Parameters.Kind is
-          when Zero_Vibration => Parameters.Zero_Vibration_Damping_Ratio < 1.0,
-          when Extra_Insensitive => Parameters.Extra_Insensitive_Damping_Ratio < 1.0,
-          when others => False);
+          when Zero_Vibration          => Parameters.Zero_Vibration_Damping_Ratio < 1.0,
+          when Modified_Zero_Vibration => Parameters.Modified_Zero_Vibration_Damping_Ratio < 1.0,
+          when Extra_Insensitive       => Parameters.Extra_Insensitive_Damping_Ratio < 1.0,
+          when others                  => False);
    --  Return the lowest frequency which Create accepts with the other values of Parameters. A lower frequency would
    --  delay the last impulse by more than Maximum_Delay cycles. With a damping ratio of 1.0 Create accepts no
    --  frequency.
 
+   function Minimum_Two_Mode_Frequency (Mode : Single_Mode_Parameters; Interpolation_Time : Time) return Frequency
+   with Pre => Mode_Damping_Ratio (Mode) < 1.0;
+   --  Return the lowest frequency which Create accepts for Mode, with its other values, as either mode of a Two_Mode
+   --  shaper. A lower frequency would delay the last impulse of Mode by more than Maximum_Mode_Delay cycles.
+
    function Is_Supported (Parameters : Shaper_Parameters; Interpolation_Time : Time) return Boolean
-   with Pre => Parameters.Kind in No_Shaper | Zero_Vibration | Extra_Insensitive;
-   --  Return whether Create accepts Parameters, which it does unless their damping ratio is 1.0 or their frequency is
-   --  below Minimum_Frequency.
+   with Pre => Parameters.Kind in No_Shaper | Single_Mode_Shaper_Kind | Two_Mode;
+   --  Return whether Create accepts Parameters, which it does unless a damping ratio is 1.0 or a frequency is below
+   --  Minimum_Frequency, or below Minimum_Two_Mode_Frequency for a mode of a Two_Mode shaper.
 
    function Create
      (Parameters : Shaper_Parameters; Interpolation_Time : Time; Start_Position : Length) return Basic_Shaper
-   with Pre => Parameters.Kind in No_Shaper | Zero_Vibration | Extra_Insensitive;
+   with Pre => Parameters.Kind in No_Shaper | Single_Mode_Shaper_Kind | Two_Mode;
    --  Construct an impulse shaper initialized to Start_Position for the requested sampling interval. Raises
    --  Constraint_Error if Parameters are not supported, so check Is_Supported before accepting them.
 
