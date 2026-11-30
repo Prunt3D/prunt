@@ -1,0 +1,25 @@
+{
+  "description": "Run a file that selects tool zero with bare T0 lines, as slicers emit them, and check that selecting another tool ends the file there, on the machine and in the estimate.",
+  "config": {},
+  "actions": [
+    { "kind": "submit_gcode", "command": "G28" },
+    { "kind": "wait_idle", "timeout_s": 5.0 },
+    {
+      "kind": "submit_gcode_file",
+      "commands": [
+        "T0",
+        "G1 X10 F3000",
+        "t0 ; Lowercase, with a comment.",
+        "G1 X20",
+        "T1",
+        "G1 X40"
+      ]
+    },
+    { "kind": "wait_idle", "timeout_s": 30.0 }
+  ],
+  "expect": {
+    "final_position": { "X": 20.0, "Y": 0.0, "Z": 0.0, "E": 0.0 },
+    "position_tolerance": 0.05,
+    "estimate": { "time_matches_samples_within": 0.005, "unknown_waits": 0, "problem_line": 5 }
+  }
+}

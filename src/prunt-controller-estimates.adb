@@ -1280,7 +1280,10 @@ package body Estimates is
             declare
                Args : Gcode_Arguments.Arguments := Gcode_Arguments.Parse_Arguments (Text);
             begin
-               if not Line_Is_Empty (Args) then
+               if Line_Is_Tool_Selection (Args) then
+                  Select_Tool (Args);
+                  Gcode_Arguments.Validate_All_Consumed (Args);
+               elsif not Line_Is_Empty (Args) then
                   declare
                      Identifier  : constant Gcode_Command_Identifier := Extract_Command_Identifier (Args);
                      Module_Name : constant Virtual_String :=

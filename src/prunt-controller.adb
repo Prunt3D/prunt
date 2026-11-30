@@ -491,6 +491,14 @@ package body Prunt.Controller is
    function Line_Is_Empty (Args : Gcode_Arguments.Arguments) return Boolean;
    --  Return whether a parsed line has no arguments, such as a blank or comment-only line.
 
+   function Line_Is_Tool_Selection (Args : Gcode_Arguments.Arguments) return Boolean;
+   --  Return whether a parsed line selects a tool: a T parameter with no G or M command identifier, such as the bare
+   --  `T0` that many slicers put on a line of its own.
+
+   procedure Select_Tool (Args : in out Gcode_Arguments.Arguments);
+   --  Consume the tool number of a line that Line_Is_Tool_Selection accepts. Only tool zero exists, so selecting it
+   --  does nothing and selecting any other tool raises Gcode_Bad_Inputs_Error.
+
    function Extract_Command_Identifier (Args : in out Gcode_Arguments.Arguments) return Gcode_Command_Identifier;
    --  Consume and return the line's single G or M command identifier.
 
@@ -505,6 +513,20 @@ package body Prunt.Controller is
 
       return True;
    end Line_Is_Empty;
+
+   function Line_Is_Tool_Selection (Args : Gcode_Arguments.Arguments) return Boolean is
+      use type Gcode_Arguments.Argument_Kind;
+   begin
+      return
+        Gcode_Arguments.Kind (Args, 'T') /= Gcode_Arguments.Non_Existent_Kind
+        and then Gcode_Arguments.Kind (Args, 'G') = Gcode_Arguments.Non_Existent_Kind
+        and then Gcode_Arguments.Kind (Args, 'M') = Gcode_Arguments.Non_Existent_Kind;
+   end Line_Is_Tool_Selection;
+
+   procedure Select_Tool (Args : in out Gcode_Arguments.Arguments) is
+   begin
+      Validate_Tool_Zero (Gcode_Arguments.Consume_Integer (Args, 'T'));
+   end Select_Tool;
 
    function Extract_Command_Identifier (Args : in out Gcode_Arguments.Arguments) return Gcode_Command_Identifier is
       use type Gcode_Arguments.Argument_Kind;
@@ -2507,7 +2529,11 @@ package body Prunt.Controller is
                return;
             end if;
 
-            Dispatch_Gcode_Command (Args, Planner);
+            if Line_Is_Tool_Selection (Args) then
+               Select_Tool (Args);
+            else
+               Dispatch_Gcode_Command (Args, Planner);
+            end if;
 
             Gcode_Arguments.Validate_All_Consumed (Args);
          end Process_Gcode_Line;
