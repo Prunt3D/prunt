@@ -1,8 +1,10 @@
 #!/bin/bash
 # Verify Prunt's SPARK units with GNATprove: the feedrate profile generator (Prunt.Motion_Planner.Trajectory), the
 # stereographic corner blender (Prunt.Motion_Planner.Stereographic_Curves and its Geometry child, with the proved
-# kernel Prunt.Motion_Planner.Stereographic_Kernel), the real-number model both use (Prunt.Motion_Planner.Reals) and
-# the eigenvalue solver which finds the blender's poles (Prunt.LAPACK). In two steps:
+# kernel Prunt.Motion_Planner.Stereographic_Kernel), the real-number model both use (Prunt.Motion_Planner.Reals),
+# the eigenvalue solver which finds the blender's poles (Prunt.LAPACK) and the heater program interpreter that boards
+# run (Prunt_Thermal_Programs, a generic proved through Prunt_Thermal_Programs_Proof, see docs/thermal_control.md).
+# In two steps:
 #
 #   1. flow analysis of every SPARK unit (SPARK legality, initialization, aliasing, termination);
 #   2. proof of every SPARK unit.
@@ -30,7 +32,7 @@ alr -n build
 
 units=""
 for spec in src/prunt-motion_planner-reals.ads src/prunt-motion_planner-trajectory*.ads \
-   src/prunt-motion_planner-stereographic_*.ads src/prunt-lapack*.ads; do
+   src/prunt-motion_planner-stereographic_*.ads src/prunt-lapack*.ads src/prunt_thermal_programs_proof.ads; do
    body=${spec%.ads}.adb
    if [ -f "$body" ]; then
       units="$units ${body#src/}"
