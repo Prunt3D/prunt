@@ -302,8 +302,7 @@ package body Estimates is
    protected body Registry is
       procedure Load (Instances : Module_Instance_Maps.Map) is
       begin
-         Preparers.Clear;
-         Validators.Clear;
+         Clear;
          for Instance of Instances loop
             if Instance.Get.Element.all in My_Modules.Motion_Preparer'Class then
                Preparers.Append (Instance);
@@ -316,7 +315,15 @@ package body Estimates is
 
       procedure Clear is
       begin
+         --  Clear alone may keep the elements in the vector's storage, and with them the estimation instances, which
+         --  refer to the configuration snapshot that the next start releases.
+         for Instance of Preparers loop
+            Instance := My_Modules.Module_Instance_Shared_Pointers.Null_Ref;
+         end loop;
          Preparers.Clear;
+         for Instance of Validators loop
+            Instance := My_Modules.Module_Instance_Shared_Pointers.Null_Ref;
+         end loop;
          Validators.Clear;
       end Clear;
 
@@ -1372,6 +1379,8 @@ package body Estimates is
       Last_Recorded  : Planner_Corner_ID;
       Text           : Virtual_String;
       Problem        : Boolean := False;
+      Finished       : Boolean := False;
+      --  Whether Store.Finish has ended the pass.
 
       procedure Record_Corners (Line : File_Line_Count);
       --  Record the line of the corners queued since the last call.
@@ -1504,26 +1513,36 @@ package body Estimates is
       Store.Finish
         (Item.Generation,
          (if Stop_Requested then Cancelled elsif Pass_Failed or else Problem then Stopped_Early else Completed));
+      Finished := True;
       if not Refinement then
          My_Logger.Log (Summary);
       end if;
    exception
       when E : others =>
-         Problem := True;
-         Store.Report_Problem
-           (Reading_Line,
-            "Internal error while estimating: " & Exception_Occurrence_Holders.Exception_Information_Text (E));
-         Pass_Failed := True;
-         Requests.Release_Producer;
-         begin
-            Tear_Down;
-         exception
-            when Cleanup_Error : others =>
-               My_Logger.Log
-                 ("Error while stopping a print-time estimate: "
-                  & Exception_Occurrence_Holders.Exception_Information_Text (Cleanup_Error));
-         end;
-         Store.Finish (Item.Generation, (if Refinement and then not Stop_Requested then Stopped_Early else Cancelled));
+         --  The store keeps only the first problem of the first pass, so the log is the only record of an internal
+         --  error in a later pass.
+         My_Logger.Log
+           ("Internal error while estimating "
+            & Item.File_Name
+            & ": "
+            & Exception_Occurrence_Holders.Exception_Information_Text (E));
+         if not Finished then
+            --  The pass ends early with the problem, as one whose Consumer fails does, so the estimate shows it.
+            Store.Report_Problem
+              (Reading_Line,
+               "Internal error while estimating: " & Exception_Occurrence_Holders.Exception_Information_Text (E));
+            Pass_Failed := True;
+            Requests.Release_Producer;
+            begin
+               Tear_Down;
+            exception
+               when Cleanup_Error : others =>
+                  My_Logger.Log
+                    ("Error while stopping a print-time estimate: "
+                     & Exception_Occurrence_Holders.Exception_Information_Text (Cleanup_Error));
+            end;
+            Store.Finish (Item.Generation, (if Stop_Requested then Cancelled else Stopped_Early));
+         end if;
    end Run_Pass;
 
    procedure Wait_For_Refinement (Item : Request; Refine : out Boolean);

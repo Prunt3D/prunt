@@ -276,8 +276,11 @@ package body Prunt.Controller is
 
       procedure Clear is
       begin
+         --  Clear alone may keep the elements in the vector's storage, and with them the released instances.
+         for Instance of Handlers loop
+            Instance := My_Modules.Module_Instance_Shared_Pointers.Null_Ref;
+         end loop;
          Handlers.Clear;
-         Handlers.Reserve_Capacity (0);
          Current_Revision := (if Current_Revision = Natural'Last then 0 else Current_Revision + 1);
       end Clear;
 
