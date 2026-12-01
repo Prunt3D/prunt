@@ -67,6 +67,39 @@ finish points and length denote. With `Total = Executed_Tangent_Error_Bound (Cur
 `Total` is largest for the shortest curves, and almost all of a large `Total` is the endpoint correction, which
 spreads the construction's closure error over the curve.
 
+### The compilation's arithmetic
+
+Theorems 1 to 9 are about a curve which was returned. This one is about curves which are not: it removes one of the
+ways in which a corner can fail to get one.
+
+10. **From validated roots to the residues nothing can refuse** (`Root_Quotient`, `Evaluate_Pole_Derivatives`,
+    `Compile_Axis`, postcondition of `Validate_Roots`). `Build_Rational_Representation` finds the roots of the
+    tangent's denominator D and forms a residue `Remainder(p)/D′(p)` for every root p and axis. Once
+    `Validate_Roots` has accepted the roots, that is done whatever the size of the numbers:
+
+    - `Root_Quotient`, the complex quotient, has a precondition and no way of reporting failure. It is defined for
+      every numerator which a polynomial of the compilation takes at a root within `Root_Evaluation_Limit`, 2⁴⁰,
+      and every such divisor with a part of at least 2⁻⁴⁷, and each of its calls is proved to meet that.
+    - `Evaluate_Pole_Derivatives` stops only where D′ vanishes numerically at a pole, a modulus of at most 2⁻⁴⁶,
+      which is then not a simple root to working accuracy. A derivative which does not vanish has a part of at
+      least 2⁻⁴⁷ (postcondition of `Complex_Modulus`).
+    - `Compile_Axis` has no status. The constant quotient of a chart of positive degree is within two
+      (`Lemma_Frame_Multiple`, from SPARKlib's lemma that a rounded product increases with its factor).
+    - `Validate_Roots` reports roots out of range only where one has a part beyond 2⁴⁰. A residual beyond the range
+      in which the modulus squares its parts, 2⁴⁹⁹, is compared with its tolerance after both are scaled by 2⁻⁴⁶⁰.
+
+    These were tests of operands against limits, which reported a corner numerically unsafe beyond them: a
+    derivative or a residual with a part beyond 2⁴⁹⁹, a residue's numerator beyond 2⁵¹¹. They were far above any
+    number the compilation was thought to form, and were not. A closure coefficient C₀ near zero gives D a pair of
+    roots near the ratio of the chart's two leading power coefficients, |y₇|/(256·|C₀|), and the values which the
+    polynomials take there, most of them the rounding of sums of terms as large as |y₇|²·r¹⁴ for a root r, grow
+    with the fourteenth power of the root. Corners with a helix in the planner's benchmarks have such pairs up to
+    2³⁵·⁰, with values near 2⁴³⁰. For a day in November 2026 the numerator's limit was 2⁴⁰⁰, and 25 corners of a real
+    print became numerically unsafe. With the limits at 2⁴⁹⁹ and 2⁵¹¹ a right-angle corner was refused from a pair
+    at 2³⁹, sixteen times further out than the benchmarks' largest (`Test_Far_Pole_Compilation`). With a
+    precondition in the place of each test, a limit on these operands which a root within 2⁴⁰ can exceed is a proof
+    which fails. Operands within the old limits are divided by the same operations as before.
+
 ### How the postcondition carries this
 
 `Create_Blend`'s postcondition states that a successful result carries
@@ -98,6 +131,38 @@ elementary functions, in `Stereographic_Kernel.Elementary` (see "The constructio
 
 ## What is not proved
 
+- **That `Create_Blend` succeeds.** No theorem says that an ordinary corner gets a curve. Proving it for the corners
+  which a print is made of, two lines trimmed in a ratio within 20:1, was attempted and reaches only theorem 10.
+  Such a corner takes one path through the construction (every one of the 8,400 in the planner's benchmarks does):
+  the warp selection proposes the closure, so no closure is solved; the first frame, on the bisector of the two
+  tangents, is used; the chart has degree seven and the denominator fourteen roots, all within 2.1 of the origin;
+  and the simultaneous iteration finds them. Three things on that path are numerical, are tested after the fact,
+  and are a status rather than an error where they fail:
+
+  - *The roots.* `Iterate_Conjugate_Roots` is an Aberth iteration and the fallback an eigenvalue solve. That either
+    converges, to roots which pass `Validate_Roots`, is a statement about fourteen roots as functions of the
+    corner's angle, in floating point. Nothing here proves the convergence of an iteration.
+  - *The budget.* The curve is kept only if the sampled certificate's bound on the retained tangent's error, times
+    the length, is within `Maximum_Position_Error`. Proving that needs an error analysis of the whole compilation
+    (roots, residues, the conversion through the warp, the certificate's own sums) with constants good enough to
+    come out below a budget, where theorem 5 only needs the bound to be valid.
+  - *The interval certificates.* `Certified_Geometry.Certify` decides cone containment by interval arithmetic on
+    Bernstein controls, with bisection. That it succeeds needs each lower bound shown positive, or exactly zero
+    where the chart has its fourfold endpoint roots, for every angle.
+
+  What a proof can do without those is make each stage accept everything the stage before it can hand over, so that
+  a corner fails only for one of the three reasons above. Theorem 10 does that for the arithmetic between the roots
+  and the cache. It is not done elsewhere: the other fail-closed limits of "Where the proved code fails closed"
+  below are tests, each with an argument in a comment for why no real corner reaches it, and that argument is what
+  was wrong for the residues.
+
+  The tests stand in for the theorem. `Test_Line_Corners_Always_Blend` requires a curve which keeps to the cone,
+  built with the selected warp, for each of 4,284 corners: 17 angles from half a degree to 175 degrees, 7 trim
+  ratios from 1:16 to 16:1, trims of 0.01 mm, 1 mm and 100 mm, 4 headings and 3 planes of the four axes, requested
+  as the planner requests them. At 20:1 itself the rounding of the request's coordinates decides which side of the
+  limit a corner is on, and one in six of such corners is refused. `Test_Far_Pole_Compilation` gives a chart
+  closure coefficients which put a pair of poles at 2¹² to 2³⁷, and smaller ones down to 2⁻¹⁰⁰⁰ of that, and
+  requires the compilation to succeed for each.
 - **That the evaluator's closed form is that integral, and how accurately it is computed.** The evaluator
   integrates the retained tangent in closed form, with logarithms and arctangents, and `H` is a fixed polynomial
   whose derivative is `Finish_Correction.Rate`. That the closed form is the antiderivative of `R`, and that
@@ -241,23 +306,28 @@ body where only it uses them:
   Larger controls are multiplied term by term with interval operations, which fail closed beyond 2⁵¹¹. A control
   is scaled by its binomial coefficient directly only within 2⁸⁹⁰.
 - **The compilation of the evaluator.** `Build_Rational_Representation` is numerically unsafe for a power
-  coefficient of the chart above 2¹²⁰ (a chart within `Tame_Limit` gives below 2¹¹³), a frame component above two,
-  a leading denominator coefficient below 2⁻⁶⁶⁰ in magnitude (the denominator is at least one at zero, so it would
-  have a root beyond 2⁴⁰), a constant quotient above 2¹⁶, and an uncorrected finish point beyond
-  `Coordinate_Limit`. A root with a part beyond 2⁴⁰ is out of range: the root iteration's roots then go to the
-  eigenvalue solve, and the solve's make the compilation unsafe. The value of the denominator at a root, its
-  derivative there and the residue's numerator are bounded by ghost code (2²⁷⁰⁺⁴³ᵏ after k Horner steps); a
-  residual or a derivative part beyond 2⁴⁹⁹, or a part of a residue's numerator beyond 2⁵¹¹, makes the roots
-  unusable or the compilation unsafe, and a Newton refinement is not taken where the value or the derivative
-  exceeds 2⁴⁹⁹, the trial point 2⁴⁰ or the trial residual 2⁴⁹⁹. The far real roots of a denominator whose leading
-  coefficient nearly vanishes, which corners of the real Benchy have, give residue numerators and derivatives near
-  2⁴³⁰; the complex quotient used before overflowed beyond about 2⁵⁶⁰ for any residue the evaluator accepts. Every
-  complex quotient needs a squared divisor modulus of at least 2⁻⁹² at a root (the existing test of the derivative
-  implies it), and below one a numerator whose products with the divisor are within 2⁹⁰⁰, and 2⁻⁴⁰⁰ in the
-  distance warp's conversion,
-  where a real scale below 2⁻⁴⁰⁰, a pair's scale with both parts below 2⁻²⁰⁰, or a constant tangent beyond 2⁷⁰⁰
-  is unsafe too. A certified tangent error above 2⁸⁰⁰ exceeds every budget. The complex arithmetic is done by
-  local functions of the same formulas as `Ada.Numerics.Generic_Complex_Types`, which is no longer used.
+  coefficient of the chart above 2¹²⁰ (a chart within `Tame_Limit` gives below 2¹¹³), a frame component above two, a
+  leading denominator coefficient below 2⁻⁶⁶⁰ in magnitude (the denominator is at least one at zero, so it would
+  have a root beyond 2⁴⁰), and an uncorrected finish point beyond `Coordinate_Limit`. A root with a part beyond 2⁴⁰
+  is out of range, and nothing else puts roots out of range: the root iteration's roots then go to the eigenvalue
+  solve, and the solve's make the compilation unsafe. The value of the denominator at a root, its derivative there
+  and the residue's numerator are bounded by ghost code (2²⁷⁰⁺⁴³ᵏ after k Horner steps), within 2⁹⁵⁸, and none of
+  them is tested against a limit between the validated roots and the residues (theorem 10). A Newton refinement is
+  not taken where the value or the derivative exceeds 2⁴⁹⁹, the trial point 2⁴⁰ or the trial residual 2⁴⁹⁹, which
+  leaves a root as the eigenvalue solve found it. In the distance warp's conversion a real scale below 2⁻⁴⁰⁰, a
+  pair's scale with both parts below 2⁻²⁰⁰ (either is a pole of the tangent at the warp's own pole), or a constant
+  tangent beyond 2⁷⁰⁰ is unsafe. A certified tangent error above 2⁸⁰⁰ exceeds every budget. The complex arithmetic
+  is done by local functions. The modulus, and the quotient of operands within 2⁵¹¹ and 2⁴⁹⁹, are the same formulas
+  as those of `Ada.Numerics.Generic_Complex_Types`, which is no longer used; the quotient of larger operands is by
+  Smith's method, which that package's formula would have overflowed on.
+- **The closure mode of the compiled chart.** The chart's only term of degree eight is the closure mode,
+  256·C₀·V⁴·(1 - V)⁴. Where the largest closure coefficient times 256 is at most 2⁻³⁸ of the chart's largest power
+  coefficient of degree seven, the evaluator is compiled from the chart without the mode
+  (`Compiled_Closure_Coefficients`). The pair of roots which so small a coefficient gives the denominator would lie
+  beyond about 2³⁷, and for one small enough beyond 2⁴⁰, where the compilation is unsafe; a closure which the
+  Newton solve leaves a rounding error away from zero is such a coefficient. The ideal chart keeps the mode, so the
+  tangent certificate bounds what leaving it out costs, less than 2⁻⁴⁵ of that degree-seven coefficient. No corner
+  of the planner's benchmarks is that close to zero (their smallest ratio is 2⁻³⁵).
 - **The derivative enclosures.** `Pole_Taylor_Tangent_Range_Majorants` states its overflow argument in subtypes:
   a pole and its residues within 10⁶⁰ and 2·10⁶⁰, every pole at least 2·10⁻¹² from the unit interval, the powers of
   the reciprocal distance of order n within 2⁴³⁽ⁿ⁺¹⁾, the jets within 2²⁵¹⁺⁴³ⁿ and the sums within 2⁶⁶¹. It

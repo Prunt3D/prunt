@@ -30,6 +30,7 @@ with Prunt.LAPACK.Eigenvalues;
 with Prunt.Motion_Planner.Stereographic_Kernel.Sample_Nodes.Table;
 with Prunt.Motion_Planner.Stereographic_Kernel.Sampled_Tangent;
 with Prunt.Motion_Planner.Stereographic_Kernel.Square_Roots;
+with SPARK.Lemmas.Long_Float_Arithmetic;
 
 pragma Extensions_Allowed (On);
 
@@ -9385,10 +9386,13 @@ is
    --  roots of a polynomial whose leading coefficient is below this exceeds 2⁶⁶⁰, and one of the roots has a part
    --  beyond Root_Evaluation_Limit, which is refused anyway.
 
-   Quotient_Limit : constant := 2.0**16;
-   --  Largest constant quotient of an axis numerator by D. For a chart of positive degree the quotient is minus the
-   --  axis component of the frame's first vector, which is within two; for a constant chart it is a component of the
-   --  constant tangent, a unit vector resolved through the frame.
+   Quotient_Limit : constant := 2.0;
+   --  Largest constant quotient of an axis numerator by D for a chart of positive degree: minus the axis component of
+   --  the frame's first vector.
+
+   Constant_Quotient_Limit : constant := 2.0**909;
+   --  Above the quotient for a constant chart, a component of the constant tangent: a numerator coefficient over a
+   --  denominator of at least Rational_Leading_Floor.
 
    Remainder_Limit : constant := 2.0**263;
    --  Above a coefficient of a numerator less the quotient times D.
@@ -9397,9 +9401,9 @@ is
    --  Largest coefficient of a polynomial which is evaluated at a root: D, D′ or a remainder.
 
    Root_Evaluation_Limit : constant := 2.0**40;
-   --  Largest real or imaginary part of a root at which a polynomial is evaluated. The residues divide by D′ at each
-   --  root, and for a chart whose coefficients are anywhere near one that complex division overflowed long before a
-   --  root reached this, so a root beyond it is reported as numerically unsafe, as it was before.
+   --  Largest real or imaginary part of a root at which a polynomial is evaluated: sixteen Horner steps at a root
+   --  within it leave every value within Evaluation_Result_Limit, for coefficients within
+   --  Evaluation_Coefficient_Limit. A root beyond it is reported as numerically unsafe.
 
    Evaluation_Result_Limit : constant := 2.0**958;
    --  Largest part of a polynomial's value at a root: each of at most sixteen Horner steps multiplies by 2⁴³.
@@ -9407,18 +9411,31 @@ is
    Modulus_Operand_Limit : constant := 2.0**499;
    --  Largest part of a complex number whose modulus is formed from the squares of its parts.
 
-   Root_Numerator_Limit : constant := 2.0**511;
-   Root_Divisor_Floor   : constant := 2.0**(-92);
-   Root_Quotient_Limit  : constant := 2.0**1012;
-   --  A quotient of two values of polynomials at a root, a Newton step or a residue, is formed only of a numerator
-   --  whose parts are within the numerator limit and a divisor whose parts are within Modulus_Operand_Limit, so that
-   --  no product or sum of the complex quotient overflows, and whose squared modulus is at least the floor, the
-   --  square of the 64 ulps below which a derivative counts as vanishing. Below a squared modulus of one, only a
-   --  numerator whose products with the divisor are within 2⁹⁰⁰ is divided. The parts of the quotient are then within
-   --  the quotient limit. The complex quotient used before overflowed where such a product left the range of the
-   --  numbers, which for a residue within the evaluator's 2¹⁰⁰ means a numerator beyond about 2⁵⁶⁰. The far real
-   --  roots of a denominator whose leading coefficient nearly vanishes, which real corners have, give numerators
-   --  and divisors near 2⁴³⁰.
+   Modulus_Scale : constant := 2.0**(-460);
+   --  A power of two which takes any value of a polynomial at a root within Modulus_Operand_Limit, so that the
+   --  modulus of a larger value is formed of the scaled parts, and compared with a bound scaled alike.
+
+   Root_Numerator_Limit    : constant := 2.0**511;
+   Root_Divisor_Part_Floor : constant := 2.0**(-47);
+   Root_Quotient_Limit     : constant := 2.0**1012;
+   --  A quotient of two values of polynomials at a root, a Newton step or a residue, is defined for every numerator
+   --  which Evaluate_Real_Polynomial returns and for every such divisor which has a part of at least the floor in
+   --  magnitude. A complex number whose modulus exceeds the 64 ulps below which a derivative counts as vanishing has
+   --  such a part, half of that modulus. The parts of the quotient are within the quotient limit.
+   --
+   --  The quotient has no other condition, and so no way of refusing: Root_Quotient has a precondition where it used
+   --  to report operands beyond a limit, and each caller is proved to meet it. The far roots of a denominator whose
+   --  leading coefficient nearly vanishes, which real corners have (a closure coefficient near zero puts a pair of
+   --  roots near the ratio of the two leading chart coefficients, up to 2³⁵ in the planner's benchmarks), give the
+   --  polynomials values near 2⁴³⁰ there, most of them what rounding leaves of sums of far larger terms, and a
+   --  root at Root_Evaluation_Limit gives them beyond 2⁵⁰⁰. A limit on these operands, as there was at 2⁴⁰⁰ for a
+   --  day and at 2⁴⁹⁹ and 2⁵¹¹ after it, makes such a corner numerically unsafe.
+   --
+   --  Operands within the numerator limit and Modulus_Operand_Limit are divided as
+   --  Ada.Numerics.Generic_Complex_Types divides, by the squared modulus of the divisor, of which no product or sum
+   --  overflows; where the squared modulus is below one, only for products with the divisor within 2⁹⁰⁰. Every other
+   --  quotient is formed by Smith's method, which divides by the larger part of the divisor first and forms no
+   --  number much larger than its operands or its result.
 
    Warp_Numerator_Limit : constant := 2.0**130;
    Warp_Divisor_Limit   : constant := 2.0**260;
@@ -9455,7 +9472,7 @@ is
    type Root_Validation is (Roots_Are_Valid, Roots_Are_Inaccurate, Roots_Are_Unusable, Roots_Are_Out_Of_Range);
    --  Inaccurate roots fail a test which depends on how they were found: the residual, or the separation of two
    --  roots. Unusable roots lie too close to the evaluation interval, which no other method could change. Roots out
-   --  of range have a part, or a residual, beyond the limits within which they can be evaluated.
+   --  of range have a part beyond Root_Evaluation_Limit, the one limit within which they can be evaluated.
 
    function Within (Value : Root_Polynomial; Limit : Dimensionless) return Boolean
    is (for all Index in Root_Polynomial'Range => abs Value (Index) <= Limit);
@@ -9466,6 +9483,15 @@ is
    function Is_Evaluable (Value : Complex_Value) return Boolean
    is (Within (Value, Root_Evaluation_Limit));
    --  Whether a polynomial may be evaluated at Value.
+
+   function Is_Root_Divisor (Value : Complex_Value) return Boolean
+   is (Within (Value, Evaluation_Result_Limit)
+       and then (abs Value.Re >= Root_Divisor_Part_Floor or else abs Value.Im >= Root_Divisor_Part_Floor));
+   --  Whether Value, the value of a polynomial at a root, can divide another: it does not vanish numerically.
+
+   function Are_Root_Divisors (Values : Complex_Roots; Count : Natural) return Boolean
+   is (for all Slot in Rational_Degree_Slot => (if Slot <= Count then Is_Root_Divisor (Values (Slot))));
+   --  Whether each of the first Count values can divide.
 
    function Real_Poles_Are_Evaluable (Values : Real_Pole_Values) return Boolean
    is (for all Index in Rational_Degree_Slot => abs Values (Index) <= Root_Evaluation_Limit);
@@ -9528,10 +9554,14 @@ is
        and then Complex_Modulus'Result <= 2.0**500
        and then
          (if abs Value.Re <= Root_Evaluation_Limit and then abs Value.Im <= Root_Evaluation_Limit
-          then Complex_Modulus'Result <= 2.0**41);
+          then Complex_Modulus'Result <= 2.0**41)
+       and then
+         (if abs Value.Re < Root_Divisor_Part_Floor and then abs Value.Im < Root_Divisor_Part_Floor
+          then Complex_Modulus'Result <= 64.0 * Dimensionless'Model_Epsilon);
    pragma Inline (Complex_Modulus);
    --  The modulus as Ada.Numerics.Generic_Complex_Types computes it for parts whose squares do not overflow,
-   --  including its treatment of squares which underflow.
+   --  including its treatment of squares which underflow. A modulus above 64 ulps therefore has a part of at least
+   --  Root_Divisor_Part_Floor.
 
    function Complex_Modulus (Value : Complex_Value) return Dimensionless is
       pragma Suppress (Overflow_Check);
@@ -9576,6 +9606,11 @@ is
          if abs Value.Re <= Root_Evaluation_Limit and then abs Value.Im <= Root_Evaluation_Limit then
             pragma Assert (Re2 + Im2 <= 2.0**82);
             Stereographic_Kernel.Elementary.Lemma_Sqrt_Is_At_Most (Re2 + Im2, 2.0**41);
+         end if;
+         if abs Value.Re < Root_Divisor_Part_Floor and then abs Value.Im < Root_Divisor_Part_Floor then
+            pragma Assert (Re2 <= 2.0**(-94) and then Im2 <= 2.0**(-94));
+            pragma Assert (Re2 + Im2 <= 2.0**(-92));
+            Stereographic_Kernel.Elementary.Lemma_Sqrt_Is_At_Most (Re2 + Im2, 2.0**(-46));
          end if;
          return Dimensionless_Math.Sqrt (Re2 + Im2);
       end if;
@@ -9623,42 +9658,92 @@ is
       return (Re => Left.Re * Right.Re - Left.Im * Right.Im, Im => Left.Re * Right.Im + Left.Im * Right.Re);
    end Complex_Product;
 
-   procedure Root_Quotient
-     (Numerator, Divisor : Complex_Value; Quotient : out Complex_Value; Usable : out Boolean)
-   with Post => Within (Quotient, Root_Quotient_Limit);
+   function Scaled_Quotient_Part (Top, Scale : Dimensionless) return Dimensionless
+   is (Top / Scale)
+   with
+     Pre  => abs Top <= 2.0 * Evaluation_Result_Limit and then abs Scale >= Root_Divisor_Part_Floor,
+     Post => abs Scaled_Quotient_Part'Result <= Root_Quotient_Limit;
+   pragma Inline (Scaled_Quotient_Part);
+   --  One part of a quotient by Smith's method.
+
+   procedure Smith_Quotient (A, B, Larger, Smaller : Dimensionless; First, Second : out Dimensionless)
+   with
+     Pre  =>
+       abs A <= Evaluation_Result_Limit
+       and then abs B <= Evaluation_Result_Limit
+       and then abs Larger <= Evaluation_Result_Limit
+       and then abs Larger >= Root_Divisor_Part_Floor
+       and then abs Smaller <= abs Larger,
+     Post => abs First <= Root_Quotient_Limit and then abs Second <= Root_Quotient_Limit;
+   pragma Inline (Smith_Quotient);
+   --  (A + B·r)/s and (B - A·r)/s for r = Smaller/Larger and s = Larger + Smaller·r. The ratio is at most one in
+   --  magnitude, and Smaller·r has the sign of Larger, so that s is at least Larger in magnitude: no sum or product
+   --  exceeds twice the limit of the operands, and the quotients are within the quotient limit.
+
+   procedure Smith_Quotient (A, B, Larger, Smaller : Dimensionless; First, Second : out Dimensionless) is
+      pragma Suppress (Overflow_Check);
+      Ratio   : constant Dimensionless := Smaller / Larger;
+      Product : Dimensionless;
+      Scale   : Dimensionless;
+   begin
+      pragma Assert (abs Ratio <= 1.0);
+      Product := Smaller * Ratio;
+      pragma Assert (abs Product <= Evaluation_Result_Limit);
+      pragma Assert (if Larger > 0.0 then Product >= 0.0 else Product <= 0.0);
+      Scale := Larger + Product;
+      pragma Assert (abs Scale >= abs Larger);
+      pragma Assert (abs (B * Ratio) <= Evaluation_Result_Limit and then abs (A * Ratio) <= Evaluation_Result_Limit);
+      First := Scaled_Quotient_Part (A + B * Ratio, Scale);
+      Second := Scaled_Quotient_Part (B - A * Ratio, Scale);
+   end Smith_Quotient;
+
+   procedure Root_Quotient (Numerator, Divisor : Complex_Value; Quotient : out Complex_Value)
+   with
+     Pre  => Within (Numerator, Evaluation_Result_Limit) and then Is_Root_Divisor (Divisor),
+     Post => Within (Quotient, Root_Quotient_Limit);
    pragma Inline (Root_Quotient);
-   --  Numerator / Divisor for values of polynomials at a root. Usable is False, and the quotient zero, where a part
-   --  is beyond its limit or the squared modulus of the divisor is below Root_Divisor_Floor.
-   procedure Root_Quotient
-     (Numerator, Divisor : Complex_Value; Quotient : out Complex_Value; Usable : out Boolean)
-   is
+   --  Numerator / Divisor for values of polynomials at a root.
+
+   procedure Root_Quotient (Numerator, Divisor : Complex_Value; Quotient : out Complex_Value) is
       pragma Suppress (Overflow_Check);
       A : constant Dimensionless := Numerator.Re;
       B : constant Dimensionless := Numerator.Im;
       C : constant Dimensionless := Divisor.Re;
       D : constant Dimensionless := Divisor.Im;
    begin
-      Quotient := (Re => 0.0, Im => 0.0);
-      Usable := False;
-      if not (Within (Numerator, Root_Numerator_Limit) and then Within (Divisor, Modulus_Operand_Limit)) then
-         return;
+      if Within (Numerator, Root_Numerator_Limit) and then Within (Divisor, Modulus_Operand_Limit) then
+         declare
+            Divisor_Square : constant Dimensionless := C * C + D * D;
+            Real_Top       : constant Dimensionless := A * C + B * D;
+            Imaginary_Top  : constant Dimensionless := B * C - A * D;
+         begin
+            pragma Assert (abs Real_Top <= 2.0**1011 and then abs Imaginary_Top <= 2.0**1011);
+            pragma Assert (C * C >= 2.0**(-94) or else D * D >= 2.0**(-94));
+            pragma Assert (Divisor_Square >= 2.0**(-94));
+            if Divisor_Square >= 1.0 or else (abs Real_Top <= 2.0**900 and then abs Imaginary_Top <= 2.0**900) then
+               Quotient := (Re => Real_Top / Divisor_Square, Im => Imaginary_Top / Divisor_Square);
+               return;
+            end if;
+         end;
       end if;
-      declare
-         Divisor_Square : constant Dimensionless := C * C + D * D;
-         Real_Top       : constant Dimensionless := A * C + B * D;
-         Imaginary_Top  : constant Dimensionless := B * C - A * D;
-      begin
-         pragma Assert (abs Real_Top <= 2.0**1011 and then abs Imaginary_Top <= 2.0**1011);
-         if not (Divisor_Square >= Root_Divisor_Floor)
-           or else
-             (Divisor_Square < 1.0
-              and then not (abs Real_Top <= 2.0**900 and then abs Imaginary_Top <= 2.0**900))
-         then
-            return;
-         end if;
-         Quotient := (Re => Real_Top / Divisor_Square, Im => Imaginary_Top / Divisor_Square);
-         Usable := True;
-      end;
+
+      --  (A + B·i)/(C + D·i) with the larger part of the divisor divided out first.
+      if abs C >= abs D then
+         declare
+            Real_Part, Imaginary_Part : Dimensionless;
+         begin
+            Smith_Quotient (A, B, Larger => C, Smaller => D, First => Real_Part, Second => Imaginary_Part);
+            Quotient := (Re => Real_Part, Im => Imaginary_Part);
+         end;
+      else
+         --  With r = C/D and s = D + C·r the quotient is ((B + A·r) - (A - B·r)·i)/s.
+         declare
+            Real_Part, Negated_Imaginary_Part : Dimensionless;
+         begin
+            Smith_Quotient (B, A, Larger => D, Smaller => C, First => Real_Part, Second => Negated_Imaginary_Part);
+            Quotient := (Re => Real_Part, Im => -Negated_Imaginary_Part);
+         end;
+      end if;
    end Root_Quotient;
 
    procedure Warp_Quotient
@@ -10049,34 +10134,69 @@ is
       end loop;
    end Build_Tangent_Polynomials;
 
+   procedure Lemma_Frame_Multiple (Component, Value : Dimensionless)
+   with
+     Ghost,
+     Pre  => abs Component <= Unit_Component_Limit and then abs Value <= Denominator_Limit,
+     Post => abs (Component * Value) <= 2.0 * abs Value;
+   --  A number times a frame component is within twice the number: the product is rounded, and twice the number is
+   --  the rounding of an exact product which is no smaller.
+
+   procedure Lemma_Frame_Multiple (Component, Value : Dimensionless) is
+      Magnitude : constant Dimensionless := abs Value;
+   begin
+      --  SPARKlib states that a rounded product increases with a factor, for Long_Float, which Dimensionless is
+      --  derived from.
+      SPARK.Lemmas.Long_Float_Arithmetic.Lemma_Mult_Is_Monotonic
+        (Long_Float (Component), 2.0, Long_Float (Magnitude));
+      SPARK.Lemmas.Long_Float_Arithmetic.Lemma_Mult_Is_Monotonic
+        (-2.0, Long_Float (Component), Long_Float (Magnitude));
+      pragma Assert (Long_Float (Component * Magnitude) = Long_Float (Component) * Long_Float (Magnitude));
+      pragma Assert (Long_Float (2.0 * Magnitude) = 2.0 * Long_Float (Magnitude));
+      pragma Assert (Long_Float ((-2.0) * Magnitude) = (-2.0) * Long_Float (Magnitude));
+      pragma Assert (Component * Magnitude <= 2.0 * Magnitude);
+      pragma Assert ((-2.0) * Magnitude <= Component * Magnitude);
+      pragma Assert ((-2.0) * Magnitude = -(2.0 * Magnitude));
+      pragma Assert (abs (Component * Magnitude) <= 2.0 * Magnitude);
+      pragma Assert (abs (Component * Value) = abs (Component * Magnitude));
+   end Lemma_Frame_Multiple;
+
    function Numerator_Coefficient
-     (Frame        : Frame_Vector_Array;
-      R2           : Root_Polynomial;
-      Power        : Power_Chart;
-      Chart_Degree : Chart_Coefficient_Index;
-      Axis         : Axis_Name;
-      Degree       : Natural) return Dimensionless
+     (Frame           : Frame_Vector_Array;
+      Constant_Square : Dimensionless;
+      Denominator     : Root_Polynomial;
+      Power           : Power_Chart;
+      Chart_Degree    : Chart_Coefficient_Index;
+      Axis            : Axis_Name;
+      Degree          : Natural) return Dimensionless
    with
      Pre  =>
        Within (Frame, Unit_Component_Limit)
-       and then Within (R2, Convolution_Limit)
+       and then abs Constant_Square <= Convolution_Limit
+       and then Within (Denominator, Denominator_Limit)
        and then Within (Power, Rational_Power_Limit)
        and then Degree <= 2 * Chart_Degree,
-     Post => abs Numerator_Coefficient'Result <= Numerator_Limit;
+     Post =>
+       abs Numerator_Coefficient'Result <= Numerator_Limit
+       and then
+         (if Degree > Chart_Degree then abs Numerator_Coefficient'Result <= 2.0 * abs Denominator (Degree));
    --  The coefficient of V to the Degree in the axis numerator F·((1 - Y·Y), 2Y): the frame components times the
-   --  local numerators, added in the order of the frame vectors.
+   --  local numerators, added in the order of the frame vectors. Constant_Square is the constant coefficient of Y·Y,
+   --  whose other coefficients are those of D = 1 + Y·Y. Above the degree of the chart only 1 - Y·Y has a
+   --  coefficient, so the numerator's is the frame's first component, which is within two, times D's.
 
    function Numerator_Coefficient
-     (Frame        : Frame_Vector_Array;
-      R2           : Root_Polynomial;
-      Power        : Power_Chart;
-      Chart_Degree : Chart_Coefficient_Index;
-      Axis         : Axis_Name;
-      Degree       : Natural) return Dimensionless
+     (Frame           : Frame_Vector_Array;
+      Constant_Square : Dimensionless;
+      Denominator     : Root_Polynomial;
+      Power           : Power_Chart;
+      Chart_Degree    : Chart_Coefficient_Index;
+      Axis            : Axis_Name;
+      Degree          : Natural) return Dimensionless
    is
       pragma Suppress (Overflow_Check);
    begin
-      pragma Assert (abs R2 (0) <= Convolution_Limit and then abs R2 (Degree) <= Convolution_Limit);
+      pragma Assert (abs Denominator (Degree) <= Denominator_Limit);
       pragma
         Assert
           (abs Frame (0) (Axis) <= Unit_Component_Limit
@@ -10084,7 +10204,7 @@ is
            and then abs Frame (2) (Axis) <= Unit_Component_Limit
            and then abs Frame (3) (Axis) <= Unit_Component_Limit);
       declare
-         Local_0 : constant Dimensionless := (if Degree = 0 then -R2 (0) + 1.0 else -R2 (Degree));
+         Local_0 : constant Dimensionless := (if Degree = 0 then -Constant_Square + 1.0 else -Denominator (Degree));
          Local_1 : Dimensionless := 0.0;
          Local_2 : Dimensionless := 0.0;
          Local_3 : Dimensionless := 0.0;
@@ -10102,12 +10222,17 @@ is
          end if;
          pragma Assert (abs Local_0 <= Denominator_Limit);
          pragma Assert (abs Local_1 <= 2.0**121 and then abs Local_2 <= 2.0**121 and then abs Local_3 <= 2.0**121);
+         Lemma_Frame_Multiple (Frame (0) (Axis), Local_0);
          Sum := 0.0 + Frame (0) (Axis) * Local_0;
          pragma Assert (abs Sum <= 2.0**247);
+         pragma Assert (abs Sum <= 2.0 * abs Local_0);
+         pragma Assert (if Degree > Chart_Degree then abs Sum <= 2.0 * abs Denominator (Degree));
          Sum := Sum + Frame (1) (Axis) * Local_1;
          pragma Assert (abs Sum <= 1.5 * 2.0**247);
+         pragma Assert (if Degree > Chart_Degree then abs Sum <= 2.0 * abs Denominator (Degree));
          Sum := Sum + Frame (2) (Axis) * Local_2;
          pragma Assert (abs Sum <= 1.75 * 2.0**247);
+         pragma Assert (if Degree > Chart_Degree then abs Sum <= 2.0 * abs Denominator (Degree));
          Sum := Sum + Frame (3) (Axis) * Local_3;
          pragma Assert (abs Sum <= 2.0**248);
          return Sum;
@@ -10115,32 +10240,38 @@ is
    end Numerator_Coefficient;
 
    function Axis_Numerator
-     (Frame        : Frame_Vector_Array;
-      R2           : Root_Polynomial;
-      Power        : Power_Chart;
-      Chart_Degree : Chart_Coefficient_Index;
-      Axis         : Axis_Name) return Root_Polynomial
+     (Frame           : Frame_Vector_Array;
+      Constant_Square : Dimensionless;
+      Denominator     : Root_Polynomial;
+      Power           : Power_Chart;
+      Chart_Degree    : Chart_Coefficient_Index;
+      Axis            : Axis_Name) return Root_Polynomial
    with
      Pre  =>
        Within (Frame, Unit_Component_Limit)
-       and then Within (R2, Convolution_Limit)
+       and then abs Constant_Square <= Convolution_Limit
+       and then Within (Denominator, Denominator_Limit)
        and then Within (Power, Rational_Power_Limit),
      Post => Within (Axis_Numerator'Result, Numerator_Limit);
    --  The numerator of the ideal tangent's component along one machine axis, of degree 2 · Chart_Degree.
 
    function Axis_Numerator
-     (Frame        : Frame_Vector_Array;
-      R2           : Root_Polynomial;
-      Power        : Power_Chart;
-      Chart_Degree : Chart_Coefficient_Index;
-      Axis         : Axis_Name) return Root_Polynomial
+     (Frame           : Frame_Vector_Array;
+      Constant_Square : Dimensionless;
+      Denominator     : Root_Polynomial;
+      Power           : Power_Chart;
+      Chart_Degree    : Chart_Coefficient_Index;
+      Axis            : Axis_Name) return Root_Polynomial
    is
       Result : Root_Polynomial := [others => 0.0];
    begin
       for Degree in 0 .. 2 * Chart_Degree loop
          pragma Loop_Invariant (Within (Result, Numerator_Limit));
          Set_Coefficient
-           (Result, Degree, Numerator_Coefficient (Frame, R2, Power, Chart_Degree, Axis, Degree), Numerator_Limit);
+           (Result,
+            Degree,
+            Numerator_Coefficient (Frame, Constant_Square, Denominator, Power, Chart_Degree, Axis, Degree),
+            Numerator_Limit);
       end loop;
       return Result;
    end Axis_Numerator;
@@ -10232,8 +10363,9 @@ is
        and then Within (Denominator, Evaluation_Coefficient_Limit)
        and then Within (Derivative, Evaluation_Coefficient_Limit);
    --  Up to three Newton steps which reduce the root's polynomial residual, accepting only a step which improves
-   --  |D(p)|. A root beyond the radius 10⁶ is left as it is, and so is one where the residual, the derivative or the
-   --  step is beyond the limits of the complex arithmetic above.
+   --  |D(p)|. A root beyond the radius 10⁶ is left as it is, and so is one where the residual or the derivative is
+   --  beyond the limit of the modulus, where the derivative vanishes numerically, or where the step leaves the range
+   --  in which polynomials are evaluated.
 
    procedure Refine_Root
      (Denominator, Derivative : Root_Polynomial; Degree : Positive; Root : in out Complex_Value)
@@ -10247,13 +10379,11 @@ is
             Value : constant Complex_Value := Evaluate_Real_Polynomial (Denominator, Degree, Root);
             Slope : constant Complex_Value := Evaluate_Real_Polynomial (Derivative, Degree - 1, Root);
             Step  : Complex_Value;
-            Taken : Boolean;
          begin
             exit when
               not (Within (Value, Modulus_Operand_Limit) and then Within (Slope, Modulus_Operand_Limit))
               or else Complex_Modulus (Slope) <= 64.0 * Dimensionless'Model_Epsilon;
-            Root_Quotient (Value, Slope, Step, Taken);
-            exit when not Taken;
+            Root_Quotient (Value, Slope, Step);
             declare
                Trial : constant Complex_Value := (Re => Root.Re - Step.Re, Im => Root.Im - Step.Im);
             begin
@@ -10300,14 +10430,30 @@ is
       end loop;
    end Refine_Roots;
 
+   function Scaled_Modulus (Value : Complex_Value) return Dimensionless
+   with Pre => Within (Value, Evaluation_Result_Limit), Post => Scaled_Modulus'Result >= 0.0;
+   --  Modulus_Scale times the modulus of a value of a polynomial at a root.
+
+   function Scaled_Modulus (Value : Complex_Value) return Dimensionless is
+      pragma Suppress (Overflow_Check);
+      Scaled : constant Complex_Value := (Re => Modulus_Scale * Value.Re, Im => Modulus_Scale * Value.Im);
+   begin
+      pragma Assert (abs Scaled.Re <= 2.0**498 and then abs Scaled.Im <= 2.0**498);
+      return Complex_Modulus (Scaled);
+   end Scaled_Modulus;
+
    function Validate_Roots
      (Denominator : Root_Polynomial; Degree : Natural; Roots : Complex_Roots) return Root_Validation
    with
      Pre  => Degree <= Maximum_Rational_Degree and then Within (Denominator, Evaluation_Coefficient_Limit),
      Post =>
        (if Validate_Roots'Result = Roots_Are_Valid
-        then (for all Index in 1 .. Degree => Is_Evaluable (Roots (Index))));
-   --  Check every root before the partial fractions divide by D′ at it.
+        then (for all Index in 1 .. Degree => Is_Evaluable (Roots (Index))))
+       and then
+         (if Validate_Roots'Result = Roots_Are_Out_Of_Range
+          then (for some Index in 1 .. Degree => not Is_Evaluable (Roots (Index))));
+   --  Check every root before the partial fractions divide by D′ at it. Roots are out of range only where one of
+   --  them has a part beyond Root_Evaluation_Limit: no residual, whatever its size, puts them there.
 
    function Validate_Roots
      (Denominator : Root_Polynomial; Degree : Natural; Roots : Complex_Roots) return Root_Validation
@@ -10324,6 +10470,7 @@ is
       for Index in 1 .. Degree loop
          pragma Loop_Invariant (for all Earlier in 1 .. Index - 1 => Is_Evaluable (Roots (Earlier)));
          if not Is_Evaluable (Roots (Index)) then
+            pragma Assert (for some Other in 1 .. Degree => not Is_Evaluable (Roots (Other)));
             return Roots_Are_Out_Of_Range;
          end if;
       end loop;
@@ -10339,6 +10486,7 @@ is
       end loop;
 
       for Index in 1 .. Degree loop
+         pragma Loop_Invariant (Result /= Roots_Are_Out_Of_Range);
          --  Arithmetic on a conjugate gives the conjugate of the result exactly, so every quantity tested here is the
          --  same for both members of a pair and is formed for the first one only. The first root is never a
          --  conjugate member.
@@ -10352,11 +10500,14 @@ is
             end if;
             declare
                Residual : constant Complex_Value := Evaluate_Real_Polynomial (Denominator, Degree, Roots (Index));
+               Scale    : constant Dimensionless := Polynomial_Scale_At (Denominator, Degree, Roots (Index));
             begin
-               if not Within (Residual, Modulus_Operand_Limit) then
-                  return Roots_Are_Out_Of_Range;
-               elsif Complex_Modulus (Residual) > 2.0E-8 * Polynomial_Scale_At (Denominator, Degree, Roots (Index))
-               then
+               if Within (Residual, Modulus_Operand_Limit) then
+                  if Complex_Modulus (Residual) > 2.0E-8 * Scale then
+                     Result := Roots_Are_Inaccurate;
+                  end if;
+               elsif Scaled_Modulus (Residual) > 2.0E-8 * (Modulus_Scale * Scale) then
+                  --  The residual of a far root, compared as above with both sides times Modulus_Scale.
                   Result := Roots_Are_Inaccurate;
                end if;
             end;
@@ -10365,7 +10516,9 @@ is
       end loop;
 
       for Index in 1 .. Degree loop
+         pragma Loop_Invariant (Result /= Roots_Are_Out_Of_Range);
          for Other in Index + 1 .. Degree loop
+            pragma Loop_Invariant (Result /= Roots_Are_Out_Of_Range);
             --  The residue formula divides by D′(p), so repeated or numerically merged roots are unsupported.
             --  Between two exact pairs only their upper members need comparing: the two conjugates are the same
             --  distance apart, and an upper member is at least as far from the other pair's conjugate.
@@ -10509,18 +10662,19 @@ is
       Pair_Poles      : Pair_Pole_Values;
       Pair_Count      : Natural;
       Values          : out Complex_Roots;
-      Status          : out Realtime_Compilation_Status)
+      Usable          : out Boolean)
    with
-     Pre =>
+     Pre  =>
        Degree <= Maximum_Rational_Degree
        and then Within (Derivative, Evaluation_Coefficient_Limit)
        and then Pair_Count <= Maximum_Rational_Degree / 2
        and then Real_Pole_Count <= Maximum_Rational_Degree and then Real_Pole_Count + 2 * Pair_Count = Degree
        and then Real_Poles_Are_Evaluable (Real_Poles)
-       and then Pair_Poles_Are_Evaluable (Pair_Poles);
-   --  D′(p) at every pole, the real poles first: it is shared by the residues of all axes at a pole. Status is
-   --  Realtime_Representation_Insufficient where it vanishes numerically, and numerically unsafe where it is beyond
-   --  the limits of the complex quotient.
+       and then Pair_Poles_Are_Evaluable (Pair_Poles),
+     Post => (if Usable then Are_Root_Divisors (Values, Real_Pole_Count + Pair_Count));
+   --  D′(p) at every pole, the real poles first: it is shared by the residues of all axes at a pole. Usable is False
+   --  where it vanishes numerically at a pole, which is then not a simple root to working accuracy. Nothing else
+   --  stops it: whatever its size, a value which does not vanish divides the residues' numerators.
 
    procedure Evaluate_Pole_Derivatives
      (Derivative      : Root_Polynomial;
@@ -10530,13 +10684,14 @@ is
       Pair_Poles      : Pair_Pole_Values;
       Pair_Count      : Natural;
       Values          : out Complex_Roots;
-      Status          : out Realtime_Compilation_Status)
+      Usable          : out Boolean)
    is
       pragma Suppress (Overflow_Check);
    begin
       Values := [others => (Re => 0.0, Im => 0.0)];
-      Status := Realtime_Compilation_Succeeded;
+      Usable := False;
       for Slot in 1 .. Real_Pole_Count + Pair_Count loop
+         pragma Loop_Invariant (for all Earlier in 1 .. Slot - 1 => Is_Root_Divisor (Values (Earlier)));
          pragma Assert (if Slot <= Real_Pole_Count then abs Real_Poles (Slot) <= Root_Evaluation_Limit);
          pragma Assert (if Slot > Real_Pole_Count then Is_Evaluable (Pair_Poles (Slot - Real_Pole_Count)));
          declare
@@ -10546,123 +10701,125 @@ is
                else Pair_Poles (Slot - Real_Pole_Count));
             Value : constant Complex_Value := Evaluate_Real_Polynomial (Derivative, Degree - 1, Root);
          begin
-            if not Within (Value, Modulus_Operand_Limit) then
-               Status := Realtime_Compilation_Numerically_Unsafe;
-               return;
-            elsif Complex_Modulus (Value) <= 64.0 * Dimensionless'Model_Epsilon then
-               Status := Realtime_Representation_Insufficient;
+            --  A value with a part beyond the limit of the modulus is far from vanishing.
+            if Within (Value, Modulus_Operand_Limit)
+              and then Complex_Modulus (Value) <= 64.0 * Dimensionless'Model_Epsilon
+            then
                return;
             end if;
+            pragma Assert (Is_Root_Divisor (Value));
             Values (Slot) := Value;
          end;
       end loop;
+      Usable := True;
    end Evaluate_Pole_Derivatives;
 
    procedure Divide_By_Denominator
      (Numerator, Denominator : Root_Polynomial;
+      Leading                : Dimensionless;
       Degree                 : Natural;
       Quotient               : out Dimensionless;
-      Remainder              : out Root_Polynomial;
-      Usable                 : out Boolean)
+      Remainder              : out Root_Polynomial)
    with
      Pre  =>
        Degree <= Maximum_Rational_Degree
        and then Within (Numerator, Numerator_Limit)
        and then Within (Denominator, Denominator_Limit)
-       and then abs Denominator (Degree) >= Rational_Leading_Floor,
-     Post => abs Quotient <= Quotient_Limit and then Within (Remainder, Remainder_Limit);
-   --  Numerator and denominator have equal degree, so polynomial division leaves one constant quotient. Usable is
-   --  False where it is beyond Quotient_Limit.
+       and then abs Leading <= Numerator_Limit
+       and then abs Denominator (Degree) >= Rational_Leading_Floor
+       and then (if Degree > 0 then abs Leading <= 2.0 * abs Denominator (Degree)),
+     Post =>
+       abs Quotient <= Constant_Quotient_Limit
+       and then (if Degree > 0 then abs Quotient <= Quotient_Limit)
+       and then Within (Remainder, Remainder_Limit);
+   --  Numerator and denominator have equal degree, so polynomial division leaves one constant quotient. Leading is
+   --  the numerator's coefficient of that degree. For a chart of positive degree it is within twice the denominator's
+   --  (Numerator_Coefficient), so the quotient is within two and the division has no condition. The remainder of a
+   --  constant chart is zero whatever the quotient, which Rational_Antiderivative_Is_Well_Formed then tests as the
+   --  constant tangent.
 
    procedure Divide_By_Denominator
      (Numerator, Denominator : Root_Polynomial;
+      Leading                : Dimensionless;
       Degree                 : Natural;
       Quotient               : out Dimensionless;
-      Remainder              : out Root_Polynomial;
-      Usable                 : out Boolean)
+      Remainder              : out Root_Polynomial)
    is
       pragma Suppress (Overflow_Check);
+      Ratio : constant Dimensionless := Leading / Denominator (Degree);
    begin
-      Quotient := 0.0;
-      Remainder := [others => 0.0];
-      Usable := False;
-      pragma Assert (abs Numerator (Degree) <= Numerator_Limit);
-      declare
-         Ratio : constant Dimensionless := Numerator (Degree) / Denominator (Degree);
-      begin
-         if not (abs Ratio <= Quotient_Limit) then
-            return;
-         end if;
-         Remainder := Numerator;
-         Lemma_Polynomial_Within_Larger (Remainder, Numerator_Limit, Remainder_Limit);
-         if Degree = 0 then
-            Set_Coefficient (Remainder, 0, 0.0, Remainder_Limit);
-         else
-            for Index in 0 .. Degree loop
-               pragma Loop_Invariant (Within (Remainder, Remainder_Limit));
-               pragma Assert (abs Numerator (Index) <= Numerator_Limit);
-               pragma Assert (abs Denominator (Index) <= Denominator_Limit);
-               Set_Coefficient
-                 (Remainder, Index, Numerator (Index) - Ratio * Denominator (Index), Remainder_Limit);
-            end loop;
-         end if;
-         Quotient := Ratio;
-         Usable := True;
-      end;
+      pragma Assert (abs Ratio <= Constant_Quotient_Limit);
+      pragma Assert (if Degree > 0 then abs Ratio <= 2.0);
+      Remainder := Numerator;
+      Lemma_Polynomial_Within_Larger (Remainder, Numerator_Limit, Remainder_Limit);
+      if Degree = 0 then
+         Set_Coefficient (Remainder, 0, 0.0, Remainder_Limit);
+      else
+         for Index in 0 .. Degree loop
+            pragma Loop_Invariant (Within (Remainder, Remainder_Limit));
+            pragma Assert (abs Numerator (Index) <= Numerator_Limit);
+            pragma Assert (abs Denominator (Index) <= Denominator_Limit);
+            Set_Coefficient (Remainder, Index, Numerator (Index) - Ratio * Denominator (Index), Remainder_Limit);
+         end loop;
+      end if;
+      Quotient := Ratio;
    end Divide_By_Denominator;
 
    procedure Compile_Axis
      (Frame            : Frame_Vector_Array;
-      R2, Denominator  : Root_Polynomial;
+      Constant_Square  : Dimensionless;
+      Denominator      : Root_Polynomial;
       Power            : Power_Chart;
       Chart_Degree     : Chart_Coefficient_Index;
       Real_Poles       : Real_Pole_Values;
       Pair_Poles       : Pair_Pole_Values;
       Pole_Derivatives : Complex_Roots;
       Axis             : Axis_Name;
-      Cache            : in out Rational_Antiderivative;
-      Status           : out Realtime_Compilation_Status)
+      Cache            : in out Rational_Antiderivative)
    with
      Pre  =>
        Within (Frame, Unit_Component_Limit)
-       and then Within (R2, Convolution_Limit)
+       and then abs Constant_Square <= Convolution_Limit
        and then Within (Denominator, Denominator_Limit)
        and then Within (Power, Rational_Power_Limit)
        and then abs Denominator (2 * Chart_Degree) >= Rational_Leading_Floor
        and then Cache.Real_Pole_Count + 2 * Cache.Pair_Count = 2 * Chart_Degree
        and then Real_Poles_Are_Evaluable (Real_Poles)
-       and then Pair_Poles_Are_Evaluable (Pair_Poles),
+       and then Pair_Poles_Are_Evaluable (Pair_Poles)
+       and then Are_Root_Divisors (Pole_Derivatives, Cache.Real_Pole_Count + Cache.Pair_Count),
      Post =>
        Cache.Real_Pole_Count = Cache.Real_Pole_Count'Old and then Cache.Pair_Count = Cache.Pair_Count'Old;
    --  The constant quotient and the residues of one axis. For each simple pole p the partial-fraction residue is
    --
    --     r = Remainder(p)/D′(p).
+   --
+   --  This has no way of failing: for poles at which polynomials can be evaluated and derivatives which do not
+   --  vanish there, every quotient is defined. Whether the residues are of a size which the evaluator takes is for
+   --  Rational_Antiderivative_Is_Well_Formed to say.
 
    procedure Compile_Axis
      (Frame            : Frame_Vector_Array;
-      R2, Denominator  : Root_Polynomial;
+      Constant_Square  : Dimensionless;
+      Denominator      : Root_Polynomial;
       Power            : Power_Chart;
       Chart_Degree     : Chart_Coefficient_Index;
       Real_Poles       : Real_Pole_Values;
       Pair_Poles       : Pair_Pole_Values;
       Pole_Derivatives : Complex_Roots;
       Axis             : Axis_Name;
-      Cache            : in out Rational_Antiderivative;
-      Status           : out Realtime_Compilation_Status)
+      Cache            : in out Rational_Antiderivative)
    is
       Degree    : constant Natural := 2 * Chart_Degree;
-      Numerator : constant Root_Polynomial := Axis_Numerator (Frame, R2, Power, Chart_Degree, Axis);
+      Numerator : constant Root_Polynomial :=
+        Axis_Numerator (Frame, Constant_Square, Denominator, Power, Chart_Degree, Axis);
+      Leading   : constant Dimensionless :=
+        Numerator_Coefficient (Frame, Constant_Square, Denominator, Power, Chart_Degree, Axis, Degree);
+      --  The coefficient of the numerator's own degree again, which Axis_Numerator stored.
       Remainder : Root_Polynomial;
       Quotient  : Dimensionless;
-      Usable    : Boolean;
    begin
-      Divide_By_Denominator (Numerator, Denominator, Degree, Quotient, Remainder, Usable);
-      if not Usable then
-         Status := Realtime_Compilation_Numerically_Unsafe;
-         return;
-      end if;
+      Divide_By_Denominator (Numerator, Denominator, Leading, Degree, Quotient, Remainder);
       Cache.Constant_Tangent (Axis) := Quotient;
-      Status := Realtime_Compilation_Succeeded;
       Lemma_Polynomial_Within_Larger (Remainder, Remainder_Limit, Evaluation_Coefficient_Limit);
 
       for Index in 1 .. Cache.Real_Pole_Count loop
@@ -10671,16 +10828,13 @@ is
              (Cache.Real_Pole_Count = Cache.Real_Pole_Count'Loop_Entry
               and then Cache.Pair_Count = Cache.Pair_Count'Loop_Entry);
          pragma Assert (abs Real_Poles (Index) <= Root_Evaluation_Limit);
+         pragma Assert (Index <= Cache.Real_Pole_Count + Cache.Pair_Count);
          declare
             Root    : constant Complex_Value := (Re => Real_Poles (Index), Im => 0.0);
             Residue : Complex_Value;
          begin
-            Root_Quotient
-              (Evaluate_Real_Polynomial (Remainder, Degree - 1, Root), Pole_Derivatives (Index), Residue, Usable);
-            if not Usable then
-               Status := Realtime_Compilation_Numerically_Unsafe;
-               return;
-            end if;
+            pragma Assert (Is_Root_Divisor (Pole_Derivatives (Index)));
+            Root_Quotient (Evaluate_Real_Polynomial (Remainder, Degree - 1, Root), Pole_Derivatives (Index), Residue);
             Cache.Pole_Slots (Index).Residue_Component (Axis) := Residue.Re;
          end;
       end loop;
@@ -10697,15 +10851,11 @@ is
               Complex_Pair_Imaginary_Slot (Cache, Rational_Pair_Index (Pair));
             Residue        : Complex_Value;
          begin
+            pragma Assert (Is_Root_Divisor (Pole_Derivatives (Cache.Real_Pole_Count + Pair)));
             Root_Quotient
               (Evaluate_Real_Polynomial (Remainder, Degree - 1, Pair_Poles (Pair)),
                Pole_Derivatives (Cache.Real_Pole_Count + Pair),
-               Residue,
-               Usable);
-            if not Usable then
-               Status := Realtime_Compilation_Numerically_Unsafe;
-               return;
-            end if;
+               Residue);
             Cache.Pole_Slots (Real_Slot).Residue_Component (Axis) := Residue.Re;
             Cache.Pole_Slots (Imaginary_Slot).Residue_Component (Axis) := Residue.Im;
          end;
@@ -10959,6 +11109,7 @@ is
       Denominator_Degree          : Natural range 0 .. Maximum_Rational_Degree;
       Cache                       : Rational_Antiderivative := (others => <>);
       Status                      : Realtime_Compilation_Status;
+      Derivatives_Usable          : Boolean;
    begin
       --  Reject malformed inputs before any polynomial or root arithmetic can contaminate the output cache. A
       --  request's budget is at most Arc_Length_Limit, its frame is orthonormal to within rounding, and a chart
@@ -11059,18 +11210,21 @@ is
          Pair_Poles,
          Pair_Count,
          Pole_Derivatives,
-         Status);
-      if Status /= Realtime_Compilation_Succeeded then
-         return Status;
+         Derivatives_Usable);
+      if not Derivatives_Usable then
+         return Realtime_Representation_Insufficient;
       end if;
 
-      --  Structurally constant axes retain their initially zero quotient and residues.
+      --  Structurally constant axes retain their initially zero quotient and residues. From validated roots to the
+      --  cache nothing can refuse: the residues are whatever the quotients come to, and the test below says whether
+      --  the evaluator takes them.
+      pragma Assert (abs R2 (0) <= Convolution_Limit);
       for Axis in Axis_Name loop
          pragma Loop_Invariant (Cache.Real_Pole_Count = Real_Pole_Count and then Cache.Pair_Count = Pair_Count);
          if not Curve.Structurally_Constant_Axes (Axis) then
             Compile_Axis
               (Curve.Frame,
-               R2,
+               R2 (0),
                Denominator,
                Power_Coefficients,
                Chart_Degree,
@@ -11078,11 +11232,7 @@ is
                Pair_Poles,
                Pole_Derivatives,
                Axis,
-               Cache,
-               Status);
-            if Status /= Realtime_Compilation_Succeeded then
-               return Status;
-            end if;
+               Cache);
          end if;
       end loop;
       if not Rational_Antiderivative_Is_Well_Formed (Cache) then
@@ -11147,9 +11297,9 @@ is
                     Up (Dimensionless (Curve.Evaluator_Data.Length_Value / mm) * Certificate.Error_Bound) * mm;
                   Uncorrected    : Position;
                begin
-                  if not Is_Finite (Dimensionless (Physical_Error / mm)) then
-                     return Realtime_Compilation_Numerically_Unsafe;
-                  elsif Physical_Error > Maximum_Position_Error then
+                  --  A length within Arc_Length_Limit times an error within Certified_Error_Limit is a finite number.
+                  pragma Assert (Is_Finite (Dimensionless (Physical_Error / mm)));
+                  if Physical_Error > Maximum_Position_Error then
                      return Realtime_Representation_Insufficient;
                   end if;
                   Curve.Evaluator_Data :=
@@ -12354,6 +12504,53 @@ is
       return Result;
    end Corrected_Power_Chart;
 
+   Negligible_Closure_Ratio : constant := 2.0**(-38);
+   --  The ratio of the chart's coefficient of degree eight to its largest of degree seven at and below which the
+   --  evaluator is compiled without the closure mode.
+
+   function Compiled_Closure_Coefficients (Power : Power_Chart; Effective_C0 : Raw_Vector_3) return Raw_Vector_3
+   with
+     Pre  => Within (Power, Power_Basis_Limit) and then Within (Effective_C0, Tame_Limit),
+     Post => Within (Compiled_Closure_Coefficients'Result, Tame_Limit);
+   --  The closure coefficients with which the evaluator is compiled: those of the chart, or zero where they are
+   --  negligible beside the chart's coefficients of degree seven.
+   --
+   --  The closure mode 256·C₀·V⁴·(1 - V)⁴ is the chart's only term of degree eight. Where C₀ is small beside the
+   --  coefficient y₇ of degree seven, the tangent's denominator has a pair of roots of modulus near
+   --  |y₇|/(256·|C₀|), far from the curve, whose residues fall with the sixth power of that modulus. The Newton
+   --  solve can leave C₀ a rounding error away from zero, and the pair is then wherever that error puts it: as far
+   --  as 2³⁵ at corners with a helix in the planner's benchmarks. Beyond Root_Evaluation_Limit no polynomial is
+   --  evaluated, and the compilation would report the corner numerically unsafe for a coefficient which is noise.
+   --  So at and below this ratio the evaluator is compiled from the chart without the mode, which has no such
+   --  roots. Above it the pair is within about √3·2³⁸ of the origin (the square root because the ratio compares
+   --  largest components where the modulus is a ratio of Euclidean norms), which is within the limit.
+   --
+   --  The ideal chart keeps the mode. The two tangents then differ by at most twice the largest coefficient, which
+   --  is below 2⁻⁴⁵ of the chart's largest coefficient of degree seven, and the tangent certificate bounds the
+   --  difference as it does any other.
+
+   function Compiled_Closure_Coefficients (Power : Power_Chart; Effective_C0 : Raw_Vector_3) return Raw_Vector_3 is
+      Leading, Largest : Dimensionless := 0.0;
+   begin
+      for Component in Chart_Component_Index loop
+         pragma
+           Loop_Invariant
+             (Leading >= 0.0
+              and then Leading <= Power_Basis_Limit
+              and then Largest >= 0.0
+              and then Largest <= Tame_Limit);
+         pragma Assert (abs Power (Fixed_Chart_Degree - 1, Component) <= Power_Basis_Limit);
+         pragma Assert (abs Effective_C0 (Component) <= Tame_Limit);
+         Leading := Dimensionless'Max (Leading, abs Power (Fixed_Chart_Degree - 1, Component));
+         Largest := Dimensionless'Max (Largest, abs Effective_C0 (Component));
+      end loop;
+      if 256.0 * Largest <= Negligible_Closure_Ratio * Leading then
+         return [others => 0.0];
+      else
+         return Effective_C0;
+      end if;
+   end Compiled_Closure_Coefficients;
+
    function Uncompiled_Evaluator (Request : Blend_Request; Length_Value : Length) return Stereographic_Curve_Evaluator
    with
      Pre  =>
@@ -12454,8 +12651,9 @@ is
 
       declare
          Coefficients                : Bernstein_Chart renames Ideal.Coefficients;
+         Chart_Power                 : constant Power_Chart := Power_Basis (Coefficients);
          Rational_Power_Coefficients : constant Power_Chart :=
-           Corrected_Power_Chart (Power_Basis (Coefficients), Ideal.Effective_C0);
+           Corrected_Power_Chart (Chart_Power, Compiled_Closure_Coefficients (Chart_Power, Ideal.Effective_C0));
          Frame_Speed_Upper           : constant Dimensionless := Frame_Speed_Upper_Bound (Frame);
          Compilation                 : Realtime_Compilation_Status;
          Curve                       : Stereographic_Curve :=

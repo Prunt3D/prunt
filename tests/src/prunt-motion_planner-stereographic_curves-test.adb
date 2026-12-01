@@ -3830,6 +3830,211 @@ package body Prunt.Motion_Planner.Stereographic_Curves.Test is
       end loop;
    end Test_Elementary_Bounds;
 
+   procedure Test_Far_Pole_Compilation (T : in out Trendy_Test.Operation'Class) is
+      --  A closure coefficient C₀ near zero gives the tangent's denominator a pair of roots near the ratio of the
+      --  chart's two leading power coefficients, which is 20·Δ/(256·C₀) for flat endpoint jets whose chart values
+      --  differ by Δ. Corners with a helix in the planner's benchmarks have such roots beyond 2³⁵. The denominator's
+      --  derivative and the residues' numerators grow there with the thirteenth and fourteenth powers of the root,
+      --  and the partial fractions must form the residues from them for every root at which polynomials are
+      --  evaluated: a limit on those operands once made corners of a real print numerically unsafe. Where the pair
+      --  would lie beyond 2³⁸ the closure mode is noise, and the evaluator is compiled without it, so that no
+      --  coefficient however small can put a root out of range.
+      Request      : constant Blend_Request := Quarter_Turn_Request;
+      Plain        : constant Blend_Result := Create_Blend (Request);
+      Chord        : constant Position_Offset := Request.Finish.Point - Request.Start.Point;
+      Chord_Length : constant Length := abs Chord;
+      Direction    : constant Position_Scale := Chord / Chord_Length;
+      Exponents    : constant array (Positive range <>) of Natural :=
+        [12, 20, 28, 34, 36, 37, 38, 39, 40, 45, 60, 100, 300, 1000];
+      Boundary     : constant Natural := 38;
+      --  The exponent at which the closure mode is at the ratio below which it is left out of the compiled chart.
+      --  There the rounding of the chart's coefficients decides.
+
+      Start_Jet, Finish_Jet                  : Scaled_Tangent_Jet;
+      Candidate_Vector                       : Position_Scale;
+      Candidate_Norm                         : Dimensionless;
+      Frame                                  : Frame_Vector_Array;
+      Start_Chart, Finish_Chart              : Chart_Jet_Array;
+      Norm_OK, Frame_OK, Start_OK, Finish_OK : Boolean;
+   begin
+      T.Register;
+      T.Assert (Plain.Kind = Blend_Success, "The quarter turn constructs: " & Plain.Kind'Image);
+      Start_OK := Canonicalize_And_Validate_Jet (Request.Start.Jet, Chord_Length, Start_Jet);
+      Finish_OK := Canonicalize_And_Validate_Jet (Request.Finish.Jet, Chord_Length, Finish_Jet);
+      T.Assert (Start_OK and then Finish_OK, "The endpoint jets are canonical");
+      if Plain.Kind /= Blend_Success or else not Start_OK or else not Finish_OK then
+         return;
+      end if;
+      Candidate_Vector := Start_Jet (0) + Finish_Jet (0);
+      Candidate_Norm := Safe_Norm (Candidate_Vector, Norm_OK);
+      T.Assert (Norm_OK and then Candidate_Norm > 0.0, "The bisector is a frame direction");
+      if not Norm_OK or else Candidate_Norm <= 0.0 then
+         return;
+      end if;
+      Frame_OK := Complete_Frame (Candidate_Vector / Candidate_Norm, Start_Jet (0), Finish_Jet (0), Direction, Frame);
+      if Frame_OK then
+         Start_OK := Chart_From_Canonical_Jet (Frame, Start_Jet, Start_Chart);
+         Finish_OK := Chart_From_Canonical_Jet (Frame, Finish_Jet, Finish_Chart);
+      end if;
+      T.Assert (Frame_OK and then Start_OK and then Finish_OK, "The bisector frame has a chart");
+      if not Frame_OK or else not Start_OK or else not Finish_OK then
+         return;
+      end if;
+
+      for Exponent of Exponents loop
+         declare
+            Chart_Step  : constant Dimensionless := abs (Finish_Chart (0) (1) - Start_Chart (0) (1));
+            Far_Root    : constant Dimensionless := 2.0**Exponent;
+            Coefficient : constant Dimensionless := 20.0 * Chart_Step / (256.0 * Far_Root);
+            Name        : constant String := "A pole pair near 2 **" & Exponent'Image;
+            --  The seed is taken as the closure's solution, so the chart keeps this coefficient. Its effect on the
+            --  curve is far below the position budget.
+            Built       : constant Candidate_Result :=
+              Build_Candidate
+                (Request,
+                 Chord_Length,
+                 Direction,
+                 Frame,
+                 Start_Chart,
+                 Finish_Chart,
+                 Plain.Curve.Warp_Factor,
+                 (Valid  => True,
+                  Lambda => Arc_Length (Plain.Curve) / Chord_Length,
+                  C0     => [1 => Coefficient, others => 0.0]));
+         begin
+            T.Assert (Built.Status = Candidate_Success, Name & " compiles: " & Built.Status'Image);
+            if Built.Status = Candidate_Success then
+               declare
+                  Cache   : Rational_Antiderivative renames Built.Curve.Evaluator_Data.Antiderivative_Cache;
+                  Largest : Dimensionless := 0.0;
+               begin
+                  for Slot in 1 .. Cache.Real_Pole_Count + 2 * Cache.Pair_Count loop
+                     Largest := Dimensionless'Max (Largest, abs Cache.Pole_Slots (Slot).Pole_Component);
+                  end loop;
+                  if Exponent < Boundary then
+                     T.Assert
+                       (Cache.Real_Pole_Count + 2 * Cache.Pair_Count = 16,
+                        Name & " is among sixteen poles:" & Cache.Real_Pole_Count'Image & Cache.Pair_Count'Image);
+                     T.Assert
+                       (Largest >= 0.5 * Far_Root and then Largest <= 2.0 * Far_Root,
+                        Name & " is where the leading coefficients put it:" & Largest'Image);
+                  elsif Exponent > Boundary then
+                     T.Assert
+                       (Cache.Real_Pole_Count + 2 * Cache.Pair_Count = 14 and then Largest <= 4.0,
+                        Name & " is left out of the fourteen poles:" & Cache.Pair_Count'Image & Largest'Image);
+                  end if;
+                  --  The seed is not the closure's solution for this coefficient, and the endpoint correction
+                  --  which takes up the difference is part of this bound.
+                  T.Assert
+                    (Retained_Tangent_Error_Bound (Built.Curve) <= 4.0 * Coefficient + 1.0E-9,
+                     Name & " leaves a small tangent error:" & Retained_Tangent_Error_Bound (Built.Curve)'Image);
+                  Assert_Point_Close
+                    (Point_At_Parameter (Built.Curve, 0.0),
+                     Request.Start.Point,
+                     0.0 * mm,
+                     Name & " starts exactly",
+                     T);
+                  Assert_Point_Close
+                    (Point_At_Parameter (Built.Curve, 1.0), Request.Finish.Point, 0.0 * mm, Name & " ends exactly", T);
+                  Assert_Certificate_Covers_Dense_Samples (Built.Curve, Name, T);
+               end;
+            end if;
+         end;
+      end loop;
+   end Test_Far_Pole_Compilation;
+
+   procedure Test_Line_Corners_Always_Blend (T : in out Trendy_Test.Operation'Class) is
+      --  Nothing proves that Create_Blend succeeds: its root finding and its certificates are numerical, and a
+      --  failure of either is a status, not an error. This is the tested counterpart for the corners which a print
+      --  is made of: two lines meeting at an angle, trimmed by lengths whose ratio is inside the supported 20:1, in
+      --  any plane of the four axes, requested as the planner requests them. Every one must blend, with the selected
+      --  warp, into a curve which keeps to the cone of its endpoint tangents. The ratios stop at 16:1 because at the
+      --  limit itself the rounding of the request's coordinates decides which side of it a corner is on.
+      use type Stereographic_Kernel.Certified_Geometry.Certificate_Kind;
+
+      type Value_List is array (Positive range <>) of Dimensionless;
+      Angles   : constant Value_List :=
+        [0.5, 1.0, 2.0, 5.0, 10.0, 20.0, 30.0, 45.0, 60.0, 75.0, 90.0, 105.0, 120.0, 135.0, 150.0, 165.0, 175.0];
+      Ratios   : constant Value_List := [0.0625, 0.2, 0.5, 1.0, 2.0, 5.0, 16.0];
+      Headings : constant Value_List := [0.0, 17.0, 135.0, -80.0];
+      Trims    : constant Value_List := [0.01, 1.0, 100.0];
+      --  The incoming trim in millimetres.
+
+      type Plane is record
+         First, Second : Position_Scale;
+      end record;
+      Planes : constant array (Positive range <>) of Plane :=
+        [(First => X_Unit, Second => Y_Unit),
+         (First  => [X_Axis => 0.5, Y_Axis => 0.5, Z_Axis => 0.5, E_Axis => 0.5],
+          Second => [X_Axis => 0.5, Y_Axis => -0.5, Z_Axis => 0.5, E_Axis => -0.5]),
+         (First => [X_Axis => 0.6, Y_Axis => 0.0, Z_Axis => 0.0, E_Axis => 0.8], Second => Y_Unit)];
+      --  Orthonormal pairs: the plane of the bed, one across all four axes, and one with extrusion along a leg.
+
+      Corner  : constant Position := Make_Point (120.0 * mm, 87.5 * mm, 3.2 * mm, 41.0 * mm);
+      Radians : constant Dimensionless := Dimensionless (Ada.Numerics.Pi) / 180.0;
+      Count   : Natural := 0;
+      Failed  : Natural := 0;
+   begin
+      T.Register;
+      for P of Planes loop
+         for Angle of Angles loop
+            for Ratio of Ratios loop
+               for Heading of Headings loop
+                  for Trim of Trims loop
+                     declare
+                        Start_Tangent  : constant Position_Scale :=
+                          P.First * Dimensionless_Math.Cos (Heading * Radians)
+                          + P.Second * Dimensionless_Math.Sin (Heading * Radians);
+                        Finish_Tangent : constant Position_Scale :=
+                          P.First * Dimensionless_Math.Cos ((Heading + Angle) * Radians)
+                          + P.Second * Dimensionless_Math.Sin ((Heading + Angle) * Radians);
+                        Trim_In        : constant Length := Trim * mm;
+                        Trim_Out       : constant Length := Ratio * Trim * mm;
+                        Request        : constant Blend_Request :=
+                          Make_Request
+                            (Start                  => Corner - Start_Tangent * Trim_In,
+                             Finish                 => Corner + Finish_Tangent * Trim_Out,
+                             Start_Tangent          => Start_Tangent,
+                             Finish_Tangent         => Finish_Tangent,
+                             Maximum_Position_Error => 1.0E-3 * mm,
+                             Maximum_Arc_Length     => Trim_In + Trim_Out,
+                             Bulge                  => When_Unavoidable);
+                        Result         : constant Blend_Result := Create_Blend (Request);
+                        Name           : constant String :=
+                          "Line corner of"
+                          & Angle'Image
+                          & " degrees, trims"
+                          & Trim'Image
+                          & " mm and"
+                          & Ratio'Image
+                          & " times it, heading"
+                          & Heading'Image;
+                     begin
+                        Count := Count + 1;
+                        if Result.Kind /= Blend_Success then
+                           Failed := Failed + 1;
+                           if Failed <= 20 then
+                              T.Assert (False, Name & " blends: " & Result.Kind'Image);
+                           end if;
+                        elsif Uses_Fallback_Warp (Result.Curve)
+                          or else
+                            Stereographic_Kernel.Certified_Geometry.Kind (Geometry_Certificate (Result.Curve))
+                            /= Stereographic_Kernel.Certified_Geometry.In_Cone
+                        then
+                           Failed := Failed + 1;
+                           if Failed <= 20 then
+                              T.Assert (False, Name & " stays in its cone with the selected warp");
+                           end if;
+                        end if;
+                     end;
+                  end loop;
+               end loop;
+            end loop;
+         end loop;
+      end loop;
+      T.Assert (Failed = 0, "Every line corner blends:" & Failed'Image & " of" & Count'Image & " did not");
+   end Test_Line_Corners_Always_Blend;
+
    function All_Tests return Trendy_Test.Test_Group is
    begin
       return
@@ -3862,6 +4067,8 @@ package body Prunt.Motion_Planner.Stereographic_Curves.Test is
          Test_Sampled_Tangent_Certificate'Access,
          Test_Pole_Derivative_Bounds'Access,
          Test_Conjugate_Root_Iteration'Access,
+         Test_Far_Pole_Compilation'Access,
+         Test_Line_Corners_Always_Blend'Access,
          Test_Pair_Primitive_Fast_Paths'Access,
          Test_Geometry_Zero_And_Degenerate_References'Access,
          Test_Geometry_Straight_And_Quarter_Turn'Access,
