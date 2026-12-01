@@ -140,34 +140,13 @@ package body Prunt.Motion_Planner.Planner.Feedrate_Profile_Generator is
       function Conservative_Profile
         (Eval : Profile_Window_Evaluation; First, Last : Velocity) return Window_Profile_Result
       is
-         Result : Window_Profile_Result;
       begin
          if not Eval.Valid or else Eval.Max_Vel < Velocity'Max (First, Last) then
-            return Result;
+            return (others => <>);
          end if;
-         declare
-            Full : constant Full_Profile_Result :=
-              Try_Optimal_Full_Profile
-                (First,
-                 Eval.Max_Vel,
-                 Last,
-                 Eval.Window.Distance,
-                 Eval.Limits.Acceleration_Max,
-                 Eval.Limits.Jerk_Max,
-                 Eval.Limits.Snap_Max,
-                 Eval.Limits.Crackle_Max);
-         begin
-            if not Full.Reachable then
-               --  The gentler limits often leave the window too short for its speed change, as for a whole run from
-               --  rest to a blended corner, so this outcome must not cost an exception.
-               return Result;
-            end if;
-            Result.Profile := Full.Profile;
-         end;
-         Result.Max_Crackle := Eval.Limits.Crackle_Max;
-         Result.Decel_Crackle := Eval.Limits.Crackle_Max;
-         Result.Valid := True;
-         return Result;
+         --  The gentler limits often leave the window too short for its speed change, as for a whole run from rest to
+         --  a blended corner, so that outcome is an invalid result rather than an exception.
+         return Certified_Full_Profile (First, Eval.Max_Vel, Last, Eval.Window.Distance, Eval.Limits);
       exception
          when Constraint_Error =>
             return (others => <>);

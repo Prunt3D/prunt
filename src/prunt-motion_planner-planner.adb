@@ -2632,6 +2632,54 @@ package body Prunt.Motion_Planner.Planner is
          return Length'Last;
    end Endpoint_Delta_V_Distance;
 
+   function Certified_Full_Profile
+     (Start_Vel, Max_Vel, End_Vel : Velocity; Distance : Length; Limits : Scalar_Derivative_Limits)
+      return Window_Profile_Result
+   is
+      --  Each cap is written so that NaN and infinity are left as they are, for the check below to refuse.
+
+      Am : constant Acceleration :=
+        (if Limits.Acceleration_Max > Acceleration_Limit_Max and then Limits.Acceleration_Max <= Acceleration'Last
+         then Acceleration_Limit_Max
+         else Limits.Acceleration_Max);
+      Jm : constant Jerk :=
+        (if Limits.Jerk_Max > Jerk_Limit_Max and then Limits.Jerk_Max <= Jerk'Last
+         then Jerk_Limit_Max
+         else Limits.Jerk_Max);
+      Sm : constant Snap :=
+        (if Limits.Snap_Max > Snap_Limit_Max and then Limits.Snap_Max <= Snap'Last
+         then Snap_Limit_Max
+         else Limits.Snap_Max);
+      Cm : constant Crackle :=
+        (if Limits.Crackle_Max > Crackle_Limit_Max and then Limits.Crackle_Max <= Crackle'Last
+         then Crackle_Limit_Max
+         else Limits.Crackle_Max);
+
+      Capped_Max_Vel : constant Velocity :=
+        (if Max_Vel > Speed_Max and then Max_Vel <= Velocity'Last then Speed_Max else Max_Vel);
+
+      Full : Full_Profile_Result;
+   begin
+      if not (Full_Profile_Request_Is_Provable (Start_Vel, Capped_Max_Vel, End_Vel, Distance, Am, Jm, Sm, Cm)
+              and then Derivative_Limits_Are_Valid (Am, Jm, Sm, Cm)
+              and then (Limits_In_Domain (Am, Jm, Sm, Cm) or else Any_Limit_Is_Zero (Am, Jm, Sm, Cm)))
+      then
+         raise Constraint_Error with "Full-profile request outside the proved domain.";
+      end if;
+
+      Full := Try_Optimal_Full_Profile (Start_Vel, Capped_Max_Vel, End_Vel, Distance, Am, Jm, Sm, Cm);
+
+      if not Full.Reachable then
+         return (others => <>);
+      elsif not Limits_In_Domain (Am, Jm, Sm, Cm)
+        and then not (Times_Are_Zero (Full.Profile.Accel) and then Times_Are_Zero (Full.Profile.Decel))
+      then
+         raise Constraint_Error with "Full profile with a zero limit has a ramp.";
+      end if;
+
+      return (Valid => True, Profile => Full.Profile, Max_Crackle => Cm, Decel_Crackle => Cm);
+   end Certified_Full_Profile;
+
    function Reachable_Velocity
      (Start_Vel          : Velocity;
       Max_Vel            : Velocity;
@@ -3444,29 +3492,9 @@ package body Prunt.Motion_Planner.Planner is
          if Lowest_Ceiling < Minimum_Peak then
             return Best;
          end if;
-         declare
-            Full : constant Full_Profile_Result :=
-              Try_Optimal_Full_Profile
-                (Start_Vel,
-                 Lowest_Ceiling,
-                 End_Vel,
-                 Eval.Window.Distance,
-                 Eval.Limits.Acceleration_Max,
-                 Eval.Limits.Jerk_Max,
-                 Eval.Limits.Snap_Max,
-                 Eval.Limits.Crackle_Max);
-         begin
-            --  The handler below would return Best for an unreachable speed change as well, at the cost of an
-            --  exception.
-            if not Full.Reachable then
-               return Best;
-            end if;
-            Best.Profile := Full.Profile;
-         end;
-         Best.Max_Crackle := Eval.Limits.Crackle_Max;
-         Best.Decel_Crackle := Eval.Limits.Crackle_Max;
-         Best.Valid := True;
-         return Best;
+         --  An unreachable speed change is an invalid result, not an exception: the handler below would return the
+         --  same, at the cost of one.
+         return Certified_Full_Profile (Start_Vel, Lowest_Ceiling, End_Vel, Eval.Window.Distance, Eval.Limits);
       end if;
 
       --  A curved window's peak may exceed the ceilings of cells that its ramps cross at lower speed, but no peak
@@ -3818,29 +3846,9 @@ package body Prunt.Motion_Planner.Planner is
       if not Eval.Valid or else Upper < Lower then
          return Best;
       elsif not Eval.Curved then
-         declare
-            Full : constant Full_Profile_Result :=
-              Try_Optimal_Full_Profile
-                (Start_Vel,
-                 Upper,
-                 End_Vel,
-                 Eval.Window.Distance,
-                 Eval.Limits.Acceleration_Max,
-                 Eval.Limits.Jerk_Max,
-                 Eval.Limits.Snap_Max,
-                 Eval.Limits.Crackle_Max);
-         begin
-            --  A window too short for its speed change is an ordinary outcome for a candidate which lookahead did
-            --  not choose, so it must not cost an exception.
-            if not Full.Reachable then
-               return Best;
-            end if;
-            Best.Profile := Full.Profile;
-         end;
-         Best.Max_Crackle := Eval.Limits.Crackle_Max;
-         Best.Decel_Crackle := Eval.Limits.Crackle_Max;
-         Best.Valid := True;
-         return Best;
+         --  A window too short for its speed change is an ordinary outcome for a candidate which lookahead did not
+         --  choose, so it is an invalid result rather than an exception.
+         return Certified_Full_Profile (Start_Vel, Upper, End_Vel, Eval.Window.Distance, Eval.Limits);
       elsif Eval.Window.Distance <= 0.0 * mm then
          return Profile_At_Peak (Params, Eval, Start_Vel, End_Vel, Lower);
       end if;
@@ -4104,19 +4112,11 @@ package body Prunt.Motion_Planner.Planner is
          begin
             --  The handler below must also cover the declaration, so the profile is formed inside this block.
             declare
-               Full : constant Full_Profile_Result :=
-                 Try_Optimal_Full_Profile
-                   (Start_Vel,
-                    Max_Vel,
-                    End_Vel,
-                    Distance,
-                    Limits.Acceleration_Max,
-                    Limits.Jerk_Max,
-                    Limits.Snap_Max,
-                    Limits.Crackle_Max);
+               Full : constant Window_Profile_Result :=
+                 Certified_Full_Profile (Start_Vel, Max_Vel, End_Vel, Distance, Limits);
             begin
                --  An unreachable speed change is an ordinary outcome here, so it must not cost an exception.
-               return (if Full.Reachable then Total_Time (Full.Profile) else 1.0E100 * s);
+               return (if Full.Valid then Total_Time (Full.Profile) else 1.0E100 * s);
             end;
          exception
             when Constraint_Error =>

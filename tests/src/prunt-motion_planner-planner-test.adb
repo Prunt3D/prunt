@@ -601,6 +601,119 @@ package body Prunt.Motion_Planner.Planner.Test is
          "Reachability search finds a positive feasible speed across a very large absolute range");
    end Test_Projection_Cancellation_And_Reachability;
 
+   procedure Test_Certified_Full_Profile_Domain (T : in out Trendy_Test.Operation'Class) is
+      Limits  : constant Scalar_Derivative_Limits :=
+        (Acceleration_Max => 1_000.0 * mm / s**2,
+         Jerk_Max         => 1.0E5 * mm / s**3,
+         Snap_Max         => 1.0E7 * mm / s**4,
+         Crackle_Max      => 1.0E9 * mm / s**5);
+      No_Jerk : constant Scalar_Derivative_Limits := (Limits with delta Jerk_Max => 0.0 * mm / s**3);
+
+      function Raises (Start_Vel, Max_Vel, End_Vel : Velocity; Distance : Length; Bounds : Scalar_Derivative_Limits)
+      return Boolean;
+      --  Whether Certified_Full_Profile refuses the request.
+
+      function Raises (Start_Vel, Max_Vel, End_Vel : Velocity; Distance : Length; Bounds : Scalar_Derivative_Limits)
+      return Boolean is
+      begin
+         declare
+            Unused : constant Window_Profile_Result :=
+              Certified_Full_Profile (Start_Vel, Max_Vel, End_Vel, Distance, Bounds);
+         begin
+            return False;
+         end;
+      exception
+         when Constraint_Error =>
+            return True;
+      end Raises;
+
+      function Is_Solver_Result
+        (Result : Window_Profile_Result; Max_Vel : Velocity; Cm : Crackle := Limits.Crackle_Max) return Boolean;
+      --  Whether Result is the solver's own reachable result for a 50 mm move from rest to rest at Max_Vel under
+      --  Limits with a crackle limit of Cm, and says that it was solved for Cm.
+
+      function Is_Solver_Result
+        (Result : Window_Profile_Result; Max_Vel : Velocity; Cm : Crackle := Limits.Crackle_Max) return Boolean
+      is
+         Full : constant Full_Profile_Result :=
+           Try_Optimal_Full_Profile
+             (0.0 * mm / s,
+              Max_Vel,
+              0.0 * mm / s,
+              50.0 * mm,
+              Limits.Acceleration_Max,
+              Limits.Jerk_Max,
+              Limits.Snap_Max,
+              Cm);
+      begin
+         return
+           Full.Reachable
+           and then Result.Valid
+           and then Result.Profile = Full.Profile
+           and then Result.Max_Crackle = Cm
+           and then Result.Decel_Crackle = Cm;
+      end Is_Solver_Result;
+
+      Coast : constant Window_Profile_Result :=
+        Certified_Full_Profile (10.0 * mm / s, 100.0 * mm / s, 10.0 * mm / s, 10.0 * mm, No_Jerk);
+      Empty : constant Window_Profile_Result :=
+        Certified_Full_Profile (0.0 * mm / s, 10.0 * mm / s, 0.0 * mm / s, 0.0 * mm, (others => <>));
+   begin
+      T.Register;
+
+      T.Assert
+        (Is_Solver_Result
+           (Certified_Full_Profile (0.0 * mm / s, 100.0 * mm / s, 0.0 * mm / s, 50.0 * mm, Limits), 100.0 * mm / s),
+         "A request within the proved domain gets the solver's own result");
+      T.Assert
+        (Is_Solver_Result
+           (Certified_Full_Profile (0.0 * mm / s, 1.0E30 * mm / s, 0.0 * mm / s, 50.0 * mm, Limits), Speed_Max),
+         "A top speed above 2**80 mm/s is lowered to exactly 2**80 mm/s rather than refused");
+      T.Assert
+        (Is_Solver_Result
+           (Certified_Full_Profile
+              (0.0 * mm / s,
+               100.0 * mm / s,
+               0.0 * mm / s,
+               50.0 * mm,
+               (Limits with delta Crackle_Max => 1.0E100 * mm / s**5)),
+            100.0 * mm / s,
+            Crackle_Limit_Max),
+         "A crackle limit above 2**80, such as a disabled one, is lowered to exactly 2**80, which the result reports "
+         & "so that its ramps are evaluated with the crackle they were solved for");
+      T.Assert
+        (Empty.Valid
+         and then Times_Are_Zero (Empty.Profile.Accel)
+         and then Times_Are_Zero (Empty.Profile.Decel)
+         and then Empty.Profile.Coast = 0.0 * s,
+         "An empty request under the default, disabled limits is the empty profile");
+
+      T.Assert
+        (Raises
+           (0.0 * mm / s,
+            100.0 * mm / s,
+            0.0 * mm / s,
+            50.0 * mm,
+            (Limits with delta Acceleration_Max => 1.0E-30 * mm / s**2)),
+         "A positive limit below the proved domain is refused");
+      T.Assert
+        (Raises (1.0E-30 * mm / s, 100.0 * mm / s, 0.0 * mm / s, 50.0 * mm, Limits),
+         "A positive start speed too small to divide by is refused");
+      T.Assert
+        (Raises (0.0 * mm / s, 100.0 * mm / s, 0.0 * mm / s, 1.0E30 * mm, Limits),
+         "A distance above the proved domain is refused");
+
+      T.Assert
+        (Coast.Valid
+         and then Times_Are_Zero (Coast.Profile.Accel)
+         and then Times_Are_Zero (Coast.Profile.Decel)
+         and then Coast.Profile.Coast = 1.0 * s,
+         "A zero limit still allows the constant-speed profile, whose ramps take no time");
+      T.Assert
+        (Raises (0.0 * mm / s, 100.0 * mm / s, 10.0 * mm / s, 10.0 * mm, No_Jerk),
+         "A zero limit allows no change of speed");
+   end Test_Certified_Full_Profile_Domain;
+
    procedure Test_Corner_Family_Dispatch_And_Fail_Closed (T : in out Trendy_Test.Operation'Class) is
       type Block_Access is access Execution_Block;
       type Workspace_Access is access Planning_Workspace;
@@ -8345,6 +8458,7 @@ package body Prunt.Motion_Planner.Planner.Test is
          Test_Small_Sweep_Helix_Axial_Precision'Unrestricted_Access,
          Test_Analytical_Shaper_Motor_Bound'Unrestricted_Access,
          Test_Projection_Cancellation_And_Reachability'Unrestricted_Access,
+         Test_Certified_Full_Profile_Domain'Unrestricted_Access,
          Test_Corner_Family_Dispatch_And_Fail_Closed'Unrestricted_Access,
          Test_Biarc_Helix_Line_Dispatch'Unrestricted_Access,
          Test_Biarc_Shape_Bias_Under_Trim_Cap'Unrestricted_Access,

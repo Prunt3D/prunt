@@ -1527,6 +1527,28 @@ private
      (Start_Vel : Velocity; End_Vel : Velocity; Limits : Scalar_Derivative_Limits) return Length;
    --  Return the minimum distance required to transition between the two endpoint velocities under Limits.
 
+   function Certified_Full_Profile
+     (Start_Vel, Max_Vel, End_Vel : Velocity; Distance : Length; Limits : Scalar_Derivative_Limits)
+      return Window_Profile_Result;
+   --  Try_Optimal_Full_Profile, for a request within the domain where its postcondition is proved, so that
+   --  Trajectory.Certificates.Validity.Lemma_Limits_At_Every_Instant_Of_Profile applies to the profile of a valid
+   --  result: at every instant of either ramp the crackle is within Limits, and snap, jerk and acceleration are within
+   --  them to Certificates.Certified_Tolerance. The solver executes none of its contracts and the planner is not
+   --  proved, so nothing else keeps a request in that domain. Every profile which the planner takes from the solver
+   --  comes from here. The result is valid where the solver's is reachable, and is then the solver's profile, with
+   --  Max_Crackle and Decel_Crackle both the crackle limit which it was solved for: its ramps mean nothing evaluated
+   --  with any other crackle.
+   --
+   --  A finite Max_Vel or limit above the top of the domain, 2**80 in millimetres and seconds, is lowered to it, as a
+   --  profile within a lower limit is within the one asked for, so the crackle limit of a result may be below
+   --  Limits.Crackle_Max. That top is about 1.2e24: the velocity settings allow more, and Kinematic_Parameters'
+   --  defaults of 1.0E100 disable the tangential derivative limits, which then reach the solver for a window that no
+   --  axial limit binds, such as one of zero length. Any other request outside the domain raises Constraint_Error,
+   --  which every caller already takes as a request that cannot be certified: a positive limit below 2**-80, about
+   --  8e-25, a positive start or top speed below 2**-80 mm/s, or a distance above 2**80 mm, among others. A zero
+   --  limit is allowed: it allows only a constant-speed profile, whose ramps take no time and so have no derivatives
+   --  to limit. A result for a zero limit with a ramp that takes time raises.
+
    function Constant_Speed_Time (Distance : Length; Speed : Velocity) return Time;
    --  Return the time needed to cover Distance at Speed, raising Constraint_Error for nonzero distance at zero speed.
 
